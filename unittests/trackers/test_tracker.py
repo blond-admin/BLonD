@@ -33,7 +33,7 @@ from blond.beam.profile import (
 from blond.beam.sparse_profiles import (
     SparseBatch,
     SparseBucket,
-    SparseProfileBaseClass,
+    _SparseProfileBaseClass,
 )
 from blond.input_parameters.rf_parameters import RFStation
 from blond.input_parameters.ring import Ring
@@ -663,7 +663,7 @@ class TestSparseInterpolatedKick(unittest.TestCase):
         filling_pattern = np.zeros(self.h)
         filling_pattern[list(self.bucket_indices)] = 1
         if profile_kind == "SparseProfileBaseClass":
-            return SparseProfileBaseClass(
+            return _SparseProfileBaseClass(
                 rf_station=rf_station,
                 beam=beam,
                 number_of_slices_per_profile=self.n_slices_per_bucket,

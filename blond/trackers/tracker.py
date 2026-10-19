@@ -19,7 +19,7 @@ from __future__ import annotations
 import warnings
 from typing import TYPE_CHECKING, Union
 
-from ..beam.sparse_profiles import SparseProfileBaseClass
+from ..beam.sparse_profiles import _SparseProfileBaseClass
 
 try:
     import cupy as cp
@@ -319,7 +319,7 @@ class RingAndRFTracker:
         periodicity: bool = False,
         interpolation: bool = False,
         with_xsuite: bool = False,
-        profile: Optional[Profile | SparseProfileBaseClass] = None,
+        profile: Optional[Profile | _SparseProfileBaseClass] = None,
         total_induced_voltage: Optional[TotalInducedVoltage] = None,
     ):
         # Set up logging
@@ -599,7 +599,7 @@ class RingAndRFTracker:
                     else:
                         self.total_voltage = self.rf_voltage
 
-                    if isinstance(self.profile, SparseProfileBaseClass):
+                    if isinstance(self.profile, _SparseProfileBaseClass):
                         number_of_bins = len(
                             self.profile.profiles_list[0].n_macroparticles
                         )

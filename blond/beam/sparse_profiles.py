@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     TrackerTypes = Literal["C", "onebyone"]
 
 
-class SparseProfileBaseClass:
+class _SparseProfileBaseClass:
     "Base class for sparse profiles object."
 
     def __init__(
@@ -109,7 +109,7 @@ class SparseProfileBaseClass:
         >>> _filling_pattern = np.zeros(rf_params.harmonic[0])
         >>> _filling_pattern[::bunch_spacing] = 1
         >>> _profile_length_in_buckets = 1
-        >>> sparse_profile = SparseProfileBaseClass(rf_station=rf_params,
+        >>> sparse_profile = _SparseProfileBaseClass(rf_station=rf_params,
         >>>                                beam = beam,
         >>>                                number_of_slices_per_profile = 1e4,
         >>>                                _filling_pattern = _filling_pattern,
@@ -164,24 +164,6 @@ class SparseProfileBaseClass:
         else:
             if self.do_track_on_init:
                 self.track()
-
-    @property
-    def n_macroparticles_array(self):
-        return np.array(
-            [
-                self.profiles_list[i].n_macroparticles
-                for i in range(self._number_of_indices)
-            ]
-        )
-
-    @property
-    def bin_centers_array(self):
-        return np.array(
-            [
-                self.profiles_list[i].bin_centers
-                for i in range(self._number_of_indices)
-            ]
-        )
 
     @property
     def edges_array(self):
@@ -526,7 +508,7 @@ class SparseProfileBaseClass:
         )
 
 
-class SparseBucket(SparseProfileBaseClass):
+class SparseBucket(_SparseProfileBaseClass):
     """
     This class instantiates a Profile object for each filled bucket according
     to the provided filling pattern or bunch list.
@@ -636,7 +618,7 @@ class SparseBucket(SparseProfileBaseClass):
         )
 
 
-class SparseBatch(SparseProfileBaseClass):
+class SparseBatch(_SparseProfileBaseClass):
     """
     This class instantiates a Profile object for each batch according
     to the provided batch list.

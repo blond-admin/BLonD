@@ -27,7 +27,7 @@ from blond.beam.beam import Beam, Proton
 from blond.beam.distributions import bigaussian
 from blond.beam.profile import CutOptions, Profile
 from blond.beam.sparse_profiles import (
-    SparseProfileBaseClass,
+    _SparseProfileBaseClass,
     SparseBucket,
     SparseBatch,
 )
@@ -139,7 +139,7 @@ class testProfileClass(unittest.TestCase):
 
     def test_inputs(self):
         with self.assertRaises(ValueError):
-            SparseProfileBaseClass(
+            _SparseProfileBaseClass(
                 self.rf_station,
                 self.beam,
                 self.n_slices_rf,
@@ -154,7 +154,7 @@ class testProfileClass(unittest.TestCase):
             )
 
         with self.assertRaises(TypeError):
-            SparseProfileBaseClass(
+            _SparseProfileBaseClass(
                 self.rf_station,
                 self.beam,
                 self.n_slices_rf,
@@ -163,7 +163,7 @@ class testProfileClass(unittest.TestCase):
             )
 
         with self.assertRaises(ValueError):
-            SparseProfileBaseClass(
+            _SparseProfileBaseClass(
                 self.rf_station,
                 self.beam,
                 self.n_slices_rf,
@@ -171,7 +171,7 @@ class testProfileClass(unittest.TestCase):
                 int(-5),
             )
         with self.assertWarns(UserWarning):
-            SparseProfileBaseClass(
+            _SparseProfileBaseClass(
                 self.rf_station,
                 self.beam,
                 self.n_slices_rf,
@@ -180,7 +180,7 @@ class testProfileClass(unittest.TestCase):
             )
 
     def test_WrongTrackingFunction(self):
-        sparse_profile = SparseProfileBaseClass(
+        sparse_profile = _SparseProfileBaseClass(
             rf_station=self.rf_station,
             beam=self.beam,
             number_of_slices_per_profile=self.n_slices_rf,
@@ -202,7 +202,7 @@ class testProfileClass(unittest.TestCase):
         )
 
         self.assertEqual(
-            nonuniform_profile.bin_centers_array.shape,
+            nonuniform_profile.bin_centers.shape,
             (2, self.n_slices_rf),
             msg="Wrong shape of bin_centers_array!",
         )
@@ -211,7 +211,7 @@ class testProfileClass(unittest.TestCase):
         rtol = 1e-6  # relative tolerance
         atol = 0  # absolute tolerance
 
-        nonuniform_profile = SparseProfileBaseClass(
+        nonuniform_profile = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -232,7 +232,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.bin_centers[indices],
-                nonuniform_profile.bin_centers_array[bunch],
+                nonuniform_profile.bin_centers[bunch],
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Bins for bunch {bunch} do not agree "
@@ -241,7 +241,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.n_macroparticles[indices],
-                nonuniform_profile.n_macroparticles_array[bunch],
+                nonuniform_profile.n_macroparticles[bunch],
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Profiles for bunch {bunch} do not agree "
@@ -252,7 +252,7 @@ class testProfileClass(unittest.TestCase):
         rtol = 1e-6  # relative tolerance
         atol = 0  # absolute tolerance
 
-        nonuniform_profile = SparseProfileBaseClass(
+        nonuniform_profile = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -273,7 +273,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.bin_centers[indices],
-                nonuniform_profile.bin_centers_array[bunch],
+                nonuniform_profile.bin_centers[bunch],
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Bins for bunch {bunch} do not agree "
@@ -282,7 +282,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.n_macroparticles[indices],
-                nonuniform_profile.n_macroparticles_array[bunch],
+                nonuniform_profile.n_macroparticles[bunch],
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Profiles for bunch {bunch} do not agree "
@@ -293,7 +293,7 @@ class testProfileClass(unittest.TestCase):
         rtol = 1e-6  # relative tolerance
         atol = 0  # absolute tolerance
 
-        nonuniform_profile_python = SparseProfileBaseClass(
+        nonuniform_profile_python = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -303,7 +303,7 @@ class testProfileClass(unittest.TestCase):
             do_track_on_init=True,
         )
 
-        nonuniform_profile_cpp = SparseProfileBaseClass(
+        nonuniform_profile_cpp = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -314,8 +314,8 @@ class testProfileClass(unittest.TestCase):
         )
         for bunch in range(2):
             np.testing.assert_allclose(
-                nonuniform_profile_python.bin_centers_array[bunch],
-                nonuniform_profile_cpp.bin_centers_array[bunch],
+                nonuniform_profile_python.bin_centers[bunch],
+                nonuniform_profile_cpp.bin_centers[bunch],
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Bins for bunch {bunch} do not agree "
@@ -323,8 +323,8 @@ class testProfileClass(unittest.TestCase):
             )
 
             np.testing.assert_allclose(
-                nonuniform_profile_python.n_macroparticles_array[bunch],
-                nonuniform_profile_cpp.n_macroparticles_array[bunch],
+                nonuniform_profile_python.n_macroparticles[bunch],
+                nonuniform_profile_cpp.n_macroparticles[bunch],
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Profiles for bunch {bunch} do not agree "
@@ -333,7 +333,7 @@ class testProfileClass(unittest.TestCase):
 
     def test_set_additional_cuts(self):
         updated_filling_pattern = np.array([1, 1, 0, 0, 0, 1])
-        sparse_profile = SparseProfileBaseClass(
+        sparse_profile = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -341,7 +341,7 @@ class testProfileClass(unittest.TestCase):
             self.profile_length_in_buckets,
         )
 
-        sparse_profile_temoin = SparseProfileBaseClass(
+        sparse_profile_temoin = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -378,7 +378,7 @@ class testProfileClass(unittest.TestCase):
 
     def test_update_profile_lists(self):
         updated_filling_pattern = np.array([1, 1, 0, 0, 0, 1])
-        sparse_profile = SparseProfileBaseClass(
+        sparse_profile = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -386,7 +386,7 @@ class testProfileClass(unittest.TestCase):
             self.profile_length_in_buckets,
         )
 
-        sparse_profile_temoin = SparseProfileBaseClass(
+        sparse_profile_temoin = _SparseProfileBaseClass(
             self.rf_station,
             self.beam,
             self.n_slices_rf,
@@ -405,23 +405,23 @@ class testProfileClass(unittest.TestCase):
         )
 
         np.testing.assert_equal(
-            sparse_profile.n_macroparticles_array[0],
-            sparse_profile_temoin.n_macroparticles_array[0],
+            sparse_profile.n_macroparticles[0],
+            sparse_profile_temoin.n_macroparticles[0],
         )
 
         np.testing.assert_equal(
-            sparse_profile.n_macroparticles_array[1],
-            sparse_profile_temoin.n_macroparticles_array[-1],
+            sparse_profile.n_macroparticles[1],
+            sparse_profile_temoin.n_macroparticles[-1],
         )
 
         np.testing.assert_equal(
-            sparse_profile.bin_centers_array[0],
-            sparse_profile_temoin.bin_centers_array[0],
+            sparse_profile.bin_centers[0],
+            sparse_profile_temoin.bin_centers[0],
         )
 
         np.testing.assert_equal(
-            sparse_profile.bin_centers_array[1],
-            sparse_profile_temoin.bin_centers_array[-1],
+            sparse_profile.bin_centers[1],
+            sparse_profile_temoin.bin_centers[-1],
         )
 
         np.testing.assert_equal(

@@ -36,7 +36,7 @@ from blond.beam.profile import CutOptions, Profile
 from blond.beam.sparse_profiles import (
     SparseBatch,
     SparseBucket,
-    SparseProfileBaseClass,
+    _SparseProfileBaseClass,
 )
 from blond.input_parameters.rf_parameters import RFStation
 from blond.input_parameters.ring import Ring
@@ -399,7 +399,7 @@ class TestLHCCavityLoopSparseProfile(unittest.TestCase):
     def test_sparse_profile_is_recognised(self):
         for name, profile_sparse in self.profiles_sparse.items():
             with self.subTest(profile=name):
-                self.assertIsInstance(profile_sparse, SparseProfileBaseClass)
+                self.assertIsInstance(profile_sparse, _SparseProfileBaseClass)
         self.assertEqual(
             len(self.profile_sparse.profiles_list), number_of_batches
         )

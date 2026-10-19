@@ -24,7 +24,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import numpy.random as rnd
 import scipy.signal
-from blond.beam.sparse_profiles import SparseProfileBaseClass
+from blond.beam.sparse_profiles import _SparseProfileBaseClass
 from scipy.interpolate import interp1d
 
 from ..utils import bmath as bm
@@ -85,7 +85,7 @@ class CavityFeedback:
     def __init__(
         self,
         rf_station: RFStation,
-        profile: Profile | SparseProfileBaseClass,
+        profile: Profile | _SparseProfileBaseClass,
         n_cavities: int,
         n_s: int,
         n_h: int,
@@ -93,7 +93,7 @@ class CavityFeedback:
     ):
         # BLonD classes the feedback should get information from
         self.rf_station: RFStation = rf_station
-        self.profile: Profile | SparseProfileBaseClass = profile
+        self.profile: Profile | _SparseProfileBaseClass = profile
         self.counter = self.rf_station.counter[0]
 
         # Number of cavities the feedback is working on
@@ -196,7 +196,7 @@ class CavityFeedback:
 
     def track(self):
         r"""Tracking method of the cavity feedback"""
-        if isinstance(self.profile, SparseProfileBaseClass):
+        if isinstance(self.profile, _SparseProfileBaseClass):
             # lengthening necessary in case of multi-turn injection
             if len(self.I_BEAM_FINE) != self.profile.n_slices:
                 difference = self.profile.n_slices - len(self.I_BEAM_FINE)
@@ -520,7 +520,7 @@ class SPSOneTurnFeedback(CavityFeedback):
     def __init__(
         self,
         rf_station: RFStation,
-        profile: Profile | SparseProfileBaseClass,
+        profile: Profile | _SparseProfileBaseClass,
         n_sections: int,
         n_cavities: int = 4,
         V_part: float = 4 / 9,
@@ -1178,7 +1178,7 @@ class SPSCavityFeedback:
     def __init__(
         self,
         rf_station: RFStation,
-        profile: Profile | SparseProfileBaseClass,
+        profile: Profile | _SparseProfileBaseClass,
         G_ff: float | list = 1,
         G_llrf: float | list = 10,
         G_tx: list[float, list] = 0.5,
@@ -1482,7 +1482,7 @@ class LHCCavityLoop(CavityFeedback):
     def __init__(
         self,
         rf_station: RFStation,
-        profile: Profile | SparseProfileBaseClass,
+        profile: Profile | _SparseProfileBaseClass,
         n_cavities: int = 8,
         f_c: float = 400.789e6,
         G_gen: float = 1,
@@ -1639,7 +1639,7 @@ class LHCCavityLoop(CavityFeedback):
 
         if not no_beam:
             # Resample generator current to the fine-grid
-            if isinstance(self.profile, SparseProfileBaseClass):
+            if isinstance(self.profile, _SparseProfileBaseClass):
                 # lengthening necessary in case of multi-turn injection
                 if len(self.I_GEN_FINE) != self.profile.n_slices + 1:
                     difference = (
@@ -1726,7 +1726,7 @@ class LHCCavityLoop(CavityFeedback):
         )
         # Number of samples on fine grid
         self.samples_fine = self.omega_rf * self.profile.bin_size
-        if isinstance(self.profile, SparseProfileBaseClass):
+        if isinstance(self.profile, _SparseProfileBaseClass):
             # lengthening necessary in case of multi-turn injection
             if len(self.V_ANT_FINE) != self.profile.n_slices + 1:
                 difference = self.profile.n_slices + 1 - len(self.V_ANT_FINE)
@@ -2496,7 +2496,7 @@ class FCCBoosterCavityLoop(LHCCavityLoop):
     def __init__(
         self,
         rf_station: RFStation,
-        profile: Profile | SparseProfileBaseClass,
+        profile: Profile | _SparseProfileBaseClass,
         n_cavities: int = 112,
         f_c: float = 801573985.3775489,
         G_gen: float = 1,

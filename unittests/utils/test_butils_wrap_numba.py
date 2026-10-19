@@ -666,8 +666,8 @@ class TestWithObjects:
         slice_beam_py.track()
 
         np.testing.assert_array_almost_equal(
-            slice_beam_py.n_macroparticles_array,
-            slice_beam_cpp.n_macroparticles_array,
+            slice_beam_py.n_macroparticles,
+            slice_beam_cpp.n_macroparticles,
             decimal=8,
         )
 

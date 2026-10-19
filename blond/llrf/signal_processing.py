@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import numpy
 from scipy.special import comb
 
-from blond.beam.sparse_profiles import SparseProfileBaseClass
+from blond.beam.sparse_profiles import _SparseProfileBaseClass
 from blond.llrf.impulse_response import TravellingWaveCavity
 
 # Set up logging
@@ -167,7 +167,7 @@ def modulator(
 
 @handle_legacy_kwargs
 def rf_beam_current(
-    profile: Profile | SparseProfileBaseClass,
+    profile: Profile | _SparseProfileBaseClass,
     omega_c: float,
     T_rev: float,
     lpf: bool = True,
