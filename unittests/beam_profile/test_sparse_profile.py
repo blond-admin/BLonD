@@ -202,7 +202,12 @@ class testProfileClass(unittest.TestCase):
         )
 
         self.assertEqual(
-            nonuniform_profile.bin_centers.shape,
+            np.array(
+                [
+                    profile.bin_centers
+                    for profile in nonuniform_profile.profiles_list
+                ]
+            ).shape,
             (2, self.n_slices_rf),
             msg="Wrong shape of bin_centers_array!",
         )
@@ -232,7 +237,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.bin_centers[indices],
-                nonuniform_profile.bin_centers[bunch],
+                nonuniform_profile.profiles_list[bunch].bin_centers,
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Bins for bunch {bunch} do not agree "
@@ -241,7 +246,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.n_macroparticles[indices],
-                nonuniform_profile.n_macroparticles[bunch],
+                nonuniform_profile.profiles_list[bunch].n_macroparticles,
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Profiles for bunch {bunch} do not agree "
@@ -273,7 +278,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.bin_centers[indices],
-                nonuniform_profile.bin_centers[bunch],
+                nonuniform_profile.profiles_list[bunch].bin_centers,
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Bins for bunch {bunch} do not agree "
@@ -282,7 +287,7 @@ class testProfileClass(unittest.TestCase):
 
             np.testing.assert_allclose(
                 self.uniform_profile.n_macroparticles[indices],
-                nonuniform_profile.n_macroparticles[bunch],
+                nonuniform_profile.profiles_list[bunch].n_macroparticles,
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Profiles for bunch {bunch} do not agree "
@@ -314,8 +319,8 @@ class testProfileClass(unittest.TestCase):
         )
         for bunch in range(2):
             np.testing.assert_allclose(
-                nonuniform_profile_python.bin_centers[bunch],
-                nonuniform_profile_cpp.bin_centers[bunch],
+                nonuniform_profile_python.profiles_list[bunch].bin_centers,
+                nonuniform_profile_cpp.profiles_list[bunch].bin_centers,
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Bins for bunch {bunch} do not agree "
@@ -323,8 +328,10 @@ class testProfileClass(unittest.TestCase):
             )
 
             np.testing.assert_allclose(
-                nonuniform_profile_python.n_macroparticles[bunch],
-                nonuniform_profile_cpp.n_macroparticles[bunch],
+                nonuniform_profile_python.profiles_list[
+                    bunch
+                ].n_macroparticles,
+                nonuniform_profile_cpp.profiles_list[bunch].n_macroparticles,
                 rtol=rtol,
                 atol=atol,
                 err_msg=f"Profiles for bunch {bunch} do not agree "
@@ -405,23 +412,23 @@ class testProfileClass(unittest.TestCase):
         )
 
         np.testing.assert_equal(
-            sparse_profile.n_macroparticles[0],
-            sparse_profile_temoin.n_macroparticles[0],
+            sparse_profile.profiles_list[0].n_macroparticles,
+            sparse_profile_temoin.profiles_list[0].n_macroparticles,
         )
 
         np.testing.assert_equal(
-            sparse_profile.n_macroparticles[1],
-            sparse_profile_temoin.n_macroparticles[-1],
+            sparse_profile.profiles_list[1].n_macroparticles,
+            sparse_profile_temoin.profiles_list[-1].n_macroparticles,
         )
 
         np.testing.assert_equal(
-            sparse_profile.bin_centers[0],
-            sparse_profile_temoin.bin_centers[0],
+            sparse_profile.profiles_list[0].bin_centers,
+            sparse_profile_temoin.profiles_list[0].bin_centers,
         )
 
         np.testing.assert_equal(
-            sparse_profile.bin_centers[1],
-            sparse_profile_temoin.bin_centers[-1],
+            sparse_profile.profiles_list[1].bin_centers,
+            sparse_profile_temoin.profiles_list[-1].bin_centers,
         )
 
         np.testing.assert_equal(

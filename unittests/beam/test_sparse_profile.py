@@ -326,11 +326,20 @@ class TestComparisonProfiles(unittest.TestCase):
         if profile_std is None:
             profile_std = self.profile_std
         profile_sparse._histogram_c()
-        n_macroparticles_c = np.copy(profile_sparse.n_macroparticles)
+        n_macroparticles_c = [
+            np.copy(profile.n_macroparticles)
+            for profile in profile_sparse.profiles_list
+        ]
         profile_sparse._histogram_one_by_one()
-        n_macroparticles_one_by_one = np.copy(profile_sparse.n_macroparticles)
+        n_macroparticles_one_by_one = [
+            np.copy(profile.n_macroparticles)
+            for profile in profile_sparse.profiles_list
+        ]
         profile_sparse._histogram_one_by_one_numpy()
-        n_macroparticles_numpy = np.copy(profile_sparse.n_macroparticles)
+        n_macroparticles_numpy = [
+            np.copy(profile.n_macroparticles)
+            for profile in profile_sparse.profiles_list
+        ]
         for p, profile in enumerate(profile_sparse.profiles_list):
             np.testing.assert_allclose(
                 n_macroparticles_c[p],
