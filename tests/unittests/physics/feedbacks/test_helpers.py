@@ -143,7 +143,8 @@ class TestRFBeamCurrent(BLonDTestCase):
 
         rf_theo_real = (
             2
-            * self.beam.ratio
+            * self.beam.intensity
+            / self.beam.common_array_size
             * self.beam.particle_type.charge
             * e
             * 2600
@@ -154,7 +155,8 @@ class TestRFBeamCurrent(BLonDTestCase):
 
         rf_theo_imag = (
             -2
-            * self.beam.ratio
+            * self.beam.intensity
+            / self.beam.common_array_size
             * self.beam.particle_type.charge
             * e
             * 2600
@@ -783,8 +785,6 @@ class TestRFBeamCurrent(BLonDTestCase):
                 downsample={"Ts": 25e-9},
             )
 
-
-class TestRFBeamCurrentLogging(TestRFBeamCurrent):
     def test_debug_messages_when_enabled(self):
         self.profile.hist_y[:] = 1000.0
 

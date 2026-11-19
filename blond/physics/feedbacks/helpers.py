@@ -37,8 +37,6 @@ if TYPE_CHECKING:  # pragma: no cover
 
     from blond.physics.profiles import StaticProfile
 
-logger = logging.getLogger(__name__)
-
 
 def generate_white_noise(n_points: int, seed1=1234, seed2=5678):
     """
@@ -172,11 +170,10 @@ def rf_beam_current(
     prof_time = copy_to_cpu(profile.hist_x)
     prof_density = copy_to_cpu(profile.hist_y)
 
+    # Real particles per macro-particle; `beam.ratio` is deprecated
+    real_per_macroparticle = beam.intensity / beam.common_array_size
     charges = (
-        beam.ratio  # FIXME add to beam
-        * beam.particle_type.charge
-        * e
-        * prof_density
+        real_per_macroparticle * beam.particle_type.charge * e * prof_density
     )
     # Guarded, as the sums would be computed every turn otherwise
     if logger.isEnabledFor(logging.DEBUG):
