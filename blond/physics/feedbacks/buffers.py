@@ -33,10 +33,18 @@ class TwoTurnArray:
     Wrapper for a NumPy Array of dimension (2, N) array representing [previous turn, current turn].
 
     The class is intended to be used with local feedback systems.
-    Indexing with a non-negative int/slice reads from CURR, as normal.
-    Indexing with a negative int/slice transparently reaches back into
-    PREV, as if CURR were conceptually preceded by PREV — no full
-    concatenation needed for single-sample access.
+    Indices live on a single two-turn axis running from ``-n_samples`` to
+    ``n_samples - 1``: non-negative indices read from the current turn,
+    negative indices reach back into the previous turn, as if the current
+    turn were preceded by the previous one. Unlike NumPy, negative indices
+    therefore do *not* wrap around to the end of the current turn.
+
+    Slices follow the same axis and only support a step of 1. For example,
+    with ``n_samples = 4``, ``array[-2:2]`` returns the last two samples of
+    the previous turn followed by the first two of the current turn, and
+    ``array[0:-1]`` is empty because its stop lies before its start.
+    Slices within a single turn return a view; slices crossing the turn
+    boundary return a copy. Writing is only allowed into the current turn.
 
     Parameters
     ----------
@@ -156,19 +164,54 @@ class TwoTurnArray:
             return self.prev[idx]
 
         if isinstance(key, slice):
-            start = 0 if key.start is None else key.start
-            stop = n if key.stop is None else key.stop
-            step = 1 if key.step is None else key.step
-            if start >= 0 and stop >= 0:
-                return self.curr[start:stop:step]
-            # boundary-crossing or fully negative slice: only concatenate
-            # the (small) region actually needed
-            concat = np.concatenate(self._data)
-            lo = n + start
-            hi = n + stop
-            return concat[lo:hi:step]
+            start, stop = self._normalize_slice(key)
+            if stop <= start:
+                return self.curr[:0]
+            if start >= 0:
+                return self.curr[start:stop]
+            if stop <= 0:
+                return self.prev[n + start : n + stop]
+            # boundary-crossing slice: only concatenate the region needed
+            return np.concatenate((self.prev[n + start :], self.curr[:stop]))
 
         raise TypeError(f"unsupported index type: {type(key)}")
+
+    def _normalize_slice(self, key: slice) -> tuple[int, int]:
+        """
+        Resolve and validate a slice on the two-turn index axis.
+
+        Parameters
+        ----------
+        key
+            The slice to resolve. Only a step of 1 is supported.
+
+        Returns
+        -------
+        start
+            First index of the slice, in [-n_samples, n_samples].
+        stop
+            Index one past the end of the slice, in [-n_samples, n_samples].
+
+        Raises
+        ------
+        IndexError
+            If the slice has a step other than 1, or if it reaches back
+            further than one turn or past the end of the current turn.
+        """
+        n = self.n_samples
+        if key.step not in (None, 1):
+            raise IndexError(
+                f"TwoTurnArray only supports slices with step 1, not "
+                f"{key.step}"
+            )
+        start = 0 if key.start is None else key.start
+        stop = n if key.stop is None else key.stop
+        if not (-n <= start <= n and -n <= stop <= n):
+            raise IndexError(
+                f"slice {start}:{stop} is outside the two-turn range "
+                f"[{-n}, {n}]"
+            )
+        return start, stop
 
     def get_window(self, ind: int, n_taps: int) -> NumpyArray:
         """
@@ -198,11 +241,22 @@ class TwoTurnArray:
         Parameters
         ----------
         key
-            The kay of the elements you want to change.
+            The key of the elements you want to change. Only indices in
+            the current turn (non-negative) can be written.
         value
             The new values of the elements corresponding to the key.
+
+        Raises
+        ------
+        IndexError
+            If the key refers to the previous turn.
         """
         if isinstance(key, (int, np.integer)) and key < 0:
+            raise IndexError("cannot write into previous-turn history")
+        if isinstance(key, slice) and (
+            (key.start is not None and key.start < 0)
+            or (key.stop is not None and key.stop < 0)
+        ):
             raise IndexError("cannot write into previous-turn history")
         self.curr[key] = value
 
