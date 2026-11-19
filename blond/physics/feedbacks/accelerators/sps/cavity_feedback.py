@@ -365,12 +365,6 @@ class SPSOneTurnFeedback(
                 "ERROR in SPSOneTurnFeedback: V_part should be in range (0,1)!"
             )
 
-        # Gain settings
-        self.G_ff_normalized = float(g_ff)
-        self.G_llrf = float(g_llrf)
-        self.G_tx = float(g_tx)
-        self.a_comb = float(a_comb)
-
         # 200 MHz travelling wave cavity (TWC) model
         twc_class = TWC_MODELS_BY_N_SECTIONS.get(self.n_sections)
         if twc_class is None:
@@ -380,6 +374,21 @@ class SPSOneTurnFeedback(
                 f"{self.n_sections}!"
             )
         self.TWC = twc_class(df=self.df)
+
+        # Feed-forward filter; normalise the gain by the filter and the
+        # beam-to-generator current ratio
+        self.coeff_ff = feedforward_filter_generator(self.n_sections)
+        self.n_ff = len(self.coeff_ff)
+        self.G_ff = (
+            float(g_ff)
+            * self.TWC.R_beam
+            / (self.TWC.R_gen * np.sum(self.coeff_ff))
+        )
+
+        # Rest of the feedback gains
+        self.G_llrf = float(g_llrf)
+        self.G_tx = float(g_tx)
+        self.a_comb = float(a_comb)
 
         # TWC resonant frequency
         self.omega_c = self.TWC.omega_r
@@ -497,23 +506,13 @@ class SPSOneTurnFeedback(
         """Method to setup the cavity feedback model."""
         # 200 MHz travelling wave cavity (TWC) model
         if self.open_ff == 1:
-            # Feed-forward filter
-            self.coeff_ff = feedforward_filter_generator(self.n_sections)
-            self.n_ff = len(self.coeff_ff)  # Number of coefficients for FF
+            # Feed-forward delay
             self.n_ff_delay = round(
                 0.5 * (self.n_ff - 1) + 0.5 * self.TWC.tau / self.T_s / 5
             )
 
             self.logger.debug(
                 "Feed-forward delay in samples %d", self.n_ff_delay
-            )
-
-            # Multiply gain by normalisation factors from filter and
-            # beam-to generator current
-            self.G_ff = (
-                self.G_ff_normalized
-                * self.TWC.R_beam
-                / (self.TWC.R_gen * np.sum(self.coeff_ff))
             )
 
         self.logger.debug(
