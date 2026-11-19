@@ -21,6 +21,11 @@ from blond.physics.feedbacks.accelerators.sps import (
     SPSCavityFeedbackCommissioning,
     SPSOneTurnFeedback,
 )
+from blond.physics.feedbacks.accelerators.sps.impulse_response import (
+    SPS3Section200MHzTWC,
+    SPS4Section200MHzTWC,
+    SPS5Section200MHzTWC,
+)
 from blond.physics.feedbacks.transfer_function_analysis import (
     estimate_transfer_function,
 )
@@ -1101,3 +1106,38 @@ class TestSPSCavityFeedbackAttach(BLonDTestCase):
             self.cavity_feedback, self.cavity.cavity_feedback_list[1]
         )
         self.assert_both_types_on_harmonic(1)
+
+
+class TestSPSOneTurnFeedbackCavityModel(BLonDTestCase):
+    """The travelling wave cavity model is chosen by the number of sections."""
+
+    def setUp(self):
+        self.profile = StaticProfile(cut_left=0.0, cut_right=2e-8, n_bins=64)
+
+    def test_cavity_model_per_number_of_sections(self):
+        df = 0.18433333e6
+        for n_sections, twc_class in (
+            (3, SPS3Section200MHzTWC),
+            (4, SPS4Section200MHzTWC),
+            (5, SPS5Section200MHzTWC),
+        ):
+            with self.subTest(n_sections=n_sections):
+                cavity_feedback = SPSOneTurnFeedback(
+                    profile=self.profile, n_sections=n_sections, df=df
+                )
+
+                self.assertIsInstance(cavity_feedback.TWC, twc_class)
+                self.assertEqual(
+                    twc_class(df=df).omega_r, cavity_feedback.TWC.omega_r
+                )
+                self.assertEqual(
+                    cavity_feedback.TWC.omega_r, cavity_feedback.omega_c
+                )
+
+    def test_invalid_number_of_sections(self):
+        for n_sections in (2, 6):
+            with self.subTest(n_sections=n_sections):
+                with self.assertRaises(ValueError):
+                    SPSOneTurnFeedback(
+                        profile=self.profile, n_sections=n_sections
+                    )

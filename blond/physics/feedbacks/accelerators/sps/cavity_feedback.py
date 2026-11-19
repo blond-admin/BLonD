@@ -36,10 +36,11 @@ from blond.physics.feedbacks.accelerators.sps.helpers import (
     modulator,
     moving_average,
 )
-from blond.physics.feedbacks.accelerators.sps.impulse_response import (  # NOQA
+from blond.physics.feedbacks.accelerators.sps.impulse_response import (
     SPS3Section200MHzTWC,
     SPS4Section200MHzTWC,
     SPS5Section200MHzTWC,
+    TravellingWaveCavity,
 )
 from blond.physics.feedbacks.buffers import (
     OneTurnBufferBase,
@@ -64,6 +65,14 @@ if TYPE_CHECKING:  # pragma: no cover
         MultiHarmonicRFStation,
         SingleHarmonicRFStation,
     )
+
+
+TWC_MODELS_BY_N_SECTIONS: dict[int, type[TravellingWaveCavity]] = {
+    3: SPS3Section200MHzTWC,
+    4: SPS4Section200MHzTWC,
+    5: SPS5Section200MHzTWC,
+}
+"""SPS 200 MHz travelling wave cavity models by their number of sections."""
 
 
 @dataclass
@@ -363,21 +372,17 @@ class SPSOneTurnFeedback(
         self.a_comb = float(a_comb)
 
         # 200 MHz travelling wave cavity (TWC) model
-        if self.n_sections in [3, 4, 5]:
-            self.TWC = eval(
-                "SPS"
-                + str(self.n_sections)
-                + "Section200MHzTWC("
-                + str(self.df)
-                + ")"
-            )
-
-            # TWC resonant frequency
-            self.omega_c = self.TWC.omega_r
-        else:
+        twc_class = TWC_MODELS_BY_N_SECTIONS.get(self.n_sections)
+        if twc_class is None:
             raise ValueError(
-                "ERROR in SPSOneTurnFeedback: argument n_sections has invalid value!"
+                f"ERROR in SPSOneTurnFeedback: n_sections has to be one of "
+                f"{sorted(TWC_MODELS_BY_N_SECTIONS)}, but was "
+                f"{self.n_sections}!"
             )
+        self.TWC = twc_class(df=self.df)
+
+        # TWC resonant frequency
+        self.omega_c = self.TWC.omega_r
 
         self.dphi_mod = 0
 
