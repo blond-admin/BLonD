@@ -419,6 +419,34 @@ class TestLHCBeamFeedback(BLonDTestCase):
         with self.assertRaises(RuntimeError):
             self.create_scenario(mock_cavity_feedback=True)
 
+    def test_lhc_beam_control_current_thres_out_of_range(self):
+        profile = StaticProfile(cut_left=0.0, cut_right=1e-9, n_bins=16)
+        for current_thres in (-0.1, 1.0, 1.5):
+            with self.subTest(current_thres=current_thres):
+                with self.assertRaises(ValueError):
+                    LHCBeamControl(
+                        profile=profile, current_thres=current_thres
+                    )
+
+    def test_lhc_beam_control_current_thres_relative_to_peak(self):
+        self.create_scenario(mock_cavity_feedback=True, current_thres=0.5)
+        cavity_feedback = self.beam_control.cavities[
+            0
+        ].get_main_harmonic_cavity_feedback()
+
+        # Slot 1 carries 0.6 A, above an absolute threshold of 0.5 A but
+        # below half of the 1.5 A peak, so it must not count as filled
+        cavity_feedback.coarse_beam_current[1] = 0.6
+        cavity_feedback.coarse_cavity_voltage[1] = (
+            cavity_feedback.coarse_setpoint_voltage[1]
+            * np.exp(1j * 50 / 180 * np.pi)
+        )
+
+        self.beam_control.dphi = 0.0
+        self.beam_control.cavity_sum_phase(self.beam_control.current_thres)
+
+        self.assertAlmostEqual(np.degrees(self.beam_control.dphi), 10.0)
+
     def test_lhc_beam_control_cavity_sum_phase(self):
         self.create_scenario(mock_cavity_feedback=True, current_thres=0.5)
 

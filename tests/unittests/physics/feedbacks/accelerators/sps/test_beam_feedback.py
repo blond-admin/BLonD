@@ -341,6 +341,24 @@ class TestSPSBeamFeedback(BLonDTestCase):
                 mock_cavity_feedback=True,
             )
 
+    def test_sps_beam_control_current_thres_out_of_range(self):
+        profile = StaticProfile(cut_left=0.0, cut_right=1e-9, n_bins=16)
+        for current_thres in (-0.1, 1.0, 1.5):
+            with self.subTest(current_thres=current_thres):
+                with self.assertRaises(ValueError):
+                    SPSBeamControl(
+                        profile=profile,
+                        k_phi_n=k_phi_n,
+                        k_phi_nm1=k_phi_nm1,
+                        k_eps_n=k_eps_n,
+                        k_z_n=k_z_n,
+                        k_a_n=k_a_n,
+                        k_b_n=k_b_n,
+                        phi_sync=0.0,
+                        pl_gain=1.0,
+                        current_thres=current_thres,
+                    )
+
     def test_sps_beam_control_changing_main_harmonic(self):
         self.create_scenario(
             k_phi_n=k_phi_n,

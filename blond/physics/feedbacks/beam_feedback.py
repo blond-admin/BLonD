@@ -305,7 +305,9 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         Parameters
         ----------
         current_thres
-            Beam current threshold [A] for gating of the profiles.
+            Beam current threshold for gating of the profiles, as a
+            fraction in [0, 1) of the peak coarse-grid RF beam current.
+            Slots with a larger beam current count as filled.
 
         Notes
         -----
@@ -329,9 +331,9 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
 
             # The filled slots are taken from the first cavity feedback
             if filled_slots is None:
-                filled_slots = (
-                    np.abs(_cavity_feedback.coarse_beam_current)
-                    > current_thres
+                beam_current = np.abs(_cavity_feedback.coarse_beam_current)
+                filled_slots = beam_current > current_thres * np.max(
+                    beam_current
                 )
                 cavity_sum = _cavity_feedback.coarse_cavity_voltage
                 setpoint_sum = _cavity_feedback.coarse_setpoint_voltage
