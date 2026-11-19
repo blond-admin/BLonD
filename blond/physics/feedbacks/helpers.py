@@ -178,12 +178,13 @@ def rf_beam_current(
         * e
         * prof_density
     )
-    logger.debug(
-        "Sum of particles: %d, total charge: %.4e C",
-        np.sum(profile.hist_y),
-        np.sum(charges),
-    )
-    logger.debug("DC current is %.4e A/s", np.sum(charges))
+    # Guarded, as the sums would be computed every turn otherwise
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Sum of macroparticles in profile: %.0f, total charge: %.4e C",
+            np.sum(prof_density),
+            np.sum(charges),
+        )
 
     # Mix with frequency of interest; remember factor 2 demodulation
     I_f = 2.0 * charges * np.cos(omega_c * prof_time)
@@ -195,7 +196,10 @@ def rf_beam_current(
         cutoff = 20.0e6 * 2.0 * profile.hist_step
         I_f = low_pass_filter(I_f, cutoff_frequency=cutoff)
         Q_f = low_pass_filter(Q_f, cutoff_frequency=cutoff)
-    logger.debug("RF total current is %.4e A/s", np.fabs(np.sum(I_f)))
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Total in-phase RF beam charge: %.4e C", np.fabs(np.sum(I_f))
+        )
 
     charges_fine = I_f + 1j * Q_f
     if external_reference:

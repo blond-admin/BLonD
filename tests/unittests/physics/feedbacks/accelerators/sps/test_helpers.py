@@ -8,10 +8,13 @@ from blond.physics.feedbacks.accelerators.sps.helpers import (
     feedforward_filter_TWC3,
     feedforward_filter_TWC4,
     feedforward_filter_TWC5,
+    fir_filter_two_turns,
     get_power_from_current,
     modulator,
     moving_average,
 )
+from blond.physics.feedbacks.buffers import TwoTurnArray
+from blond.testing.backend_testing import BLonDTestCase
 
 
 class TestPowerFromCurrent(unittest.TestCase):
@@ -167,3 +170,38 @@ class TestFeedforwardFilterGenerator(unittest.TestCase):
     def test_wrong_section(self):
         with self.assertRaises(ValueError):
             feedforward_filter_generator(number_of_sections=6)
+
+
+class TestFIRFilterTwoTurns(BLonDTestCase):
+    @staticmethod
+    def reference_fir_filter(signal: TwoTurnArray, coefficients):
+        """The sample-by-sample loop the vectorised filter replaces."""
+        output = np.zeros(signal.n_samples, dtype=complex)
+        for ind in range(signal.n_samples):
+            for k in range(len(coefficients)):
+                output[ind] += coefficients[k] * signal[ind - k]
+        return output
+
+    def test_matches_sample_by_sample_filter(self):
+        rng = np.random.default_rng(1234)
+        signal = TwoTurnArray(20, dtype=complex)
+        signal.prev = rng.normal(size=20) + 1j * rng.normal(size=20)
+        signal.curr = rng.normal(size=20) + 1j * rng.normal(size=20)
+
+        for coefficients in (
+            rng.normal(size=7),
+            rng.normal(size=21),  # reaches back over the whole last turn
+            feedforward_filter_TWC3[:1],
+        ):
+            with self.subTest(n_taps=len(coefficients)):
+                np.testing.assert_allclose(
+                    self.reference_fir_filter(signal, coefficients),
+                    fir_filter_two_turns(signal, coefficients),
+                    rtol=1e-12,
+                    atol=1e-12,
+                )
+
+    def test_too_many_taps_raises(self):
+        signal = TwoTurnArray(20, dtype=complex)
+        with self.assertRaises(ValueError):
+            fir_filter_two_turns(signal, np.ones(22))

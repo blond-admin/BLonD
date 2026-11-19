@@ -784,6 +784,25 @@ class TestRFBeamCurrent(BLonDTestCase):
             )
 
 
+class TestRFBeamCurrentLogging(TestRFBeamCurrent):
+    def test_debug_messages_when_enabled(self):
+        self.profile.hist_y[:] = 1000.0
+
+        with self.assertLogs(
+            "blond.physics.feedbacks.helpers", level="DEBUG"
+        ) as logs:
+            rf_beam_current(
+                self.beam,
+                self.profile,
+                self.omega,
+                use_lowpass_filter=False,
+            )
+
+        messages = "\n".join(logs.output)
+        self.assertIn("total charge", messages)
+        self.assertIn("RF beam charge", messages)
+
+
 class TestIQ(BLonDTestCase):
     # Run before every test
     def setUp(self, f_rf=200.1e6, T_s=5e-10, n=1000):

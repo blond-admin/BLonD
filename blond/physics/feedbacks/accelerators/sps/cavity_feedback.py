@@ -19,7 +19,6 @@ Helga Timko
 from __future__ import annotations
 
 import logging
-import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +31,7 @@ from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.accelerators.sps.helpers import (
     comb_filter,
     feedforward_filter_generator,
+    fir_filter_two_turns,
     get_power_from_current,
     modulator,
     moving_average,
@@ -723,15 +723,9 @@ class SPSOneTurnFeedback(
                 dt=self.dT,
             )
 
-            self.buffers_ffwd.i_ffwd_filtered.curr = np.zeros(
-                self.n_coarse_ff, dtype=complex
+            self.buffers_ffwd.i_ffwd_filtered.curr = fir_filter_two_turns(
+                self.buffers_ffwd.i_beam_modulated, self.coeff_ff
             )
-            for ind in range(self.n_coarse_ff):
-                for k in range(self.n_ff):
-                    self.buffers_ffwd.i_ffwd_filtered.curr[ind] += (
-                        self.coeff_ff[k]
-                        * self.buffers_ffwd.i_beam_modulated[ind - k]
-                    )
 
             # Do a down-modulation to the resonant frequency of the TWC
             phi_delay = (
@@ -795,9 +789,6 @@ class SPSOneTurnFeedback(
 
     def set_point_std(self):
         """Compute the desired set point voltage in I/Q."""
-        self.logger.debug(
-            "Entering %s function", sys._getframe(0).f_code.co_name
-        )
         # Read RF voltage from rf object
         self.V_set = self.set_point_from_rfstation()
         self.V_set = (
@@ -816,9 +807,6 @@ class SPSOneTurnFeedback(
         This function is called instead of set_point_std if a modulated set point is used.
         That is, if the set point is non-constant over a turn with the periodicity of a turn.
         """
-        self.logger.debug(
-            "Entering %s function", sys._getframe(0).f_code.co_name
-        )
         pass
 
     def error_and_gain(self):
@@ -838,21 +826,15 @@ class SPSOneTurnFeedback(
             )
             + self.excitation * self.buffers_coarse.noise.curr
         )
-        self.logger.debug(
-            "In %s, average set point voltage %.6f MV",
-            sys._getframe(0).f_code.co_name,
-            1e-6 * np.mean(np.absolute(self.buffers_coarse.v_setpoint.curr)),
-        )
-        self.logger.debug(
-            "In %s, average antenna voltage %.6f MV",
-            sys._getframe(0).f_code.co_name,
-            1e-6 * np.mean(np.absolute(self.buffers_coarse.v_ant.curr)),
-        )
-        self.logger.debug(
-            "In %s, average voltage error %.6f MV",
-            sys._getframe(0).f_code.co_name,
-            1e-6 * np.mean(np.absolute(self.buffers_coarse.dv_llrf.curr)),
-        )
+        # Guarded, as the averages would be computed every turn otherwise
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                "In error_and_gain, average set point voltage %.6f MV, "
+                "antenna voltage %.6f MV, voltage error %.6f MV",
+                1e-6 * np.mean(np.abs(self.buffers_coarse.v_setpoint.curr)),
+                1e-6 * np.mean(np.abs(self.buffers_coarse.v_ant.curr)),
+                1e-6 * np.mean(np.abs(self.buffers_coarse.dv_llrf.curr)),
+            )
 
     def comb(self):
         """Apply the comb filter to the error signal."""
