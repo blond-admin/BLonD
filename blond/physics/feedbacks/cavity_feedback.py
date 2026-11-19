@@ -131,35 +131,32 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
             )
         self.n_periods_coarse = n_periods_coarse
 
-        self.omega_carrier_prev: float | None = None
+        # Carrier angular frequency [rad/s] of the present and previous turn
         self.omega_carrier: float | None = None
+        self.omega_carrier_prev: float | None = None
 
-        # Present sampling time
-        self.T_s_prev: float | None = None
+        # Coarse-grid sampling time [s] of the present and previous turn
         self.T_s: float | None = None
+        self.T_s_prev: float | None = None
 
-        # Update the coarse grid sampling
+        # Number of coarse-grid samples per turn
         self.n_coarse: int | None = None
 
-        # Present coarse grid and save previous turn coarse grid
-        self.rf_centers_prev: float | None = None
+        # Coarse-grid sample times [s] of the present and previous turn
+        self.rf_centers: NumpyArray | None = None
+        self.rf_centers_prev: NumpyArray | None = None
 
-        # Residual part of last turn entering the current turn due to non-integer harmonic number
+        # Time shift [s] of the coarse grid due to the RF phase,
+        # -phi_rf / omega_rf (see `update_rf_variables`)
         self.dT: float | None = None
 
-        self.rf_centers: NumpyArray | None = None
-
+        # Phase [rad] of the fine-grid antenna voltage
         self.alpha_sum: NumpyArray | None = None
-        self.omega_carrier_prev: float | None = None
-        self.T_s_prev: float | None = None
-        self.rf_centers_prev: NumpyArray | None = None
 
         self.buffers_coarse: BufferCoarse | None = None
         self.buffers_fine: BufferFine | None = None
 
         self.gap_voltage_phase: NumpyArray | None = None
-
-        self.dT: float | None = None
 
     @requires(["RFStationBaseClass", "BeamBaseClass"])
     def on_run_simulation(
