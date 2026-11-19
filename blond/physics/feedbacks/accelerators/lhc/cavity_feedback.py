@@ -298,8 +298,6 @@ class LHCCavityFeedback(
     commissioning
         LHCCavityLoopCommissioning type class containing RF FB gains and delays.
         If this parameter is None, a new LHCCavityLoopCommissioning is used.
-    harmonic_index
-        Index of the harmonic the loop is regulating on.
     """
 
     buffer_cls_coarse = LHCCavityFeedbackCoarseBuffers
@@ -318,13 +316,11 @@ class LHCCavityFeedback(
         tau_loop: float = 650e-9,
         tau_otfb: float = 1200e-9,
         commissioning: LHCCavityFeedbackCommissioning | None = None,
-        harmonic_index: int = 0,
     ):
         super().__init__(
             profile=profile,
             n_cavities=n_cavities,
             n_periods_coarse=10,
-            harmonic_index=harmonic_index,
         )
         # variables that are declared later
         self.samples: float | None = None

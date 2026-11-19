@@ -1598,7 +1598,6 @@ class TestCavityFeedbackSparseProfileIntegration(BLonDTestCase):
             profile=profile,
             n_cavities=1,
             n_periods_coarse=1,
-            harmonic_index=0,
         )
 
         rf_station = SingleHarmonicRFStation(

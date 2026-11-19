@@ -870,13 +870,15 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
                     stacklevel=2,
                 )
 
-            for feedback in cavity_feedback:
-                if isinstance(feedback, LocalFeedback | LocalFeedbackExp):
-                    feedback.set_parent_rf_station(rf_station=self)  # type: ignore
-                elif feedback is None:
-                    pass
-                else:
+            for index, feedback in enumerate(cavity_feedback):
+                if feedback is None:
+                    continue
+                if not (
+                    isinstance(feedback, LocalFeedback | LocalFeedbackExp)
+                    or hasattr(feedback, "relative_amplitude_correction")
+                ):
                     raise TypeError(f"{type(feedback)=}")
+                self._set_feedback_parent(feedback, harmonic_index=index)
             if self.any_feedback_not_none:
                 warnings.warn(
                     "Already present cavity feedbacks are being overridden.",
@@ -899,10 +901,40 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
                     "Harmonic index must be less than the number of RF stations."
                 )
 
-            cavity_feedback.set_parent_rf_station(rf_station=self)  # type: ignore
+            self._set_feedback_parent(
+                cavity_feedback, harmonic_index=harmonic_index
+            )
             self.cavity_feedback_list[harmonic_index] = cavity_feedback
         else:
             raise TypeError(f"Invalid input type {type(cavity_feedback)=}")
+
+    def _set_feedback_parent(
+        self,
+        cavity_feedback: LocalFeedback | LocalFeedbackExp,
+        harmonic_index: int,
+    ) -> None:
+        """
+        Make this RF station the parent of a cavity feedback.
+
+        Parameters
+        ----------
+        cavity_feedback
+            The cavity feedback being attached.
+        harmonic_index
+            Index of the harmonic the feedback is attached to, which is
+            passed on so the feedback acts on that harmonic.
+        """
+        from blond.experimental.physics.feedbacks.base import (
+            LocalFeedback as LocalFeedbackExp,  # warning on BLonD startup; prevent Experimental
+        )
+
+        if isinstance(cavity_feedback, LocalFeedbackExp):
+            # The experimental feedbacks do not track their harmonic
+            cavity_feedback.set_parent_rf_station(rf_station=self)
+        else:
+            cavity_feedback.set_parent_rf_station(  # type: ignore
+                rf_station=self, harmonic_index=harmonic_index
+            )
 
     def calc_synchrotron_tune_main_harmonic(
         self,

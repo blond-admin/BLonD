@@ -296,8 +296,6 @@ class SPSOneTurnFeedback(
     commissioning
         A SPSCavityLoopCommissioning type class; default is None. If this parameter is None, a new
         SPSCavityLoopCommissioning is used.
-    harmonic_index
-        Index of the harmonic the feedback should be working on.
     """
 
     buffer_cls_coarse = SPSOneTurnFeedbackCoarseBuffers
@@ -316,7 +314,6 @@ class SPSOneTurnFeedback(
         df: float = 0,
         n_pretrack: int = 1000,
         commissioning: SPSCavityFeedbackCommissioning | None = None,
-        harmonic_index: int = 0,
     ):
         self.V_set: NumpyArray | None = None
         self.n_delay: int | None = None
@@ -328,7 +325,6 @@ class SPSOneTurnFeedback(
             profile=profile,
             n_cavities=n_cavities,
             n_periods_coarse=1,
-            harmonic_index=harmonic_index,
         )
 
         # Set up logging
@@ -1056,8 +1052,6 @@ class SPSCavityFeedback:
     commissioning
         A SPSCavityLoopCommissioning type class; default is None. If this parameter is None, a new
         SPSCavityLoopCommissioning is used.
-    harmonic_index
-        Index of the harmonic the feedback should be working on.
     """
 
     def __init__(
@@ -1072,7 +1066,6 @@ class SPSCavityFeedback:
         v_part: float | None = None,
         df: list[float] = 0,
         commissioning: list | SPSCavityFeedbackCommissioning | None = None,
-        harmonic_index: int = 0,
     ):
         # Options for commissioning the feedback
         self.alpha_sum: NumpyArray | None = None
@@ -1121,7 +1114,6 @@ class SPSCavityFeedback:
                 df=float(df_1),
                 n_pretrack=0,
                 commissioning=commissioning_1,
-                harmonic_index=harmonic_index,
             )
             self.OTFB_2 = SPSOneTurnFeedback(
                 profile=profile,
@@ -1135,7 +1127,6 @@ class SPSCavityFeedback:
                 df=float(df_2),
                 n_pretrack=0,
                 commissioning=commissioning_2,
-                harmonic_index=harmonic_index,
             )
         else:
             if not a_comb:
@@ -1155,7 +1146,6 @@ class SPSCavityFeedback:
                 df=float(df_1),
                 n_pretrack=0,
                 commissioning=commissioning_1,
-                harmonic_index=harmonic_index,
             )
             self.OTFB_2 = SPSOneTurnFeedback(
                 profile=profile,
@@ -1169,7 +1159,6 @@ class SPSCavityFeedback:
                 df=float(df_2),
                 n_pretrack=0,
                 commissioning=commissioning_2,
-                harmonic_index=harmonic_index,
             )
 
         # Set up logging
@@ -1272,7 +1261,9 @@ class SPSCavityFeedback:
         )
 
     def set_parent_rf_station(
-        self, rf_station: SingleHarmonicRFStation | MultiHarmonicRFStation
+        self,
+        rf_station: SingleHarmonicRFStation | MultiHarmonicRFStation,
+        harmonic_index: int = 0,
     ):
         """
         Set the parent rf station for the SPSCavityFeedback.
@@ -1281,9 +1272,16 @@ class SPSCavityFeedback:
         ----------
         rf_station
             Simulation `SingleHarmonicRFStation` or `MultiHarmonicRFStation` object.
+        harmonic_index
+            Index of the harmonic of the parent rf station both cavity
+            types act on.
         """
-        self.OTFB_1.set_parent_rf_station(rf_station)
-        self.OTFB_2.set_parent_rf_station(rf_station)
+        self.OTFB_1.set_parent_rf_station(
+            rf_station, harmonic_index=harmonic_index
+        )
+        self.OTFB_2.set_parent_rf_station(
+            rf_station, harmonic_index=harmonic_index
+        )
 
     def track(self, beam: BeamBaseClass):
         """

@@ -41,14 +41,12 @@ class DummyFeedback(IQCavityFeedback[OneTurnBufferBase, OneTurnBufferBase]):
         self,
         profile: StaticProfile,
         n_cavities: int = 4,
-        harmonic_index: int = 0,
         n_periods_coarse=1,
     ):
         super().__init__(
             profile=profile,
             n_cavities=n_cavities,
             n_periods_coarse=n_periods_coarse,
-            harmonic_index=harmonic_index,
         )
 
     def update_fb_variables(self):
@@ -269,7 +267,7 @@ class TestGetVoltageFromParentRFStation(BLonDTestCase):
             phi_rf=np.array([0.0, np.pi]),
             harmonic=np.array([h, 4 * h]),
         )
-        cavity_feedback = DummyFeedback(profile=self.profile, harmonic_index=1)
+        cavity_feedback = DummyFeedback(profile=self.profile)
         cavity.attach_cavity_feedback(cavity_feedback, harmonic_index=1)
 
         self.assertEqual(
@@ -339,3 +337,59 @@ class TestCoarseCavitySignals(BLonDTestCase):
                 self.cavity_feedback.buffers_coarse.i_beam[:], beam_current
             )
         )
+
+
+class TestHarmonicIndexFromAttach(BLonDTestCase):
+    """The harmonic a feedback acts on is the slot it is attached to."""
+
+    def setUp(self):
+        self.profile = StaticProfile(cut_left=0.0, cut_right=2.5e-9, n_bins=64)
+        self.harmonic = np.array([h, 4 * h])
+        self.voltage = np.array([voltage, voltage * 0.2])
+
+    def create_multi_harmonic_station(self, **kwargs):
+        return MultiHarmonicRFStation(
+            n_harmonics=2,
+            voltage=self.voltage,
+            phi_rf=np.array([0.0, np.pi]),
+            harmonic=self.harmonic,
+            **kwargs,
+        )
+
+    def assert_acts_on_harmonic(self, cavity_feedback, harmonic_index):
+        self.assertEqual(harmonic_index, cavity_feedback.harmonic_index)
+        self.assertEqual(
+            self.voltage[harmonic_index],
+            cavity_feedback.get_voltage_from_parent_rf_station(),
+        )
+
+    def test_attach_single_feedback_by_index(self):
+        cavity = self.create_multi_harmonic_station(main_harmonic_idx=0)
+        cavity_feedback = DummyFeedback(profile=self.profile)
+        cavity.attach_cavity_feedback(cavity_feedback, harmonic_index=1)
+
+        self.assert_acts_on_harmonic(cavity_feedback, 1)
+
+    def test_attach_feedback_list_uses_list_position(self):
+        cavity = self.create_multi_harmonic_station(main_harmonic_idx=0)
+        cavity_feedback = DummyFeedback(profile=self.profile)
+        cavity.attach_cavity_feedback([None, cavity_feedback])
+
+        self.assert_acts_on_harmonic(cavity_feedback, 1)
+
+    def test_constructor_attaches_on_main_harmonic(self):
+        cavity_feedback = DummyFeedback(profile=self.profile)
+        self.create_multi_harmonic_station(
+            main_harmonic_idx=1, cavity_feedback=cavity_feedback
+        )
+
+        self.assert_acts_on_harmonic(cavity_feedback, 1)
+
+    def test_single_harmonic_station_uses_index_zero(self):
+        cavity = SingleHarmonicRFStation(
+            voltage=voltage, phi_rf=0.0, harmonic=h
+        )
+        cavity_feedback = DummyFeedback(profile=self.profile)
+        cavity.attach_cavity_feedback(cavity_feedback)
+
+        self.assertEqual(0, cavity_feedback.harmonic_index)

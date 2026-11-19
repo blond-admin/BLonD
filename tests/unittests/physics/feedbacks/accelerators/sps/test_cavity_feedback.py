@@ -1060,3 +1060,44 @@ class TestSPSCavityFeedbackSingleHarmonic(BLonDTestCase):
             otfb_1.buffers_coarse.i_beam.curr,
             self.cavity_feedback.coarse_beam_current,
         )
+
+
+class TestSPSCavityFeedbackAttach(BLonDTestCase):
+    """Attaching SPSCavityFeedback passes the harmonic to both cavity types."""
+
+    def setUp(self):
+        self.cavity = MultiHarmonicRFStation(
+            voltage=np.array([voltage_200, voltage_800]),
+            phi_rf=np.array([phase_200, phase_800]),
+            harmonic=np.array([h, 4 * h]),
+            n_harmonics=2,
+            main_harmonic_idx=0,
+        )
+        profile = StaticProfile(cut_left=0.0, cut_right=2e-8, n_bins=64)
+        self.cavity_feedback = SPSCavityFeedback(profile=profile)
+
+    def assert_both_types_on_harmonic(self, harmonic_index):
+        self.assertEqual(
+            harmonic_index, self.cavity_feedback.OTFB_1.harmonic_index
+        )
+        self.assertEqual(
+            harmonic_index, self.cavity_feedback.OTFB_2.harmonic_index
+        )
+
+    def test_attach_by_index(self):
+        self.cavity.attach_cavity_feedback(
+            self.cavity_feedback, harmonic_index=1
+        )
+
+        self.assertIs(
+            self.cavity_feedback, self.cavity.cavity_feedback_list[1]
+        )
+        self.assert_both_types_on_harmonic(1)
+
+    def test_attach_in_list(self):
+        self.cavity.attach_cavity_feedback([None, self.cavity_feedback])
+
+        self.assertIs(
+            self.cavity_feedback, self.cavity.cavity_feedback_list[1]
+        )
+        self.assert_both_types_on_harmonic(1)

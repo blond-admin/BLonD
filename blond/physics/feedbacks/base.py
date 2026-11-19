@@ -103,11 +103,15 @@ class LocalFeedback(FeedbackBaseClass):
         """Relative correction to the setpoint voltage stemming from the feedback, has to be defined on the profile time grid."""
         self.phase_correction: NumpyArray | None = None
         """Correction to the rf phase, has to be defined on the profile time grid."""
+        self.harmonic_index: int | None = None
+        """Index of the RF harmonic the feedback acts on, set when attached to an RF station."""
 
         self.profile = profile
 
     def set_parent_rf_station(
-        self, rf_station: MultiHarmonicRFStation | SingleHarmonicRFStation
+        self,
+        rf_station: MultiHarmonicRFStation | SingleHarmonicRFStation,
+        harmonic_index: int = 0,
     ) -> None:
         """
         Set the parent RF station on initialization of the rf_station.
@@ -116,6 +120,9 @@ class LocalFeedback(FeedbackBaseClass):
         ----------
         rf_station
             Cavity to be the parent rf station.
+        harmonic_index
+            Index of the harmonic of the parent rf station the feedback
+            acts on, i.e. its position in the rf station's feedback list.
         """
         from blond.physics.rf_station import (  # no cyclic import
             MultiHarmonicRFStation,
@@ -134,6 +141,7 @@ class LocalFeedback(FeedbackBaseClass):
             )
         self._parent_rf_station = rf_station
         self._section_index = self._parent_rf_station.section_index
+        self.harmonic_index = harmonic_index
 
     @abstractmethod  # pragma: no cover
     def _track(self, beam: BeamBaseClass) -> None:

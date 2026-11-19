@@ -75,8 +75,6 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         Number of cavities the feedback controls.
     n_periods_coarse
         Number of periods for the coarse grid.
-    harmonic_index
-        Index of the RF harmonic that should be controlled by the feedback.
     use_lowpass_filter
         Whether to apply a lowpass filter when calculating the beam current.
     section_index
@@ -102,7 +100,6 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         profile: StaticProfile,
         n_cavities: int,
         n_periods_coarse: int | float,
-        harmonic_index: int,
         use_lowpass_filter: bool = False,
         section_index: int = 0,
         name: str | None = None,
@@ -125,12 +122,6 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
 
         # Apply a low-pass filter to the RF beam current
         self.use_lowpass_filter = use_lowpass_filter
-
-        # The harmonic index the cavity feedback is working on
-        self.harmonic_index = int_from_float_with_warning(
-            harmonic_index,
-            warning_stacklevel=2,
-        )
 
         # Ratio between rf periods and coarse grid sampling period
         if type(n_periods_coarse) is not int:
