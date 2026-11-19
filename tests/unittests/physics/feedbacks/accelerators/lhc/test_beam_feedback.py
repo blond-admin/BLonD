@@ -22,7 +22,6 @@ from blond.physics.feedbacks.accelerators.lhc import (
 from blond.physics.feedbacks.base import (
     LocalFeedback,
 )
-from blond.physics.feedbacks.buffers import BufferBase, TwoTurnArray
 from blond.testing.backend_testing import BLonDTestCase
 
 circumference = 26658.8832  # [m]
@@ -70,19 +69,23 @@ class TestLHCBeamFeedback(BLonDTestCase):
 
         if mock_cavity_feedback:
             cavity_feedback = Mock(spec=LocalFeedback)
-            coarse_buffer = Mock(spec=BufferBase)
 
             n_coarse = 3564
             cavity_feedback.n_coarse = n_coarse
-            _i_coarse = TwoTurnArray(n_coarse, dtype=complex)
+            _i_coarse = np.zeros(n_coarse, dtype=complex)
             _i_coarse[0] = 1.5 + 0 * 1j
-            coarse_buffer.i_beam = _i_coarse
+            cavity_feedback.coarse_beam_current = _i_coarse
 
-            _v_ant = TwoTurnArray(n_coarse, dtype=complex)
-            _v_ant[:] = voltage * np.exp(1j * 10 / 180 * np.pi)
-            coarse_buffer.v_ant = _v_ant
-
-            cavity_feedback.buffers_coarse = coarse_buffer
+            # The cavity sum phase is measured relative to the setpoint,
+            # so give the setpoint a non-zero phase of its own
+            _setpoint_phase = 30 / 180 * np.pi
+            cavity_feedback.coarse_setpoint_voltage = (
+                voltage * np.exp(1j * _setpoint_phase) * np.ones(n_coarse)
+            )
+            cavity_feedback.coarse_cavity_voltage = (
+                cavity_feedback.coarse_setpoint_voltage
+                * np.exp(1j * 10 / 180 * np.pi)
+            )
             cavity_feedback.relative_amplitude_correction = None
         else:
             cavity_feedback = None
@@ -196,19 +199,23 @@ class TestLHCBeamFeedback(BLonDTestCase):
 
         if mock_cavity_feedback:
             cavity_feedback = Mock(spec=LocalFeedback)
-            coarse_buffer = Mock(spec=BufferBase)
 
             n_coarse = 3564
             cavity_feedback.n_coarse = n_coarse
-            _i_coarse = TwoTurnArray(n_coarse, dtype=complex)
+            _i_coarse = np.zeros(n_coarse, dtype=complex)
             _i_coarse[0] = 1.5 + 0 * 1j
-            coarse_buffer.i_beam = _i_coarse
+            cavity_feedback.coarse_beam_current = _i_coarse
 
-            _v_ant = TwoTurnArray(n_coarse, dtype=complex)
-            _v_ant[:] = voltage * np.exp(1j * 10 / 180 * np.pi)
-            coarse_buffer.v_ant = _v_ant
-
-            cavity_feedback.buffers_coarse = coarse_buffer
+            # The cavity sum phase is measured relative to the setpoint,
+            # so give the setpoint a non-zero phase of its own
+            _setpoint_phase = 30 / 180 * np.pi
+            cavity_feedback.coarse_setpoint_voltage = (
+                voltage * np.exp(1j * _setpoint_phase) * np.ones(n_coarse)
+            )
+            cavity_feedback.coarse_cavity_voltage = (
+                cavity_feedback.coarse_setpoint_voltage
+                * np.exp(1j * 10 / 180 * np.pi)
+            )
             cavity_feedback.relative_amplitude_correction = None
         else:
             cavity_feedback = None

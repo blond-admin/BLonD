@@ -1041,3 +1041,22 @@ class TestSPSCavityFeedbackSingleHarmonic(BLonDTestCase):
     def test_track_with_single_harmonic_station(self):
         self.cavity_feedback.track(self.beam)
         self.assert_normalised_to_station_voltage()
+
+    def test_coarse_signals_sum_both_cavity_types(self):
+        otfb_1 = self.cavity_feedback.OTFB_1
+        otfb_2 = self.cavity_feedback.OTFB_2
+
+        np.testing.assert_allclose(
+            otfb_1.n_cavities * otfb_1.buffers_coarse.v_ant.curr
+            + otfb_2.n_cavities * otfb_2.buffers_coarse.v_ant.curr,
+            self.cavity_feedback.coarse_cavity_voltage,
+        )
+        np.testing.assert_allclose(
+            otfb_1.n_cavities * otfb_1.buffers_coarse.v_setpoint.curr
+            + otfb_2.n_cavities * otfb_2.buffers_coarse.v_setpoint.curr,
+            self.cavity_feedback.coarse_setpoint_voltage,
+        )
+        np.testing.assert_array_equal(
+            otfb_1.buffers_coarse.i_beam.curr,
+            self.cavity_feedback.coarse_beam_current,
+        )

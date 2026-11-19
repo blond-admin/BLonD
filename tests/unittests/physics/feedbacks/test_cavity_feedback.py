@@ -298,3 +298,44 @@ class TestGetVoltageFromParentRFStation(BLonDTestCase):
 
         with self.assertRaises(TypeError):
             _ = cavity_feedback.get_voltage_from_parent_rf_station()
+
+
+class TestCoarseCavitySignals(BLonDTestCase):
+    """Coarse-grid signals the beam feedback reads from a cavity feedback."""
+
+    def setUp(self):
+        self.cavity_feedback, _ = (
+            TestIQCavityFeedback.create_rf_parameter_tests()
+        )
+        n_coarse = self.cavity_feedback.n_coarse
+        buffers = self.cavity_feedback.buffers_coarse
+        buffers.v_ant[:] = 1e6 * np.exp(1j * np.linspace(0, 1, n_coarse))
+        buffers.v_setpoint[:] = 1.2e6 * np.ones(n_coarse)
+        buffers.i_beam[:] = np.linspace(0, 2, n_coarse) + 0j
+
+    def test_cavity_voltage_is_total_over_cavities(self):
+        np.testing.assert_allclose(
+            self.cavity_feedback.n_cavities
+            * self.cavity_feedback.buffers_coarse.v_ant[:],
+            self.cavity_feedback.coarse_cavity_voltage,
+        )
+
+    def test_setpoint_voltage_is_total_over_cavities(self):
+        np.testing.assert_allclose(
+            self.cavity_feedback.n_cavities
+            * self.cavity_feedback.buffers_coarse.v_setpoint[:],
+            self.cavity_feedback.coarse_setpoint_voltage,
+        )
+
+    def test_beam_current_is_a_copy(self):
+        beam_current = self.cavity_feedback.coarse_beam_current
+        np.testing.assert_array_equal(
+            self.cavity_feedback.buffers_coarse.i_beam[:], beam_current
+        )
+
+        beam_current += 1.0
+        self.assertFalse(
+            np.allclose(
+                self.cavity_feedback.buffers_coarse.i_beam[:], beam_current
+            )
+        )

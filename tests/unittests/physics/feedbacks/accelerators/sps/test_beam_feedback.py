@@ -21,8 +21,8 @@ from blond.experimental.physics.feedbacks.base import (
 )
 from blond.physics.feedbacks.accelerators.sps import (
     SPSBeamControl,
+    SPSCavityFeedback,
 )
-from blond.physics.feedbacks.buffers import BufferBase, TwoTurnArray
 from blond.testing.backend_testing import BLonDTestCase
 
 circumference = 2 * np.pi * 1100.009  # [m]
@@ -87,19 +87,23 @@ class TestSPSBeamFeedback(BLonDTestCase):
 
         if mock_cavity_feedback:
             self.cavity_feedback = Mock(spec=LocalFeedback)
-            coarse_buffer = Mock(spec=BufferBase)
 
             n_coarse = h
             self.cavity_feedback.n_coarse = n_coarse
-            _i_coarse = TwoTurnArray(n_coarse, dtype=complex)
+            _i_coarse = np.zeros(n_coarse, dtype=complex)
             _i_coarse[0] = 1.5 + 0 * 1j
-            coarse_buffer.i_beam = _i_coarse
+            self.cavity_feedback.coarse_beam_current = _i_coarse
 
-            _v_ant = TwoTurnArray(n_coarse, dtype=complex)
-            _v_ant[:] = voltage_200 * np.exp(1j * 10 / 180 * np.pi)
-            coarse_buffer.v_ant = _v_ant
-
-            self.cavity_feedback.buffers_coarse = coarse_buffer
+            # The cavity sum phase is measured relative to the setpoint,
+            # so give the setpoint a non-zero phase of its own
+            _setpoint_phase = 30 / 180 * np.pi
+            self.cavity_feedback.coarse_setpoint_voltage = (
+                voltage_200 * np.exp(1j * _setpoint_phase) * np.ones(n_coarse)
+            )
+            self.cavity_feedback.coarse_cavity_voltage = (
+                self.cavity_feedback.coarse_setpoint_voltage
+                * np.exp(1j * 10 / 180 * np.pi)
+            )
             self.cavity_feedback.relative_amplitude_correction = None
         else:
             self.cavity_feedback = None
@@ -373,3 +377,85 @@ class TestSPSBeamFeedback(BLonDTestCase):
         self.assertEqual(
             self.cavity.cavity_feedback_list[1], self.cavity_feedback
         )
+
+
+class TestSPSBeamControlWithCavityFeedback(BLonDTestCase):
+    """SPSBeamControl reading the cavity sum from a real SPSCavityFeedback."""
+
+    current_thres = 1e-3
+
+    def setUp(self):
+        energy = np.sqrt(momentum**2 + proton.mass**2)
+        rel_beta = np.sqrt(1 - 1 / (energy / proton.mass) ** 2)
+
+        # Low intensity so that beam loading barely moves the gap phase
+        self.beam = Beam(1e10, proton)
+        cycle = ConstantMagneticCycle(proton, momentum, in_unit="momentum")
+        lattice = DriftSimple(
+            orbit_length=circumference, momentum_compaction_factor=alpha
+        )
+        cavity = MultiHarmonicRFStation(
+            voltage=np.array([voltage_200, voltage_800]),
+            phi_rf=np.array([phase_200, phase_800]),
+            harmonic=np.array([h, 4 * h]),
+            n_harmonics=2,
+            main_harmonic_idx=0,
+        )
+        t_rf = (
+            2
+            * np.pi
+            / cavity.calc_main_harmonic_omega_rf_design(
+                rel_beta, lattice.orbit_length
+            )
+        )
+        self.profile = StaticProfile(
+            cut_left=0.0, cut_right=4 * t_rf, n_bins=4 * 2**5
+        )
+
+        # Enough pre-tracking for the antenna voltage to settle on the
+        # setpoint, so the cavity sum phase without beam loading is ~0
+        self.cavity_feedback = SPSCavityFeedback(
+            profile=self.profile,
+            g_llrf=20,
+            g_tx=1,
+            a_comb=63 / 64,
+            n_pretrack=20,
+        )
+        cavity.attach_cavity_feedback(self.cavity_feedback, harmonic_index=0)
+
+        self.beam_control = SPSBeamControl(
+            profile=self.profile,
+            k_phi_n=k_phi_n,
+            k_phi_nm1=k_phi_nm1,
+            k_eps_n=k_eps_n,
+            k_z_n=k_z_n,
+            k_a_n=k_a_n,
+            k_b_n=k_b_n,
+            phi_sync=0.0,
+            pl_gain=1.0,
+            action_delay=action_delay,
+            current_thres=self.current_thres,
+        )
+        cavity.attach_beam_feedback(self.beam_control)
+
+        ring = Ring(circumference)
+        ring.add_elements([self.profile, cavity, self.beam_control, lattice])
+        simulation = Simulation(ring, cycle)
+        simulation.prepare_beam(
+            self.beam,
+            BiGaussian(1000, sigma_dt=tau_bunch / 4, seed=1234),
+        )
+        # Put the bunch in the middle of the profile
+        self.beam._dt.array_local += 1.5 * t_rf
+        simulation.finalize((self.beam,), 2)
+
+        self.profile.track(self.beam)
+        self.cavity_feedback.track(self.beam)
+
+    def test_cavity_sum_phase_relative_to_setpoint(self):
+        self.beam_control.dphi = 0.0
+        self.beam_control.cavity_sum_phase(self.current_thres)
+
+        # The absolute antenna-voltage phase is about -90 degrees here,
+        # because the SPS setpoint is rotated by -pi/2 in I/Q
+        self.assertLess(abs(np.degrees(self.beam_control.dphi)), 3.0)

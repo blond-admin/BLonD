@@ -45,7 +45,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
     from blond.core.beam.base import BeamBaseClass
     from blond.core.simulation.simulation import Simulation
-    from blond.physics.feedbacks.base import LocalFeedback
+    from blond.physics.feedbacks.cavity_feedback import IQCavityFeedback
     from blond.physics.profiles import ProfileBaseClass
     from blond.physics.rf_station import RFStationBaseClass
 
@@ -296,41 +296,59 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         """
         Calculate the cavity sum phase when tracking with cavity feedbacks.
 
-        This method sums the cavity gap voltage over all rf stations having
-        the main harmonic and that have a cavity feedback model acting the
-        main harmonic. Cavity sum phase is then added to `dphi`.
+        This method sums the cavity voltage and the setpoint voltage over
+        all rf stations having the main harmonic and that have a cavity
+        feedback model acting on the main harmonic. The phase of the cavity
+        sum relative to the setpoint sum, averaged over the filled slots,
+        is then added to `dphi`.
 
         Parameters
         ----------
         current_thres
-            Beam current threshold for gating of the profiles.
+            Beam current threshold [A] for gating of the profiles.
+
+        Notes
+        -----
+        The cavity feedback has to provide the coarse-grid signals
+        `coarse_beam_current`, `coarse_cavity_voltage` and
+        `coarse_setpoint_voltage`, e.g. an `IQCavityFeedback`.
         """
         filled_slots: NumpyArray | None = None
         cavity_sum: NumpyArray | None = None
+        setpoint_sum: NumpyArray | None = None
 
         # iterate over rf stations on the main harmonic
         # TODO: Handling of simulations with some main rf stations without cavity FB and some with
         for cav in self._main_cavities:
             # Get cavity feedback on main harmonic for every rf station
-            _cavity_feedback: LocalFeedback = (
+            _cavity_feedback: IQCavityFeedback | None = (
                 cav.get_main_harmonic_cavity_feedback()
             )
+            if _cavity_feedback is None:
+                continue
 
-            # If the cavity is not None then add its contribution to the cavity sum
-            if _cavity_feedback is not None and filled_slots is None:
+            # The filled slots are taken from the first cavity feedback
+            if filled_slots is None:
                 filled_slots = (
-                    np.abs(_cavity_feedback.buffers_coarse.i_beam[:])
+                    np.abs(_cavity_feedback.coarse_beam_current)
                     > current_thres
                 )
-
-                cavity_sum = np.copy(_cavity_feedback.buffers_coarse.v_ant[:])
-
-            elif _cavity_feedback is not None and filled_slots is not None:
-                cavity_sum += _cavity_feedback.buffers_coarse.v_ant[:]
+                cavity_sum = _cavity_feedback.coarse_cavity_voltage
+                setpoint_sum = _cavity_feedback.coarse_setpoint_voltage
+            else:
+                cavity_sum = (
+                    cavity_sum + _cavity_feedback.coarse_cavity_voltage
+                )
+                setpoint_sum = (
+                    setpoint_sum + _cavity_feedback.coarse_setpoint_voltage
+                )
 
         if cavity_sum is not None:
-            cavity_sum_phase = np.angle(cavity_sum)
-            cavity_sum_phase = cavity_sum_phase[filled_slots]
+            # Phase of the cavity sum w.r.t. the setpoint, as the setpoint
+            # can be rotated in I/Q (e.g. by -pi/2 in the SPS model)
+            cavity_sum_phase = np.angle(
+                cavity_sum[filled_slots] / setpoint_sum[filled_slots]
+            )
 
             self.dphi = self.dphi + np.mean(cavity_sum_phase)
 

@@ -1224,6 +1224,53 @@ class SPSCavityFeedback:
             )
         self.track_init()
 
+    @property
+    def coarse_beam_current(self) -> NumpyArray:
+        """
+        RF beam current [A] of the present turn on the coarse grid.
+
+        Both cavity types see the same beam profile on the same coarse
+        grid, so the beam current of the first cavity type is returned.
+
+        Returns
+        -------
+        coarse_beam_current
+            Copy of the coarse-grid RF beam current of the present turn.
+        """
+        return self.OTFB_1.coarse_beam_current
+
+    @property
+    def coarse_cavity_voltage(self) -> NumpyArray:
+        """
+        Total antenna voltage [V] of both cavity types on the coarse grid.
+
+        Returns
+        -------
+        coarse_cavity_voltage
+            Antenna voltage of the present turn, summed over all cavities
+            of both types.
+        """
+        return (
+            self.OTFB_1.coarse_cavity_voltage
+            + self.OTFB_2.coarse_cavity_voltage
+        )
+
+    @property
+    def coarse_setpoint_voltage(self) -> NumpyArray:
+        """
+        Total setpoint voltage [V] of both cavity types on the coarse grid.
+
+        Returns
+        -------
+        coarse_setpoint_voltage
+            Setpoint voltage of the present turn, summed over all cavities
+            of both types.
+        """
+        return (
+            self.OTFB_1.coarse_setpoint_voltage
+            + self.OTFB_2.coarse_setpoint_voltage
+        )
+
     def set_parent_rf_station(
         self, rf_station: SingleHarmonicRFStation | MultiHarmonicRFStation
     ):
@@ -1276,16 +1323,9 @@ class SPSCavityFeedback:
         )
         self.phase_correction = backend.array(self.phase_correction)
 
-        cav_sum = (
-            self.OTFB_1.buffers_coarse.v_ant.curr
-            + self.OTFB_2.buffers_coarse.v_ant.curr
+        self.gap_voltage_phase = np.angle(
+            self.coarse_cavity_voltage / self.coarse_setpoint_voltage
         )
-        cav_sum_ref = (
-            self.OTFB_1.buffers_coarse.v_setpoint.curr
-            + self.OTFB_2.buffers_coarse.v_setpoint.curr
-        )
-
-        self.gap_voltage_phase = np.angle(cav_sum / cav_sum_ref)
 
     def track_init(self):
         """Tracking of the SPSCavityFeedback without beam."""

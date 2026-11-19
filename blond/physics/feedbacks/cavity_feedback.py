@@ -356,6 +356,44 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         else:
             raise TypeError("The parent rf station was an unrecognized type")
 
+    @property
+    def coarse_beam_current(self) -> NumpyArray:
+        """
+        RF beam current [A] of the present turn on the coarse grid.
+
+        Returns
+        -------
+        coarse_beam_current
+            Copy of the coarse-grid RF beam current of the present turn.
+        """
+        return np.copy(self.buffers_coarse.i_beam[:])
+
+    @property
+    def coarse_cavity_voltage(self) -> NumpyArray:
+        """
+        Total antenna voltage [V] of all cavities on the coarse grid.
+
+        Returns
+        -------
+        coarse_cavity_voltage
+            Antenna voltage of the present turn, summed over the
+            `n_cavities` cavities the feedback controls.
+        """
+        return self.n_cavities * self.buffers_coarse.v_ant[:]
+
+    @property
+    def coarse_setpoint_voltage(self) -> NumpyArray:
+        """
+        Total setpoint voltage [V] of all cavities on the coarse grid.
+
+        Returns
+        -------
+        coarse_setpoint_voltage
+            Setpoint voltage of the present turn, summed over the
+            `n_cavities` cavities the feedback controls.
+        """
+        return self.n_cavities * self.buffers_coarse.v_setpoint[:]
+
     def update_rf_variables(
         self, omega_rf: float | None = None, harmonic: float | None = None
     ) -> None:
