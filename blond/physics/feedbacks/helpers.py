@@ -215,7 +215,7 @@ def rf_beam_current(
         n_points = int(downsample["points"])
 
         # Find which index in fine grid matches index in coarse grid
-        ind_fine = np.round((prof_time + dT - np.pi / omega_c) / T_s)
+        ind_fine = np.round((prof_time - dT - np.pi / omega_c) / T_s)
         ind_fine = ind_fine.astype(int)
         indices = np.where((ind_fine[1:] - ind_fine[:-1]) == 1)[0]
 
