@@ -1316,11 +1316,7 @@ class SPSCavityFeedback:
             self.OTFB_1.get_voltage_from_parent_rf_station()
         )
         self.phase_correction = self.alpha_sum - np.angle(
-            np.interp(
-                profile_hist_x,
-                self.OTFB_1.rf_centers,
-                self.OTFB_1.buffers_coarse.v_setpoint.curr,
-            )
+            np.mean(self.OTFB_1.buffers_coarse.v_setpoint.curr)
         )
 
         self.relative_amplitude_correction = backend.array(

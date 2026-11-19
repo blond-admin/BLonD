@@ -467,8 +467,8 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         self.relative_amplitude_correction /= (
             self.get_voltage_from_parent_rf_station()
         )
-        self.phase_correction = self.alpha_sum - np.mean(
-            np.angle(self.buffers_coarse.v_setpoint[:])
+        self.phase_correction = self.alpha_sum - np.angle(
+            np.mean(self.buffers_coarse.v_setpoint[:])
         )
 
         self.relative_amplitude_correction = backend.array(
