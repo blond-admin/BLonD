@@ -349,7 +349,12 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         voltage
             Voltage from the parent RF station, either at harmonic_index or the only one.
         """
-        return self._parent_rf_station.get_main_harmonic_voltage()
+        if isinstance(self._parent_rf_station, SingleHarmonicRFStation):
+            return self._parent_rf_station.voltage
+        elif isinstance(self._parent_rf_station, MultiHarmonicRFStation):
+            return self._parent_rf_station.voltage[self.harmonic_index]
+        else:
+            raise TypeError("The parent rf station was an unrecognized type")
 
     def update_rf_variables(
         self, omega_rf: float | None = None, harmonic: float | None = None

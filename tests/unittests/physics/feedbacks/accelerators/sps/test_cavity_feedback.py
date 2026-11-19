@@ -12,6 +12,7 @@ from blond import (
     MultiHarmonicRFStation,
     Ring,
     Simulation,
+    SingleHarmonicRFStation,
     StaticProfile,
     proton,
 )
@@ -23,6 +24,7 @@ from blond.physics.feedbacks.accelerators.sps import (
 from blond.physics.feedbacks.transfer_function_analysis import (
     estimate_transfer_function,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 # Initialize the accelerator
 circumference = 2 * np.pi * 1100.009  # [m]
@@ -978,3 +980,64 @@ class TestSPSCavityFeedbackTransferFunction(unittest.TestCase):
         self.assertEqual(len(peaks_exp), len(peaks_est))
 
         np.testing.assert_allclose(peaks_exp, peaks_est, atol=4)
+
+
+class TestSPSCavityFeedbackSingleHarmonic(BLonDTestCase):
+    """SPSCavityFeedback on a SingleHarmonicRFStation, whose voltage is a float."""
+
+    def setUp(self):
+        self.beam = Beam(intensity, proton)
+        cycle = ConstantMagneticCycle(proton, momentum, in_unit="momentum")
+        lattice = DriftSimple(
+            orbit_length=circumference, momentum_compaction_factor=alpha
+        )
+        self.cavity = SingleHarmonicRFStation(
+            voltage=voltage_200, phi_rf=phase_200, harmonic=h
+        )
+
+        t_rf = (
+            2
+            * np.pi
+            / self.cavity.calc_main_harmonic_omega_rf_design(
+                rel_beta, lattice.orbit_length
+            )
+        )
+        profile = StaticProfile(
+            cut_left=0.0, cut_right=4 * t_rf, n_bins=4 * 2**5
+        )
+
+        self.cavity_feedback = SPSCavityFeedback(
+            profile=profile,
+            g_ff=G_ff,
+            g_tx=G_tx,
+            g_llrf=G_llrf,
+            a_comb=a_comb,
+            n_pretrack=2,
+        )
+        self.cavity.attach_cavity_feedback(self.cavity_feedback)
+
+        ring = Ring(circumference)
+        ring.add_elements([profile, self.cavity, lattice])
+        simulation = Simulation(ring, cycle)
+        simulation.prepare_beam(
+            self.beam,
+            BiGaussian(
+                n_macroparticles=1000, sigma_dt=tau_bunch / 4, seed=1234
+            ),
+        )
+        # Runs SPSCavityFeedback.track_init via on_run_simulation
+        simulation.finalize((self.beam,), 1)
+        profile.track(self.beam)
+
+    def assert_normalised_to_station_voltage(self):
+        np.testing.assert_allclose(
+            self.cavity_feedback.relative_amplitude_correction,
+            np.abs(self.cavity_feedback.V_sum) / voltage_200,
+        )
+
+    def test_track_init_with_single_harmonic_station(self):
+        self.assert_normalised_to_station_voltage()
+
+    def test_track_with_single_harmonic_station(self):
+        self.cavity_feedback.track(self.beam)
+        self.assert_normalised_to_station_voltage()

@@ -1263,7 +1263,7 @@ class SPSCavityFeedback:
 
         # Calculate OTFB correction w.r.t. RF voltage and phase in RFStation
         self.relative_amplitude_correction /= (
-            self.OTFB_1._parent_rf_station.voltage[self.OTFB_1.harmonic_index]
+            self.OTFB_1.get_voltage_from_parent_rf_station()
         )
         self.phase_correction = self.alpha_sum - np.angle(
             np.mean(self.OTFB_1.buffers_coarse.v_setpoint.curr)
@@ -1306,7 +1306,7 @@ class SPSCavityFeedback:
 
         # Calculate OTFB correction w.r.t. RF voltage and phase in RFStation
         self.relative_amplitude_correction /= (
-            self.OTFB_1._parent_rf_station.voltage[self.OTFB_1.harmonic_index]
+            self.OTFB_1.get_voltage_from_parent_rf_station()
         )
         self.phase_correction = self.alpha_sum - np.angle(
             np.interp(

@@ -1,4 +1,5 @@
 import unittest
+import warnings
 from unittest.mock import Mock
 
 import numpy as np
@@ -17,6 +18,7 @@ from blond import (
 )
 from blond.physics.feedbacks.buffers import OneTurnBufferBase
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedback
+from blond.testing.backend_testing import BLonDTestCase
 
 circumference = 26658.8832  # [m]
 momentum = 450e9
@@ -253,3 +255,46 @@ class TestIQCavityFeedback(unittest.TestCase):
 
         with self.assertRaises(TypeError):
             _ = cavity_feedback.get_harmonic_and_omega_rf_phi_rf_design()
+
+
+class TestGetVoltageFromParentRFStation(BLonDTestCase):
+    def setUp(self):
+        self.profile = StaticProfile(cut_left=0.0, cut_right=2.5e-9, n_bins=64)
+
+    def test_multi_harmonic_uses_feedback_harmonic(self):
+        cavity = MultiHarmonicRFStation(
+            n_harmonics=2,
+            main_harmonic_idx=0,
+            voltage=np.array([voltage, voltage * 0.2]),
+            phi_rf=np.array([0.0, np.pi]),
+            harmonic=np.array([h, 4 * h]),
+        )
+        cavity_feedback = DummyFeedback(profile=self.profile, harmonic_index=1)
+        cavity.attach_cavity_feedback(cavity_feedback, harmonic_index=1)
+
+        self.assertEqual(
+            voltage * 0.2,
+            cavity_feedback.get_voltage_from_parent_rf_station(),
+        )
+
+    def test_single_harmonic_returns_voltage_without_warning(self):
+        cavity = SingleHarmonicRFStation(
+            voltage=voltage, phi_rf=0.0, harmonic=h
+        )
+        cavity_feedback = DummyFeedback(profile=self.profile)
+        cavity.attach_cavity_feedback(cavity_feedback)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            station_voltage = (
+                cavity_feedback.get_voltage_from_parent_rf_station()
+            )
+
+        self.assertEqual(voltage, station_voltage)
+
+    def test_incorrect_rf_station_raises(self):
+        cavity_feedback = DummyFeedback(profile=self.profile)
+        cavity_feedback._parent_rf_station = Mock(spec=DriftSimple)
+
+        with self.assertRaises(TypeError):
+            _ = cavity_feedback.get_voltage_from_parent_rf_station()
