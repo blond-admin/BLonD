@@ -1269,6 +1269,11 @@ class SPSCavityFeedback:
             np.mean(self.OTFB_1.buffers_coarse.v_setpoint.curr)
         )
 
+        self.relative_amplitude_correction = backend.array(
+            self.relative_amplitude_correction
+        )
+        self.phase_correction = backend.array(self.phase_correction)
+
         cav_sum = (
             self.OTFB_1.buffers_coarse.v_ant.curr
             + self.OTFB_2.buffers_coarse.v_ant.curr
