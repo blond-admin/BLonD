@@ -22,6 +22,7 @@ from blond.core.ordering import requires
 from blond.physics.profiles import StaticProfile
 
 if TYPE_CHECKING:  # pragma: no cover
+    from cupy.typing import NDArray as CupyArray
     from numpy.typing import NDArray as NumpyArray
 
     from blond.core.beam.base import BeamBaseClass
@@ -148,8 +149,8 @@ class EquidistantMultiProfile(MultiProfile):
         self._first_left_cut: float | None = None
         self.profiles: tuple[StaticProfile, ...] | None = None
 
-        self._continuous_memory_hist_x = None
-        self._continuous_memory_hist_y = None
+        self._continuous_memory_hist_x: NumpyArray | CupyArray | None = None
+        self._continuous_memory_hist_y: NumpyArray | CupyArray | None = None
 
         self.hist_y_to_density_factor: float | None = None
 
@@ -464,8 +465,9 @@ class EquidistantMultiProfile(MultiProfile):
         beam
             Beam class to interact with this element.
         """
-        if len(beam._dt.array_local) == 0:
-            # No particles to track
+        # The global size, not the local one: a rank without particles
+        # must still take part in the collective sum of the histograms.
+        if beam.common_array_size == 0:
             self._continuous_memory_hist_y[:] = 0
             self.hist_y_to_density_factor = 0.0
             return

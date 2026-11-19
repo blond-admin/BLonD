@@ -26,7 +26,7 @@ from __future__ import annotations
 import warnings
 from abc import abstractmethod
 from copy import deepcopy
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 import numpy as np
 from scipy.constants import speed_of_light as c0
@@ -92,7 +92,7 @@ class MagneticCycleBase(ProgrammedCycle, HasPropertyCache):
     def on_init_simulation(
         self,
         simulation: Simulation,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.__init__` is called.
@@ -126,7 +126,7 @@ class MagneticCycleBase(ProgrammedCycle, HasPropertyCache):
         simulation: Simulation,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.run_simulation` is called.
@@ -154,7 +154,7 @@ class MagneticCycleBase(ProgrammedCycle, HasPropertyCache):
         *,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Invalidate the property cache at the start of each simulation run.
@@ -380,12 +380,48 @@ class ConstantMagneticCycle(MagneticCycleBase):
         self._in_unit = in_unit
         self._bending_radius = bending_radius
 
-        self._total_energy_cache: dict[int, float] | None = {}
+        self._total_energy_cache: dict[int, float] = {}
+
+    @property
+    def value(self) -> float:
+        """
+        Constant value of the magnetic cycle.
+
+        Returns
+        -------
+        value
+            Constant value, in the unit given by `in_unit`.
+        """
+        return self._value
+
+    @property
+    def in_unit(self) -> SynchronousDataTypes:
+        """
+        Quantity of `value`.
+
+        Returns
+        -------
+        in_unit
+            'momentum', 'total energy', 'kinetic energy' or 'bending field'.
+        """
+        return self._in_unit
+
+    @property
+    def bending_radius(self) -> float | None:
+        """
+        Bending radius associated with a 'bending field'.
+
+        Returns
+        -------
+        bending_radius
+            Bending radius, in [m], or None.
+        """
+        return self._bending_radius
 
     def on_init_simulation(
         self,
         simulation: Simulation,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.__init__` is called.
@@ -556,7 +592,7 @@ class MagneticCyclePerTurn(MagneticCycleBase):
     def on_init_simulation(
         self,
         simulation: Simulation,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.__init__` is called.
@@ -818,7 +854,7 @@ class MagneticCyclePerTurnAllRFStations(MagneticCycleBase):
     def on_init_simulation(
         self,
         simulation: Simulation,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.__init__` is called.
@@ -1079,6 +1115,85 @@ class MagneticCycleByTime(MagneticCycleBase):
         )
         self._t_max = reference_time.max()
 
+        self._reference_time = reference_time.copy()
+        self._reference_values = reference_values.copy()
+        self._in_unit = in_unit
+        self._bending_radius = bending_radius
+        self._interpolator_type = interpolator
+        self._interpolator_kwargs = {**kwargs}
+
+    @property
+    def reference_time(self) -> NumpyArray:
+        """
+        The times of the reference values.
+
+        Returns
+        -------
+        reference_time
+            Times, in [s].
+        """
+        return self._reference_time
+
+    @property
+    def reference_values(self) -> NumpyArray:
+        """
+        Reference values as given at construction.
+
+        Returns
+        -------
+        reference_values
+            Values at `reference_time`, in the unit given by `in_unit`.
+        """
+        return self._reference_values
+
+    @property
+    def in_unit(self) -> SynchronousDataTypes:
+        """
+        Quantity of `reference_values`.
+
+        Returns
+        -------
+        in_unit
+            'momentum', 'total energy', 'kinetic energy' or 'bending field'.
+        """
+        return self._in_unit
+
+    @property
+    def bending_radius(self) -> float | None:
+        """
+        Bending radius associated with a 'bending field'.
+
+        Returns
+        -------
+        bending_radius
+            Bending radius, in [m], or None.
+        """
+        return self._bending_radius
+
+    @property
+    def interpolator_type(self) -> type:
+        """
+        Interpolation class used between the reference values.
+
+        Returns
+        -------
+        interpolator_type
+            Class that was called with the reference data.
+        """
+        return self._interpolator_type
+
+    @property
+    def interpolator_kwargs(self) -> dict[str, Any]:
+        """
+        Keyword arguments given to the interpolator.
+
+        Returns
+        -------
+        interpolator_kwargs
+            Keyword arguments of `interpolator_type`.
+        """
+        return self._interpolator_kwargs
+
     @requires(
         [
             "AltersReference",  # required for pre-tracking in `_calc_n_turns_max`
@@ -1087,7 +1202,7 @@ class MagneticCycleByTime(MagneticCycleBase):
     def on_init_simulation(
         self,
         simulation: Simulation,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.__init__` is called.
@@ -1222,10 +1337,12 @@ class MagneticCycleByTime(MagneticCycleBase):
         base_values: NumpyArray,
         in_unit: SynchronousDataTypes = "momentum",
         bending_radius: float | None = None,
-        interpolator: Akima1DInterpolator
-        | PchipInterpolator
-        | interp1d
-        | AnyInterpolator = interp1d,
+        interpolator: type[
+            Akima1DInterpolator
+            | PchipInterpolator
+            | interp1d
+            | AnyInterpolator
+        ] = interp1d,
     ) -> MagneticCycleByTime:
         """
         Initialize object without simulation context.
@@ -1271,6 +1388,26 @@ class MagneticCycleByTime(MagneticCycleBase):
         )
         ret.configure()
         return ret
+
+
+@overload
+def _to_magnetic_rigidity(
+    data: int | float,
+    mass: float,
+    charge: float,
+    convert_from: SynchronousDataTypes = "momentum",
+    bending_radius: float | None = None,
+) -> float: ...
+
+
+@overload
+def _to_magnetic_rigidity(
+    data: NumpyArray,
+    mass: float,
+    charge: float,
+    convert_from: SynchronousDataTypes = "momentum",
+    bending_radius: float | None = None,
+) -> NumpyArray: ...
 
 
 def _to_magnetic_rigidity(

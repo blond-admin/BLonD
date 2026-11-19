@@ -48,6 +48,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from typing import Any
 
     from cupy.typing import NDArray as CupyArray
+    from numpy.typing import ArrayLike
     from numpy.typing import NDArray as NumpyArray
 
     from blond.core.beam.base import BeamBaseClass
@@ -103,7 +104,7 @@ class RFManipulationBaseClass(BeamPhysicsRelevant, Schedulable, ABC):
         self,
         section_index: int,
         name: str | None = None,
-        **kwargs: dict[str, Any],  # for MRO of fused elements
+        **kwargs: Any,  # for MRO of fused elements
     ):
         super().__init__(
             section_index=section_index,
@@ -230,6 +231,124 @@ class RFManipulationBaseClass(BeamPhysicsRelevant, Schedulable, ABC):
         super()._track(beam=beam)
         self.apply_active_schedules(reference_time=float(beam.reference.time))
 
+    def _track_interp(
+        self,
+        beam: BeamBaseClass,
+        reference_energy_change: float,
+        time_axis: NumpyArray | CupyArray,
+        voltage: NumpyArray | CupyArray,
+        sparse_metadata: dict | None = None,
+    ):
+        if self._delayed_kick is not None:
+            self._delayed_kick.register(
+                time_axis=time_axis,
+                voltage=voltage - reference_energy_change,
+                sparse_metadata=sparse_metadata,
+            )
+        else:
+            backend.specials.kick_interpolated(
+                dt=beam.read_partial_dt(),
+                dE=beam.write_partial_dE(),
+                voltage=backend.array(voltage, dtype=backend.float),
+                bin_centers=backend.array(time_axis, dtype=backend.float),
+                charge=beam.signed_charge_with_direction(),
+                acceleration_kick=-reference_energy_change,  # Mind the minus!
+                **(sparse_metadata or {}),
+            )
+
+
+class ArbitraryRFWaveform(RFManipulationBaseClass):
+    """
+    Class to kick the beam with an arbitrary RF waveform.
+
+    The waveform is interpolated at the particle coordinates and treated
+    as a voltage that modifies the particle energy coordinates.  A gain
+    value can be specified, which the waveform is multiplied by to allow
+    for easy variation of the kick amplitude.
+
+    Parameters
+    ----------
+    time
+        The time array of the applied waveform, in [s].
+    waveform
+        The voltage waveform to be applied, in [V].
+    waveform_gain
+        A multiplication factor applied to the waveform.
+    section_index
+        Section index to group elements into sections.
+    name
+        User given name of the element.
+    **kwargs
+        Additional keyword arguments for method
+        resolution order of inheriting elements.
+    """
+
+    def __init__(
+        self,
+        time: ArrayLike,
+        waveform: ArrayLike,
+        waveform_gain: float = 1,
+        section_index: int = 0,
+        name: str | None = None,
+        **kwargs: dict[str, Any],  # for MRO of fused elements
+    ):
+        super().__init__(section_index=section_index, name=name, **kwargs)
+
+        self.time = backend.as_backend_array(time)
+        self.waveform = backend.as_backend_array(waveform)
+
+        if len(self.time.shape) != 1 or len(self.waveform.shape) != 1:
+            raise ValueError(
+                "Both time and waveform must be 1 dimensional, but got "
+                f"{self.time.shape=} and {self.waveform.shape=}."
+            )
+
+        if self.time.size != self.waveform.size:
+            raise ValueError(
+                "time and waveform array lengths must match, "
+                f"but they are {len(self.time)} and "
+                f"{len(self.waveform)} respectively."
+            )
+
+        time_delta = self.time[1:] - self.time[:-1]
+
+        if np.any(time_delta < 0):
+            raise ValueError("Time array must be strictly ascending.")
+
+        if np.max(time_delta) / np.min(time_delta) - 1 > 1e-10:  # noqa: PLR2004
+            raise ValueError(
+                "Continuous time is required, but the bin spacing varies too "
+                f"much.  Maximum delta {np.max(time_delta)}, minimum delta "
+                f"{np.min(time_delta)}."
+            )
+
+        self.waveform_gain: float = waveform_gain
+        self._register_schedulable_variables("waveform_gain")
+
+        # TODO:  Add delayed kick infrastructure
+        self._delayed_kick = None
+
+    def _track(self, beam: BeamBaseClass):
+        """
+        Main simulation routine to be called in the mainloop.
+
+        Parameters
+        ----------
+        beam
+            Beam class to interact with this element.
+        """
+        super()._track(beam=beam)
+        reference_energy_change = self.track_reference(
+            beam.reference, beam.is_counter_rotating
+        )
+
+        self._track_interp(
+            beam=beam,
+            reference_energy_change=reference_energy_change,
+            time_axis=self.time,
+            voltage=self.waveform * self.waveform_gain,
+        )
+
 
 class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
     """
@@ -292,7 +411,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         delayed_kick: PooledInterpolationKick | None = None,
         delayed_kick_time_axis: NumpyArray | CupyArray | None = None,
         main_harmonic_idx: int = 0,
-        **kwargs: dict[str, Any],  # for MRO of fused elements
+        **kwargs: Any,  # for MRO of fused elements
     ):
         assert n_rf > 0, f"{n_rf=}"
 
@@ -465,7 +584,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         simulation: Simulation,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.run_simulation` is called.
@@ -488,7 +607,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         *,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Update design RF frequencies and phases from the beam reference.
@@ -601,7 +720,9 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         pass
 
     @abstractmethod  # pragma: no cover
-    def get_main_harmonic_cavity_feedback(self) -> LocalFeedback:
+    def get_main_harmonic_cavity_feedback(
+        self,
+    ) -> LocalFeedback | LocalFeedbackExp | None:
         """
         Return the LocalFeedback acting on the main harmonic.
 
@@ -964,31 +1085,6 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         ):
             self._update_delta_phi_rf_from_beam_feedback()
 
-    def _track_interp(
-        self,
-        beam: BeamBaseClass,
-        reference_energy_change: float,
-        time_axis: NumpyArray | CupyArray,
-        voltage: NumpyArray | CupyArray,
-        sparse_metadata: dict | None = None,
-    ):
-        if self._delayed_kick is not None:
-            self._delayed_kick.register(
-                time_axis=time_axis,
-                voltage=voltage - reference_energy_change,
-                sparse_metadata=sparse_metadata,
-            )
-        else:
-            backend.specials.kick_interpolated(
-                dt=beam.read_partial_dt(),
-                dE=beam.write_partial_dE(),
-                voltage=backend.array(voltage, dtype=backend.float),
-                bin_centers=backend.array(time_axis, dtype=backend.float),
-                charge=beam.signed_charge_with_direction(),
-                acceleration_kick=-reference_energy_change,  # Mind the minus!
-                **(sparse_metadata or {}),
-            )
-
     def _update_delta_phi_rf_from_beam_feedback(self):
         """
         Update the phase slip for the next turn depending on the frequency change from the beam feedback.
@@ -1182,13 +1278,14 @@ class SingleHarmonicRFStation(
         section_index: int = 0,
         local_wakefield: WakeField | None = None,
         cavity_feedback: LocalFeedback
-        | tuple[LocalFeedback, ...]
+        | LocalFeedbackExp
+        | list[LocalFeedback | LocalFeedbackExp | None]
         | None = None,
         beam_feedback: BeamFeedbackBase | None = None,
         name: str | None = None,
         delayed_kick: PooledInterpolationKick | None = None,
         delayed_kick_time_axis: NumpyArray | CupyArray | None = None,
-        **kwargs: dict[str, Any],  # for MRO of fused elements
+        **kwargs: Any,  # for MRO of fused elements
     ):
         if voltage is not None:
             assert voltage >= 0, f"{voltage=}"
@@ -1319,7 +1416,9 @@ class SingleHarmonicRFStation(
         """
         return self.omega_rf_design
 
-    def get_main_harmonic_cavity_feedback(self) -> LocalFeedback:
+    def get_main_harmonic_cavity_feedback(
+        self,
+    ) -> LocalFeedback | LocalFeedbackExp | None:
         """
         Return the LocalFeedback acting on the main harmonic.
 
@@ -1376,7 +1475,7 @@ class SingleHarmonicRFStation(
             reference, beam.is_counter_rotating
         )
 
-        if beam.common_array_size > 0:
+        if beam.n_macroparticles_partial() > 0:
             if self.any_feedback_not_none:
                 voltage = backend.array(
                     self.calc_gap_voltage_with_feedbacks(), dtype=backend.float
@@ -1706,13 +1805,14 @@ class MultiHarmonicRFStation(
         section_index: int = 0,
         local_wakefield: WakeField | None = None,
         cavity_feedback: LocalFeedback
-        | tuple[LocalFeedback, ...]
+        | LocalFeedbackExp
+        | list[LocalFeedback | LocalFeedbackExp | None]
         | None = None,
         beam_feedback: BeamFeedbackBase | None = None,
         name: str | None = None,
         delayed_kick: PooledInterpolationKick | None = None,
         delayed_kick_time_axis: NumpyArray | CupyArray | None = None,
-        **kwargs: dict[str, Any],  # for MRO of fused elements
+        **kwargs: Any,  # for MRO of fused elements
     ):
         if voltage is not None:
             assert np.all(voltage >= 0), f"{voltage=}"
@@ -1871,7 +1971,9 @@ class MultiHarmonicRFStation(
         """
         return self.omega_rf_design[self.main_harmonic_idx]
 
-    def get_main_harmonic_cavity_feedback(self) -> LocalFeedback:
+    def get_main_harmonic_cavity_feedback(
+        self,
+    ) -> LocalFeedback | LocalFeedbackExp | None:
         """
         Return the LocalFeedback acting on the main harmonic.
 
@@ -1962,7 +2064,7 @@ class MultiHarmonicRFStation(
             reference, beam.is_counter_rotating
         )
 
-        if beam.common_array_size > 0:
+        if beam.n_macroparticles_partial() > 0:
             if self.any_feedback_not_none:
                 voltage = backend.array(
                     self.calc_gap_voltage_with_feedbacks(), dtype=backend.float

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import itertools
 import os
-import time
+import secrets
 from typing import TYPE_CHECKING
 
 import cupy as cp  # type: ignore
@@ -21,6 +21,7 @@ import numpy as np
 from blond.core.backends.backend import INDEX_DTYPE, Specials
 from blond.core.backends.cuda.compiled_dir_handler import cuda_compiled_dir
 from blond.core.backends.flags import BeamFlags
+from blond.core.backends.mpi_distributed.helpers import mpi_local_gpu_index
 from blond.generals.compiled_cache import mark_used
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -28,7 +29,14 @@ if TYPE_CHECKING:  # pragma: no cover
     from numpy.typing import NDArray as NumpyArray
 
 _filepath = os.path.realpath(__file__)
-_compute_capability = cp.cuda.Device(0).compute_capability
+
+# Under MPI, each rank of a node takes its own GPU. This must happen
+# before the device queries below and before any CUDA work.
+_device_index = mpi_local_gpu_index(cp.cuda.runtime.getDeviceCount())
+if _device_index is not None:
+    cp.cuda.Device(_device_index).use()
+# `Device()` is the current device, which differs from GPU 0 under MPI.
+_compute_capability = cp.cuda.Device().compute_capability
 
 FLOAT = np.float64
 
@@ -61,6 +69,27 @@ gpu_module = cp.RawModule(
 # Refresh the LRU stamp on the cache dir we loaded from.
 mark_used(_basepath)
 
+# Fused map-reduce kernels: the element-wise part runs inside the
+# reduction, so no beam-sized temporary array is allocated.
+_centred_dot_product_kernel = cp.ReductionKernel(
+    in_params="T array_1, T offset_1, T array_2, T offset_2",
+    out_params="T acc",
+    map_expr="(array_1 - offset_1) * (array_2 - offset_2)",
+    reduce_expr="a + b",
+    post_map_expr="acc = a",
+    identity="0",
+    name="centred_dot_product_1d_array",
+)
+_count_flag_kernel = cp.ReductionKernel(
+    in_params="int32 flags, int32 flag",
+    out_params="int64 count",
+    map_expr="flags == flag ? 1 : 0",
+    reduce_expr="a + b",
+    post_map_expr="count = a",
+    identity="0",
+    name="count_flag",
+)
+
 _drift_simple = gpu_module.get_function("drift_simple")
 _drift_like_line_segment = gpu_module.get_function("drift_like_line_segment")
 _drift_exact = gpu_module.get_function("drift_exact")
@@ -87,9 +116,9 @@ _apply_sr_with_quantum_excitation = gpu_module.get_function(
     "apply_sr_with_quantum_excitation"
 )
 
-default_blocks = 2 * cp.cuda.Device(0).attributes["MultiProcessorCount"]
-default_threads = cp.cuda.Device(0).attributes["MaxThreadsPerBlock"]
-max_shared_memory_per_block = cp.cuda.Device(0).attributes[
+default_blocks = 2 * cp.cuda.Device().attributes["MultiProcessorCount"]
+default_threads = cp.cuda.Device().attributes["MaxThreadsPerBlock"]
+max_shared_memory_per_block = cp.cuda.Device().attributes[
     "MaxSharedMemoryPerBlock"
 ]
 blocks = int(os.environ.get("GPU_BLOCKS", default_blocks))
@@ -118,7 +147,11 @@ _RF_PARAMS_BATCH_DTYPE = np.dtype(
         ("phi_rf", FLOAT, (MAX_RF_HARMONICS_PER_LAUNCH,)),
     ]
 )
-_quantum_excitation_seed_counter = itertools.count(time.time_ns())
+# Seeds count up per launch, so the start must differ between processes
+# (MPI ranks, array jobs) that start within the same microseconds, or they
+# reuse each other's noise a few launches apart. 63 bit: room to count up
+# within `np.uint64`.
+_quantum_excitation_seed_counter = itertools.count(secrets.randbits(63))
 
 
 class CudaSpecials(Specials):  # NOQA: D101
@@ -275,6 +308,34 @@ class CudaSpecials(Specials):  # NOQA: D101
 
         """Return the sum of dot product of two 1d arrays."""
         return cp.dot(array_1, array_2)
+
+    @staticmethod
+    def centred_dot_product_1d_array(  # NOQA: D102
+        array_1: CupyArray,
+        offset_1: float,
+        array_2: CupyArray,
+        offset_2: float,
+    ) -> float:
+        assert array_1.device != "cpu", (
+            f"Requires Cupy array, but got {type(array_1)}."
+        )
+        assert array_2.device != "cpu", (
+            f"Requires Cupy array, but got {type(array_2)}."
+        )
+        assert array_1.dtype == FLOAT
+        assert array_2.dtype == FLOAT
+        assert array_1.size == array_2.size
+        return _centred_dot_product_kernel(
+            array_1, FLOAT(offset_1), array_2, FLOAT(offset_2)
+        )
+
+    @staticmethod
+    def count_flag(flags: CupyArray, flag: int) -> int:  # NOQA: D102
+        assert flags.device != "cpu", (
+            f"Requires Cupy array, but got {type(flags)}."
+        )
+        assert flags.dtype == np.int32
+        return int(_count_flag_kernel(flags, np.int32(flag)))
 
     @staticmethod
     def drift_simple(  # NOQA: D102
@@ -609,7 +670,8 @@ class CudaSpecials(Specials):  # NOQA: D101
         alpha = FLOAT(alpha)
         omega_rf = FLOAT(omega_rf)
         phi_rf = FLOAT(phi_rf)
-        bin_size = FLOAT(bin_size)
+        # `bin_size` is not passed on: the trapezoidal step cancels in the
+        # sin/cos ratio returned below.
 
         result = cp.zeros(2, dtype=FLOAT)
         # The kernel reduces each block in shared memory instead of
@@ -625,7 +687,6 @@ class CudaSpecials(Specials):  # NOQA: D101
                 alpha,  # alpha
                 omega_rf,  # omega_rf
                 phi_rf,  # phi_rf
-                bin_size,  # bin_size
                 np.int32(len(hist_x)),  # n_bins
             ),
             block=block_size,
@@ -695,8 +756,7 @@ class CudaSpecials(Specials):  # NOQA: D101
                 / float(np.sqrt(longitudinal_damping_time))
                 * total_energy
             )
-            # The counter guarantees a distinct seed per launch even on
-            # platforms where consecutive clock reads return the same value.
+            # The counter gives a distinct seed per launch.
             # Each thread uses its tid as the cuRAND subsequence.
             base_seed = np.uint64(next(_quantum_excitation_seed_counter))
             _apply_sr_with_quantum_excitation(

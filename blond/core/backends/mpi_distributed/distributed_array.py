@@ -11,12 +11,18 @@
 
 from __future__ import annotations
 
-from math import sqrt
+from math import inf, sqrt
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from blond.core.backends.backend import backend
+from blond.core.backends.mpi_distributed.callables import (
+    global_reduce,
+    global_sum_array,
+)
 from blond.core.backends.mpi_distributed.helpers import MPI
-from blond.generals.cupy_.no_cupy_import import copy_to_cpu
+from blond.generals.cupy_.no_cupy_import import copy_to_cpu, is_cupy_array
 from blond.generals.exceptions_ import ArrayPrecisionError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -30,6 +36,12 @@ class DistributedArray:
 
     This class is intended to hold the beam dE and dt coordinates,
     which are arrays with the size up to some TB.
+
+    Each rank holds its own chunk. Creating it and assigning
+    `array_local` are collectives, which every rank makes together:
+    they reduce `global_size` right away, so that reading it never is
+    one. Data that only rank 0 holds is not distributed yet; turn it
+    into chunks with `scatter_from_root` first.
 
     Parameters
     ----------
@@ -54,6 +66,33 @@ class DistributedArray:
             self._is_distributed = self._size > 1
 
         self._histogram_local_cache: dict[int, NumpyArray | CupyArray] = {}
+
+    @property
+    def array_local(self) -> NumpyArray | CupyArray:
+        """
+        The array data on this rank.
+
+        Replacing it is a collective, which every rank must make
+        together (e.g. when purging lost particles): it reduces the new
+        `global_size`.
+
+        Returns
+        -------
+        array_local
+            The array data on this rank.
+        """
+        return self._array_local
+
+    @array_local.setter
+    def array_local(self, array: NumpyArray | CupyArray) -> None:
+        if array is None:
+            raise TypeError(
+                "A rank holding no array is not distributed: scatter "
+                "rank 0's array with `scatter_from_root` first."
+            )
+        self._array_local = array
+        # np.size: user input (e.g. a list) is converted only afterwards
+        self._global_size = int(global_reduce(np.size(array))[0])
 
     def copy_as_numpy(self) -> NumpyArray:
         """
@@ -94,54 +133,12 @@ class DistributedArray:
         """
         return self._is_distributed
 
-    def mpi_scatter(self) -> None:
-        """
-        Scatter a 1D NumPy array.
-
-        Scatter a 1D NumPy array.
-        Rank 0 owns the global array before scatter.
-        After scatter, each rank owns its local chunk.
-        """
-        if not self._is_distributed:
-            return
-
-        size = self._comm.Get_size()
-        rank = self._comm.Get_rank()
-
-        chunks = None
-        root_exception: Exception | None = None
-        root_error: str | None = None
-
-        if rank == 0:
-            # Split array into `size` chunks. Any failure here must be
-            # announced before the scatter below: every other rank is
-            # already blocking inside it, so raising straight away would
-            # deadlock the whole run instead of reporting the problem.
-            try:
-                chunks = backend.array_split(self.array_local, size)
-            except Exception as exc:
-                root_exception = exc
-                root_error = f"{type(exc).__name__}: {exc}"
-
-        root_error = self._comm.bcast(root_error, root=0)
-        if root_error is not None:
-            if root_exception is not None:
-                raise root_exception
-            raise RuntimeError(  # pragma: no cover # only non-root ranks
-                f"Rank 0 failed to split the array before `mpi_scatter`, "
-                f"so there is nothing to scatter: {root_error}"
-            )
-
-        # Each rank receives one chunk
-        self.array_local = self._comm.scatter(chunks, root=0)
-
     def mpi_gather(self) -> NumpyArray | CupyArray | None:
         """
         Gather the distributed data and return it as a single array.
 
-        Gather a 1D NumPy array.
-        Rank 0 owns the global array after scatter.
-        Before scatter, each rank owns its local chunk.
+        The chunks are joined in rank order, which undoes
+        `scatter_from_root`.
 
         Returns
         -------
@@ -164,12 +161,12 @@ class DistributedArray:
     @property
     def local_size(self) -> int:
         """
-        Get the number of elements on the local processes.
+        Get the number of elements on this rank.
 
         Returns
         -------
         int
-            The total size of the distributed array across all processes.
+            The number of elements on this rank.
         """
         return self.array_local.size
 
@@ -178,21 +175,48 @@ class DistributedArray:
         """
         Get the total number of elements across all processes.
 
+        Reduced when `array_local` is assigned, so reading it is not a
+        collective and may happen on a single rank.
+
         Returns
         -------
         int
             The total size of the distributed array across all processes.
         """
-        local_size = self.array_local.size
+        return self._global_size
 
-        if self._is_distributed:
-            total_size = self._comm.allreduce(local_size, op=MPI.SUM)
-        else:
-            total_size = local_size
+    def min_max(self) -> tuple[float, float]:
+        """
+        Compute the global minimum and maximum in one collective.
 
-        return total_size
+        A rank without elements (e.g. after all its particles were lost)
+        takes part with ``+inf`` and ``-inf``, so the other ranks still get
+        the extrema instead of waiting for them forever.
 
-    def min(self):
+        Returns
+        -------
+        global_min
+            The minimum value across all distributed array chunks.
+        global_max
+            The maximum value across all distributed array chunks.
+
+        Raises
+        ------
+        ValueError
+            On every rank, if no rank holds any element.
+        """
+        array = self.array_local
+        local = (-inf, -inf)  # negated minimum, so that MAX reduces both
+        if array.size:
+            local = (-float(array.min()), float(array.max()))
+        negative_min, global_max = global_reduce(*local, op="MAX")
+        if global_max == -inf:  # same on all ranks, so is the raise
+            raise ValueError(
+                "`min`/`max` of an array without elements on any rank."
+            )
+        return -float(negative_min), float(global_max)
+
+    def min(self) -> float:
         """
         Compute the global minimum across all processes.
 
@@ -200,17 +224,14 @@ class DistributedArray:
         -------
         float
             The minimum value across all distributed array chunks.
+
+        See Also
+        --------
+        min_max : Both extrema, at the cost of one.
         """
-        local_min = float(backend.min(self.array_local))
+        return self.min_max()[0]
 
-        if self._is_distributed:
-            global_min = self._comm.allreduce(local_min, op=MPI.MIN)
-        else:
-            global_min = local_min
-
-        return global_min
-
-    def max(self):
+    def max(self) -> float:
         """
         Compute the global maximum across all processes.
 
@@ -218,17 +239,14 @@ class DistributedArray:
         -------
         float
             The maximum value across all distributed array chunks.
+
+        See Also
+        --------
+        min_max : Both extrema, at the cost of one.
         """
-        local_max = float(backend.max(self.array_local))
+        return self.min_max()[1]
 
-        if self._is_distributed:
-            global_max = self._comm.allreduce(local_max, op=MPI.MAX)
-        else:
-            global_max = local_max
-
-        return global_max
-
-    def mean(self):
+    def mean(self) -> float:
         """
         Compute the global mean across all processes.
 
@@ -237,19 +255,9 @@ class DistributedArray:
         float
             The mean value across all distributed array chunks.
         """
-        local_sum = float(backend.sum(self.array_local))
-        local_count = self.array_local.size
+        return self.sum() / self.global_size
 
-        if self._is_distributed:
-            global_sum = self._comm.allreduce(local_sum, op=MPI.SUM)
-            global_count = self._comm.allreduce(local_count, op=MPI.SUM)
-        else:
-            global_sum = local_sum
-            global_count = local_count
-
-        return global_sum / global_count
-
-    def std(self):
+    def std(self) -> float:
         """
         Compute the global standard deviation across all processes.
 
@@ -262,19 +270,17 @@ class DistributedArray:
         float
             The standard deviation across all distributed array chunks.
         """
-        global_mean = self.mean()
-        centred = self.array_local - global_mean
-        # dot(x, x) is a faster sum(x**2)
-        local_sum_sq = float(backend.dot(centred, centred))
+        mean = self.mean()
+        local = self.array_local
+        # centred per element in the kernel, without copying the array
+        local_sum_sq = float(
+            backend.specials.centred_dot_product_1d_array(
+                local, mean, local, mean
+            )
+        )
+        return sqrt(global_reduce(local_sum_sq)[0] / self.global_size)
 
-        if self._is_distributed:
-            global_sum_sq = self._comm.allreduce(local_sum_sq, op=MPI.SUM)
-        else:
-            global_sum_sq = local_sum_sq
-
-        return sqrt(global_sum_sq / self.global_size)
-
-    def sum(self):
+    def sum(self) -> float:
         """
         Compute the global sum across all processes.
 
@@ -284,13 +290,7 @@ class DistributedArray:
             The sum of all values across all distributed array chunks.
         """
         local_sum = float(backend.sum(self.array_local))
-
-        if self._is_distributed:
-            global_sum = self._comm.allreduce(local_sum, op=MPI.SUM)
-        else:
-            global_sum = local_sum
-
-        return global_sum
+        return float(global_reduce(local_sum)[0])
 
     def histogram(
         self,
@@ -327,7 +327,7 @@ class DistributedArray:
             assert out.dtype == backend.float
             array_write_local = out
 
-        hist_range = (self.min(), self.max()) if range is None else range
+        hist_range = self.min_max() if range is None else range
 
         backend.specials.histogram(
             array_read=self.array_local,
@@ -337,12 +337,7 @@ class DistributedArray:
         )
 
         # Combine histograms from all processes
-        if self._is_distributed:
-            self._comm.Allreduce(MPI.IN_PLACE, array_write_local, op=MPI.SUM)
-
-            return array_write_local
-        else:
-            return array_write_local
+        return global_sum_array(array_write_local)
 
     def histogram_sparse(
         self,
@@ -404,12 +399,7 @@ class DistributedArray:
         )
 
         # Combine histograms from all processes
-        if self._is_distributed:
-            self._comm.Allreduce(MPI.IN_PLACE, array_write_local, op=MPI.SUM)
-
-            return array_write_local
-        else:
-            return array_write_local
+        return global_sum_array(array_write_local)
 
 
 def concatenate(
@@ -468,3 +458,142 @@ def concatenate(
     return DistributedArray(
         backend.concatenate((array_1.array_local, array_2.array_local))
     )
+
+
+def local_sizes_match(*arrays: DistributedArray) -> bool:
+    """
+    Tell whether `arrays` have the same local size on every rank.
+
+    One collective, which every rank must make: a mismatch on any rank
+    makes all ranks return False, so that they can raise together.
+    Matching local sizes imply matching global sizes, but not the
+    other way round, since local mismatches can cancel out.
+
+    Parameters
+    ----------
+    *arrays
+        The arrays to compare.
+
+    Returns
+    -------
+    bool
+        True if all local sizes are equal on every rank.
+    """
+    local_mismatch = len({array.local_size for array in arrays}) > 1
+    return not global_reduce(float(local_mismatch), op="MAX")[0]
+
+
+def scatter_from_root(
+    global_array: NumpyArray | CupyArray | None,
+) -> NumpyArray | CupyArray | None:
+    """
+    Split rank 0's 1D array into one contiguous chunk per rank.
+
+    A collective, which every rank must make. Only rank 0's
+    `global_array` is read; the other ranks may pass None. Chunk sizes
+    and order are those of `np.array_split`. The chunks travel as host
+    buffers, not pickled, so no GPU holds more than its own chunk and a
+    chunk may exceed 2 GiB. A failure on rank 0 (e.g. a 2D array) is
+    raised on every rank, instead of leaving the others waiting.
+
+    Parameters
+    ----------
+    global_array
+        The whole array on rank 0; ignored on the other ranks.
+
+    Returns
+    -------
+    chunk
+        This rank's chunk, an array of the active backend with the
+        dtype of rank 0's array, ready for `DistributedArray`. None on
+        every rank if rank 0 passed None. Without MPI, `global_array`
+        itself.
+
+    Raises
+    ------
+    RuntimeError
+        On the other ranks, if rank 0 failed to prepare its array.
+    """
+    comm = None if MPI is None else MPI.COMM_WORLD
+    if comm is None or comm.Get_size() == 1:
+        return global_array
+    n_ranks = comm.Get_size()
+    rank = comm.Get_rank()
+
+    host_array, header = None, None
+    root_exception: Exception | None = None
+    root_error: str | None = None
+    if rank == 0:
+        # Any failure here must be announced before the transfer below:
+        # every other rank is already blocking in it, so raising straight
+        # away would deadlock the whole run.
+        try:
+            host_array = _host_1d_array_or_none(global_array)
+            if host_array is not None:
+                header = (host_array.size, host_array.dtype.str)
+        except Exception as exc:
+            root_exception = exc
+            root_error = f"{type(exc).__name__}: {exc}"
+
+    header, root_error = comm.bcast((header, root_error), root=0)
+    if root_error is not None:
+        if root_exception is not None:
+            raise root_exception
+        raise RuntimeError(
+            "Rank 0 failed to prepare the array for `scatter_from_root`, "
+            f"so there is nothing to scatter: {root_error}"
+        )
+    if header is None:
+        return None
+
+    n_global, dtype_str = header
+    chunk_sizes = [
+        n_global // n_ranks + (1 if r < n_global % n_ranks else 0)
+        for r in range(n_ranks)
+    ]
+    if rank == 0:
+        start = chunk_sizes[0]
+        for dest in range(1, n_ranks):
+            stop = start + chunk_sizes[dest]
+            comm.Send(host_array[start:stop], dest=dest)
+            start = stop
+        chunk = host_array[: chunk_sizes[0]]
+    else:
+        chunk = np.empty(chunk_sizes[rank], dtype=np.dtype(dtype_str))
+        comm.Recv(chunk, source=0)
+    # `backend.array` copies, so rank 0 drops the global array
+    return backend.array(chunk, dtype=chunk.dtype)
+
+
+def _host_1d_array_or_none(
+    array: NumpyArray | CupyArray | None,
+) -> NumpyArray | None:
+    """
+    `array` as a contiguous 1D host array, for sending it with MPI.
+
+    Parameters
+    ----------
+    array
+        A NumPy or CuPy array, or None.
+
+    Returns
+    -------
+    host_array
+        A contiguous host copy (or view) of `array`, or None.
+
+    Raises
+    ------
+    ValueError
+        If `array` is not 1D.
+    """
+    if array is None:
+        return None
+    if is_cupy_array(array):
+        host_array = copy_to_cpu(array)
+    else:
+        host_array = np.ascontiguousarray(array)
+    if host_array.ndim != 1:
+        raise ValueError(
+            f"Only 1D arrays can be scattered, got {host_array.ndim}D."
+        )
+    return host_array

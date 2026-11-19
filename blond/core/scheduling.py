@@ -18,7 +18,6 @@ import numpy as np
 from scipy.interpolate import interp1d
 
 if TYPE_CHECKING:  # pragma: no cover
-    from collections.abc import Callable
     from typing import Any
 
     from numpy.typing import NDArray as NumpyArray
@@ -27,7 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover
         PchipInterpolator,
     )
 
-    from blond.generals.protocols import AnyInterpolator
+    from blond.generals.protocols import AnyInterpolator, ScheduleFunction
 
 
 class ScheduledBaseClass(ABC):
@@ -152,7 +151,61 @@ class ScheduledInterpolation(ScheduledBaseClass):
         **kwargs,
     ) -> None:
         super().__init__()
-        self.interpolator = interpolator(times, values, **kwargs)
+        self._times = np.array(times)
+        self._values = np.array(values)
+        self._interpolator_type = interpolator
+        self._interpolator_kwargs = {**kwargs}
+        self.interpolator = interpolator(
+            self._times, self._values, **self._interpolator_kwargs
+        )
+
+    @property
+    def times(self) -> NumpyArray:
+        """
+        The times of the scheduled values.
+
+        Returns
+        -------
+        times
+            Times, in [s].
+        """
+        return self._times
+
+    @property
+    def values(self) -> NumpyArray:
+        """
+        Scheduled values at `times`.
+
+        Returns
+        -------
+        values
+            Values along the first axis of `times`.
+        """
+        return self._values
+
+    @property
+    def interpolator_type(self) -> type:
+        """
+        Interpolation class used between the scheduled values.
+
+        Returns
+        -------
+        interpolator_type
+            Class that was called with `times` and `values`.
+        """
+        return self._interpolator_type
+
+    @property
+    def interpolator_kwargs(self) -> dict[str, Any]:
+        """
+        Keyword arguments given to the interpolator.
+
+        Returns
+        -------
+        interpolator_kwargs
+            Keyword arguments of `interpolator_type`.
+        """
+        return self._interpolator_kwargs
 
     def get_scheduled(
         self,
@@ -219,7 +272,7 @@ class ScheduledFunctional(ScheduledBaseClass):
 
     def __init__(
         self,
-        function: Callable[[int, float], Any],
+        function: ScheduleFunction,
     ) -> None:
         super().__init__()
         self.function = function
@@ -248,9 +301,7 @@ class ScheduledFunctional(ScheduledBaseClass):
 
 
 def get_scheduler(
-    value: NumpyArray
-    | tuple[NumpyArray, NumpyArray]
-    | Callable[[int, float], Any],
+    value: NumpyArray | tuple[NumpyArray, NumpyArray] | ScheduleFunction,
 ) -> ScheduledBaseClass:
     """
     Auto-select the correct class of the schedulers.
@@ -260,7 +311,7 @@ def get_scheduler(
     value
         Array - per turn
         (Array, Array) - time vs value, to be interpolated.
-        Callable - evaluated per turn via `ScheduledFunctional`.
+        `ScheduleFunction` - evaluated per turn via `ScheduledFunctional`.
 
     Returns
     -------

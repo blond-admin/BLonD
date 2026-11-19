@@ -1,8 +1,10 @@
 import unittest
+import warnings
 from copy import deepcopy
 from unittest.mock import Mock, PropertyMock
 
 import numpy as np
+import pytest
 from matplotlib import pyplot as plt
 
 from blond import (
@@ -23,6 +25,7 @@ from blond import (
 from blond.core.backends.mpi_distributed.distributed_array import (
     DistributedArray,
 )
+from blond.core.backends.mpi_distributed.helpers import mpi_is_distributed
 from blond.core.base import DynamicParameter
 from blond.core.beam.base import BeamBaseClass
 from blond.core.beam.beams import ProbeBeam
@@ -77,6 +80,19 @@ sep_helper = Mock(SymbolicSeparatrixHelper)
 dE_sep = np.ones(256)
 sep_helper.get_separatrix.return_value = np.stack([dE_sep, -dE_sep])
 simulation._get_separatrix_helper.return_value = sep_helper
+
+
+def _patch_mpi_size_two(test_case):
+    """Make `mpi_is_distributed()` report two MPI ranks."""
+    import importlib
+    from unittest.mock import patch
+
+    helpers = importlib.import_module(
+        "blond.core.backends.mpi_distributed.helpers"
+    )
+    patcher = patch.object(helpers, "MPI_SIZE", 2)
+    patcher.start()
+    test_case.addCleanup(patcher.stop)
 
 
 class ObservablesHelper(ObservablesOncePerTurnBase):
@@ -167,14 +183,12 @@ class TestObservables(BLonDTestCase):
             n_turns=100,
         )
 
-        assert len(self.observables._turns_array) == (
-            self.observables._n_turns
-        )
+        assert len(self.observables.turns_array) == (self.observables._n_turns)
         assert np.all(
-            np.where(np.diff(self.observables._turns_array) <= 0)
+            np.where(np.diff(self.observables.turns_array) <= 0)
             == np.array([])
         )  # monotonic increase
-        assert np.mean(np.diff(self.observables._turns_array[:])), 1
+        assert np.mean(np.diff(self.observables.turns_array[:])), 1
 
         self.observables.on_run_simulation(
             simulation=simulation,
@@ -252,6 +266,51 @@ class TestBeamObservation(BLonDTestCase):
             self.bunch_observation.common_filepath,
             callers_relative_path("results/", stacklevel=1) + "last",
         )
+
+    def _observe_after_losing_first_particle(self, id_offset: int = 0):
+        """Rows of an observation of 4 particles, after losing the first.
+
+        `id_offset` shifts the ids, as on MPI ranks after the first.
+        """
+        beam = Beam(intensity=100, particle_type=electron)
+        beam.setup_beam(
+            reference_time=0.8,
+            reference_total_energy=11,
+            dt=np.array([0.0, 1.0, 2.0, 3.0]),
+            dE=np.array([10.0, 11.0, 12.0, 13.0]),
+        )
+        beam._ids.array_local += id_offset
+        self.bunch_observation.on_init_simulation(simulation=simulation)
+        self.bunch_observation.on_run_simulation(
+            simulation=simulation, beam=beam, n_turns=2
+        )
+        self.addCleanup(setattr, simulation.turn_counter, "value", 0)
+        simulation.turn_counter.value = 0
+        self.bunch_observation.update()
+        beam._flags.array_local[0] = BeamFlags.LOST.value
+        beam.purge_flagged_entries()  # moves the last particle forward
+        simulation.turn_counter.value = 1
+        self.bunch_observation.update()
+        return self.bunch_observation.dts, self.bunch_observation.dEs
+
+    def test_purged_particles_keep_their_columns(self) -> None:
+        dts, dEs = self._observe_after_losing_first_particle()
+        np.testing.assert_array_equal(dts[0], [0.0, 1.0, 2.0, 3.0])
+        np.testing.assert_array_equal(dts[1], [np.nan, 1.0, 2.0, 3.0])
+        np.testing.assert_array_equal(dEs[1], [np.nan, 11.0, 12.0, 13.0])
+
+    def test_ids_not_starting_at_zero(self) -> None:
+        """Ranks after the first hold ids offset by the ranks before."""
+        dts, _ = self._observe_after_losing_first_particle(id_offset=4)
+        np.testing.assert_array_equal(dts[1], [np.nan, 1.0, 2.0, 3.0])
+
+    def test_mpi_warns_about_incomplete_data(self) -> None:
+        _patch_mpi_size_two(self)
+        self.bunch_observation.on_init_simulation(simulation=simulation)
+        with self.assertWarnsRegex(UserWarning, "incomplete"):
+            self.bunch_observation.on_run_simulation(
+                simulation=simulation, beam=self.beam, n_turns=10
+            )
 
     def test_from_disk(self) -> None:
         self.bunch_observation.on_init_simulation(
@@ -372,24 +431,6 @@ class TestBeamObservation(BLonDTestCase):
             obs_beam_hist2d = BeamHist2dOncePerTurn(
                 each_turn_i=2, bins=128 if intensity == 0 else (128, 64)
             )
-            beam1._is_distributed = True
-            with self.assertRaisesRegex(
-                NotImplementedError, "This needs to be implement"
-            ):
-                sim.run_simulation(
-                    beams=(beam1,),
-                    n_turns=N_TURNS // 50,
-                    observe=(obs_beam_hist2d,),
-                )
-            with self.assertRaisesRegex(
-                NotImplementedError, "This needs to be implement"
-            ):
-                sim.run_simulation(
-                    beams=(beam1,),
-                    n_turns=N_TURNS // 50,
-                    observe=(bunch_observation,),
-                )
-            beam1._is_distributed = False
             sim.run_simulation(
                 beams=(beam1,),
                 n_turns=N_TURNS,
@@ -444,6 +485,37 @@ class TestBeamHist2dOncePerTurn(BLonDTestCase):
         )
         self.obs.update()
 
+    def test_mpi_does_not_warn_about_incomplete_data(self) -> None:
+        _patch_mpi_size_two(self)
+        obs = BeamHist2dOncePerTurn(each_turn_i=1, bins=(16, 8))
+        obs.on_init_simulation(simulation=simulation)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            obs.on_run_simulation(
+                simulation=simulation, beam=self.beam, n_turns=10
+            )
+        messages = [str(warning.message) for warning in caught]
+        self.assertFalse(
+            any("incomplete" in message for message in messages), messages
+        )
+
+    def test_explicit_range_matches_numpy_histogram2d(self) -> None:
+        hist_range = ((0.5e-9, 1.5e-9), (-3e8, 3e8))
+        obs = BeamHist2dOncePerTurn(
+            each_turn_i=1, bins=(16, 8), range=hist_range
+        )
+        obs.on_init_simulation(simulation=simulation)
+        obs.on_run_simulation(
+            simulation=simulation, beam=self.beam, n_turns=10
+        )
+        obs.update()
+        hist2d, xedges, yedges = np.histogram2d(
+            self.dt, self.dE, bins=(16, 8), range=hist_range, density=True
+        )
+        np.testing.assert_allclose(obs.hist2d[0], hist2d)
+        np.testing.assert_allclose(obs.xedges[0], xedges)
+        np.testing.assert_allclose(obs.yedges[0], yedges)
+
     def test_getters_match_numpy_histogram2d(self) -> None:
         hist2d, xedges, yedges = np.histogram2d(
             self.dt, self.dE, bins=(16, 8), density=True
@@ -469,6 +541,74 @@ class TestBeamHist2dOncePerTurn(BLonDTestCase):
         ax_main, _, _ = self.obs.plot_fancy(result_idx=-1)
         self.assertEqual(ax_main.images[0].get_cmap().name, DEFAULT_CMAP)
         plt.close(ax_main.figure)
+
+
+@pytest.mark.mpi
+class TestBeamHist2dOncePerTurnMPI(BLonDTestCase):
+    def setUp(self) -> None:
+        if not mpi_is_distributed():
+            self.skipTest("Only with MPI")
+
+    def test_histogram_covers_the_whole_beam(self) -> None:
+        rng = np.random.default_rng(seed=1)
+        dt = rng.normal(loc=1e-9, scale=1e-10, size=1000)
+        dE = rng.normal(loc=0.0, scale=1e8, size=1000)
+        beam = Beam(intensity=1e10, particle_type=proton)
+        beam.setup_beam(
+            dt=dt.copy(),
+            dE=dE.copy(),
+            reference_time=0.8,
+            reference_total_energy=11,
+            mpi_mode="root-distributes",
+        )
+        self.assertLess(beam.dt.local_size, 1000)
+        obs = BeamHist2dOncePerTurn(each_turn_i=1, bins=(16, 8))
+        obs.on_init_simulation(simulation=simulation)
+        obs.on_run_simulation(simulation=simulation, beam=beam, n_turns=10)
+        obs.update()
+        hist2d, xedges, yedges = np.histogram2d(
+            dt, dE, bins=(16, 8), density=True
+        )
+        np.testing.assert_allclose(obs.xedges[0], xedges)
+        np.testing.assert_allclose(obs.yedges[0], yedges)
+        np.testing.assert_allclose(obs.hist2d[0], hist2d)
+
+
+@pytest.mark.mpi
+class TestBeamObservationMPI(BLonDTestCase):
+    def setUp(self) -> None:
+        if not mpi_is_distributed():
+            self.skipTest("Only with MPI")
+
+    def test_each_rank_records_its_chunk_after_losses(self) -> None:
+        from blond.core.backends.mpi_distributed.helpers import (
+            MPI_RANK,
+            MPI_SIZE,
+        )
+
+        n_per_rank = 4
+        n_total = n_per_rank * MPI_SIZE
+        dt = np.arange(n_total, dtype=float)
+        beam = Beam(intensity=1e10, particle_type=proton)
+        beam.setup_beam(
+            dt=dt.copy(),
+            dE=-dt,
+            reference_time=0.8,
+            reference_total_energy=11,
+            mpi_mode="root-distributes",
+        )
+        obs = BeamObservationOncePerTurn(each_turn_i=1, warn=False)
+        obs.on_init_simulation(simulation=simulation)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # incomplete data
+            obs.on_run_simulation(simulation=simulation, beam=beam, n_turns=2)
+        beam._flags.array_local[0] = BeamFlags.LOST.value
+        beam.purge_flagged_entries()  # collective, every rank
+        obs.update()
+        chunk = dt[MPI_RANK * n_per_rank : (MPI_RANK + 1) * n_per_rank]
+        expected = chunk.copy()
+        expected[0] = np.nan
+        np.testing.assert_array_equal(obs.dts[0], expected)
 
 
 class TestBunchStatistics(BLonDTestCase):
