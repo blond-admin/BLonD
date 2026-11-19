@@ -361,7 +361,7 @@ class SPSOneTurnFeedback(
             )
 
         # Gain settings
-        self.G_ff = float(g_ff)
+        self.G_ff_normalized = float(g_ff)
         self.G_llrf = float(g_llrf)
         self.G_tx = float(g_tx)
         self.a_comb = float(a_comb)
@@ -509,8 +509,10 @@ class SPSOneTurnFeedback(
 
             # Multiply gain by normalisation factors from filter and
             # beam-to generator current
-            self.G_ff *= self.TWC.R_beam / (
-                self.TWC.R_gen * np.sum(self.coeff_ff)
+            self.G_ff = (
+                self.G_ff_normalized
+                * self.TWC.R_beam
+                / (self.TWC.R_gen * np.sum(self.coeff_ff))
             )
 
         self.logger.debug(
