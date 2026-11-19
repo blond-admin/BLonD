@@ -706,19 +706,14 @@ class LHCCavityFeedback(
         t_s
             Sampling time on the coarse-grid.
         """
-        # Calculate voltage difference to act on
-        if self.commissioning.enable_klystron:
-            self.buffers_coarse.v_feedback_in[self.ind] = (
-                self.buffers_coarse.v_setpoint[self.ind]
-                - self.commissioning.open_loop
-                * self.buffers_coarse.v_ant[self.ind]
-            )
-        else:
-            self.buffers_coarse.v_feedback_in[self.ind] = (
-                self.buffers_coarse.v_setpoint[self.ind]
-                - self.commissioning.open_loop
-                * self.buffers_coarse.v_ant[self.ind]
-            )
+        # Calculate voltage difference to act on. The loop delay is not
+        # applied here but in `generator_current`: by the klystron FIR
+        # filter if the klystron is enabled, else by `n_delay` samples.
+        self.buffers_coarse.v_feedback_in[self.ind] = (
+            self.buffers_coarse.v_setpoint[self.ind]
+            - self.commissioning.open_loop
+            * self.buffers_coarse.v_ant[self.ind]
+        )
 
         # On the analog branch, OTFB can contribute
         self.buffers_coarse.v_otfb_ac_in[self.ind] = (
