@@ -323,7 +323,7 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
                     > current_thres
                 )
 
-                cavity_sum = _cavity_feedback.buffers_coarse.v_ant[:]
+                cavity_sum = np.copy(_cavity_feedback.buffers_coarse.v_ant[:])
 
             elif _cavity_feedback is not None and filled_slots is not None:
                 cavity_sum += _cavity_feedback.buffers_coarse.v_ant[:]
