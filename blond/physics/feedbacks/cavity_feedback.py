@@ -438,7 +438,8 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         -----
         This is meant to be implemented in the child class by the user.
         The only requirement for this method is that it has to update the
-        V_ANT_FINE and V_SET arrays turn-by-turn.
+        fine-grid antenna voltage `buffers_fine.v_ant` and the coarse-grid
+        setpoint `buffers_coarse.v_setpoint` turn-by-turn.
         """
         pass
 

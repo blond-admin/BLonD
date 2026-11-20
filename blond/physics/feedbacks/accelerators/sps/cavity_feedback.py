@@ -234,7 +234,9 @@ class SPSCavityFeedbackCommissioning:
     open_ff
         Open (True) or closed (False) feed-forward; default is True.
     v_set
-        Array set point voltage; default is False.
+        Custom I/Q set point voltage [V] covering two turns, i.e.
+        `2 * n_coarse` samples; default is None, which takes the set point
+        from the RF station voltage.
     pwr_clamp
         Enable (True) or disable (False) power clamping; default is False.
     rot_iq
@@ -303,8 +305,8 @@ class SPSOneTurnFeedback(
     n_pretrack
         Number of turns to pre-track without beam.
     commissioning
-        A SPSCavityLoopCommissioning type class; default is None. If this parameter is None, a new
-        SPSCavityLoopCommissioning is used.
+        SPSCavityFeedbackCommissioning object; default is None. If this
+        parameter is None, a default SPSCavityFeedbackCommissioning is used.
     """
 
     buffer_cls_coarse = SPSOneTurnFeedbackCoarseBuffers
@@ -1014,16 +1016,17 @@ class SPSCavityFeedback:
         5-section) cavities have the same G_ff in the post- (pre-)LS2
         scenario. If passed as a list, the first and second elements correspond
         to the G_ff of the 3- and 4-section (4- and 5-section) cavity
-        feedback in the post- (pre-)LS2 scenario; default is 10.
+        feedback in the post- (pre-)LS2 scenario; default is 1.
     g_llrf
         LLRF Gain [1]; convention same as G_ff; default is 10.
     g_tx
         Transmitter gain [1] of the cavity feedback; convention same as G_ff;
         default is 0.5.
     a_comb
-        Comb filter ratio [1]; default is 15/16.
+        Comb filter ratio [1]; default is None, which results in 63/64 in the
+        post-LS2 scenario and 15/16 in the pre-LS2 scenario.
     n_pretrack
-        Number of turns to pre-track without beam.
+        Number of turns to pre-track without beam; default is 1000.
     post_LS2
         Activates pre-LS2 scenario (False) or post-LS2 scenario (True); default
         is True.
@@ -1033,11 +1036,12 @@ class SPSCavityFeedback:
         cavities in the post-LS2 scenario and 4/9 for the 4-section cavities in
         the pre-LS2 scenario.
     df
-        Frequency difference between measured frequency and desired frequency;
-        same convention as G_ff; default is 0.
+        Frequency difference [Hz] between measured frequency and desired
+        frequency; same convention as G_ff; default is 0.
     commissioning
-        A SPSCavityLoopCommissioning type class; default is None. If this parameter is None, a new
-        SPSCavityLoopCommissioning is used.
+        SPSCavityFeedbackCommissioning object, or a list of two of them for
+        the two cavity types; default is None. If this parameter is None, a
+        default SPSCavityFeedbackCommissioning is used for both.
     """
 
     def __init__(

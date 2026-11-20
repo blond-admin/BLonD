@@ -122,17 +122,18 @@ def rf_beam_current(
 
     .. math:: I_{\mathsf{DC}} = \frac{Q_{\mathsf{tot}}}{T_0}
 
-    The RF beam charge distribution [C] at a revolution frequency
+    The RF beam charge distribution [C] at an angular frequency
     :math:`\omega_c` is the complex quantity
 
     .. math::
         \left( \begin{matrix} I_{rf,i} \\
         Q_{rf,i} \end{matrix} \right)
         = 2 Q_i \left( \begin{matrix} \cos(\omega_c t_i) \\
-        \sin(\omega_c t_i)\end{matrix} \right) \, ,
+        -\sin(\omega_c t_i)\end{matrix} \right) \, ,
 
     where :math:`t_i` are the time coordinates of the beam profile.
-    After demodulation, a low-pass filter at 20 MHz is applied.
+    After demodulation, a low-pass filter at 20 MHz is applied if
+    `use_lowpass_filter` is True.
 
     For multi-bunch cases, make sure that the real beam intensity is the total
     number of charges in the ring.
@@ -144,7 +145,7 @@ def rf_beam_current(
     profile
         A Profile type class.
     omega_c
-        Revolution frequency [1/s] at which the current should be calculated.
+        Angular frequency [rad/s] at which the current should be calculated.
     use_lowpass_filter
         Apply low-pass filter; default is True.
     downsample
@@ -162,7 +163,7 @@ def rf_beam_current(
         RF beam charge array [C] at 'frequency' omega_c, with the sampling time
         of the Profile object. To obtain current, divide by the sampling time.
     charges_coarse
-        If time_coarse is specified, returns also the RF beam charge array [C]
+        Only returned if `downsample` is given: the RF beam charge array [C]
         on the coarse time grid.
     """
     # Convert from dimensionless to Coulomb/Ampères

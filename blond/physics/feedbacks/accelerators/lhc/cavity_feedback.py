@@ -55,7 +55,7 @@ if TYPE_CHECKING:  # pragma: no cover
 @dataclass
 class LHCCavityFeedbackCoarseBuffers(TwoTurnBufferBase):
     """
-    Container class for the coarse-grid signal buffers for the SPS one-turn feedback.
+    Container class for the coarse-grid signal buffers for the LHC cavity feedback.
 
     Attributes
     ----------
@@ -181,7 +181,7 @@ class LHCCavityFeedbackCommissioning:
     open_loop
         Open (True) or closed (False) cavity loop at RFFB; default is False.
     open_otfb
-        Open (true) or closed (False) one-turn feedback; default is False.
+        Open (True) or closed (False) one-turn feedback; default is False.
     open_rffb
         Open (True) or closed (False) RFFB; default is False.
     open_tuner
@@ -191,15 +191,19 @@ class LHCCavityFeedbackCommissioning:
     saturation
         Simulate the saturation effect of the LHC klystrons; default is False.
     enable_klystron
-        Flag to enable or disable the group-delay and bandwidth of the klystron.
+        Flag to enable or disable the group-delay and bandwidth of the
+        klystron; default is False.
     excitation
         Perform BBNA measurement of the feedback (True); default is False.
+        This version injects the noise into the set point.
     excitation_otfb_1
         Perform BBNA measurement of the feedback (True); default is False.
-        This version injects the noise via the OTFB.
+        This version injects the noise at the OTFB output and records the
+        response at the RF feedback input.
     excitation_otfb_2
         Perform BBNA measurement of the feedback (True); default is False.
-        This version injects the noise via the OTFB.
+        This version injects the noise at the OTFB output and records the
+        response at the OTFB output.
     seed1
         Seed for the generation of the white noise.
     seed2
@@ -296,8 +300,9 @@ class LHCCavityFeedback(
     tau_otfb
         Total loop delay as seen by OTFB [s]; default is 1200e-9 s.
     commissioning
-        LHCCavityLoopCommissioning type class containing RF FB gains and delays.
-        If this parameter is None, a new LHCCavityLoopCommissioning is used.
+        LHCCavityFeedbackCommissioning object containing RF FB gains and
+        delays. If this parameter is None, a default
+        LHCCavityFeedbackCommissioning is used.
     """
 
     buffer_cls_coarse = LHCCavityFeedbackCoarseBuffers
@@ -433,7 +438,7 @@ class LHCCavityFeedback(
         self.logger.debug("Pre-tracking without beam")
         self.track_no_beam(self.n_pretrack)
 
-        self.logger.info("LHCCavityLoop class initialized")
+        self.logger.info("LHCCavityFeedback class initialized")
 
     def set_hardware_commissioning(
         self, omega_rf: float, harmonic: int, setpoint_voltage: float = 0.0
@@ -483,7 +488,7 @@ class LHCCavityFeedback(
             self.logger.debug("Pre-tracking without beam")
             self.track_no_beam(self.n_pretrack)
 
-        self.logger.info("LHCCavityLoop class initialized")
+        self.logger.info("LHCCavityFeedback class initialized")
 
     def setup_feedback(self):
         """Method to setup the cavity feedback model."""
@@ -1028,8 +1033,9 @@ class LHCCavityFeedback(
 
         Returns
         -------
-        float
-            Optimum detuning (revolution) frequency in the half-detuning scheme.
+        detuning
+            Optimum detuning frequency in the half-detuning scheme, in the
+            same unit as `rf_frequency`.
         """
         return (
             -0.25 * r_over_q * imag_peak_beam_current / voltage * rf_frequency
@@ -1051,8 +1057,8 @@ class LHCCavityFeedback(
 
         Returns
         -------
-        float
-            Optimum detuning (revolution) frequency in the half-detuning scheme.
+        power
+            RF power [W] in the half-detuning scheme with optimum detuning.
         """
         return 0.125 * peak_beam_current * voltage
 

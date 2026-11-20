@@ -133,9 +133,9 @@ def modulator(
     signal
         Signal to be demodulated.
     omega_i
-        Initial revolution frequency [1/s] of signal (before demodulation).
+        Initial angular frequency [rad/s] of signal (before demodulation).
     omega_f
-        Final revolution frequency [1/s] of signal (after demodulation).
+        Final angular frequency [rad/s] of signal (after demodulation).
     t_sampling
         Sampling period (temporal bin size) [s] of the signal.
     phi_0
