@@ -332,6 +332,26 @@ class TestRFStationBaseClass(BLonDTestCase):
         mhc.attach_cavity_feedback([None, feedback_c])
         self.assertIs(feedback_c, mhc.cavity_feedback_list[1])
 
+    def test_attach_list_without_feedbacks_detaches_all(self):
+        mhc = MultiHarmonicRFStation(
+            voltage=np.array([6e6, 1e6]),
+            harmonic=np.array([25000, 50000]),
+            n_harmonics=2,
+            main_harmonic_idx=0,
+            phi_rf=np.array([0, 0]),
+        )
+        mhc.attach_cavity_feedback(
+            self._feedback_on_profile(Mock(spec=StaticProfile)),
+            harmonic_index=0,
+        )
+
+        # No profile to compare, so the profile check has nothing to reject
+        with self.assertWarnsRegex(UserWarning, "overridden"):
+            mhc.attach_cavity_feedback([None, None])
+
+        self.assertEqual([None, None], mhc.cavity_feedback_list)
+        self.assertFalse(mhc.any_feedback_not_none)
+
     def test_attach_cavity_feedback(self):
         cavity_feedback_good = Mock(spec=LocalFeedback)
         cavity_feedback_good.relative_amplitude_correction = None

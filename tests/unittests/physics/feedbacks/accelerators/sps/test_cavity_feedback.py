@@ -1049,6 +1049,16 @@ class TestSPSCavityFeedbackSingleHarmonic(BLonDTestCase):
         self.cavity_feedback.track(self.beam)
         self.assert_normalised_to_station_voltage()
 
+    def test_debug_messages_when_enabled(self):
+        # Both OTFBs log through the same logger
+        logger = self.cavity_feedback.OTFB_1.logger
+
+        with self.assertLogs(logger, level="DEBUG") as logs:
+            self.cavity_feedback.track(self.beam)
+
+        messages = "\n".join(logs.output)
+        self.assertIn("In error_and_gain, average set point voltage", messages)
+
     def test_coarse_signals_sum_both_cavity_types(self):
         otfb_1 = self.cavity_feedback.OTFB_1
         otfb_2 = self.cavity_feedback.OTFB_2
