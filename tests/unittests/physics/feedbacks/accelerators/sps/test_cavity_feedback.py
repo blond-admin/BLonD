@@ -16,6 +16,7 @@ from blond import (
     StaticProfile,
     proton,
 )
+from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.accelerators.sps import (
     SPSCavityFeedback,
     SPSCavityFeedbackCommissioning,
@@ -1035,9 +1036,10 @@ class TestSPSCavityFeedbackSingleHarmonic(BLonDTestCase):
         profile.track(self.beam)
 
     def assert_normalised_to_station_voltage(self):
+        # The correction is a backend array, so CuPy on GPU backends
         np.testing.assert_allclose(
-            self.cavity_feedback.relative_amplitude_correction,
-            np.abs(self.cavity_feedback.V_sum) / voltage_200,
+            copy_to_cpu(self.cavity_feedback.relative_amplitude_correction),
+            np.abs(copy_to_cpu(self.cavity_feedback.V_sum)) / voltage_200,
         )
 
     def test_track_init_with_single_harmonic_station(self):
