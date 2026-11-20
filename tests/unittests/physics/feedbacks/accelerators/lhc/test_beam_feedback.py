@@ -1,4 +1,5 @@
 import unittest
+import warnings
 from unittest.mock import Mock
 
 import numpy as np
@@ -456,13 +457,34 @@ class TestLHCBeamFeedback(BLonDTestCase):
             places=2,
         )
 
+    missing_feedback_warning = "do not have a cavity feedback model"
+
     def test_lhc_beam_control_warning_with_two_cavity_controllers(self):
-        with self.assertWarns(Warning):
+        with self.assertWarnsRegex(UserWarning, self.missing_feedback_warning):
             self.create_double_scenario(
                 mock_cavity_feedback=True,
                 current_thres=0.5,
                 one_mock_only=True,
             )
+
+    def assert_no_missing_feedback_warning(self, **scenario_kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.create_double_scenario(**scenario_kwargs)
+
+        messages = [str(warning.message) for warning in caught]
+        self.assertFalse(
+            any(self.missing_feedback_warning in m for m in messages),
+            msg=f"unexpected warning in {messages}",
+        )
+
+    def test_lhc_beam_control_no_warning_when_all_have_feedback(self):
+        self.assert_no_missing_feedback_warning(
+            mock_cavity_feedback=True, current_thres=0.5
+        )
+
+    def test_lhc_beam_control_no_warning_without_feedbacks(self):
+        self.assert_no_missing_feedback_warning(mock_cavity_feedback=False)
 
     def test_lhc_beam_control_mock_rf_noise(self):
         self.create_scenario(

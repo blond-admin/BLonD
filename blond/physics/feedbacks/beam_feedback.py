@@ -434,9 +434,10 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         all_none = mask.all()
         all_not_none = (~mask).all()
 
-        if not all_none or not all_not_none:
+        # Warn only for a mix of stations with and without a feedback
+        if not (all_none or all_not_none):
             warnings.warn(
-                "Some RF stations acting on the main harmonic do not have a cavity feedback model."
+                "Some RF stations acting on the main harmonic do not have a cavity feedback model. "
                 "Calculation of cavity sum phase might give incorrect results.",
                 stacklevel=1,
             )
