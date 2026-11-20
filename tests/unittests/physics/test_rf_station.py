@@ -251,6 +251,87 @@ class TestRFStationBaseClass(BLonDTestCase):
         ):
             mhc._get_gap_voltage_per_harmonic(ts=ts)
 
+    def test_gap_voltage_with_feedback_not_on_first_harmonic(self):
+        ts = np.linspace(0, 20, 100)
+        voltage = np.array([10.0, 20.0, 30.0])
+        phi_rf = np.array([0.0, 1.0, 2.0])
+        omega_rf = np.array([4.0, 5.0, 6.0])
+        mhc = MultiHarmonicRFStation(
+            voltage=voltage,
+            n_harmonics=3,
+            phi_rf=phi_rf,
+            main_harmonic_idx=0,
+            harmonic=np.ones(3),
+        )
+        mhc.omega_rf_design = omega_rf
+
+        profile = Mock(spec=StaticProfile)
+        profile.n_bins = len(ts)
+        profile.hist_x = ts
+        cav_fb_1 = Mock(spec=LocalFeedback)
+        cav_fb_1.profile = profile
+        cav_fb_1.relative_amplitude_correction = np.full(len(ts), 2.0)
+        cav_fb_1.phase_correction = np.full(len(ts), 0.3)
+        # Slot 0 is empty: the profile has to come from harmonic 1
+        mhc.cavity_feedback_list = [None, cav_fb_1, None]
+
+        expected = (
+            voltage[0] * np.sin(omega_rf[0] * ts + phi_rf[0])
+            + voltage[1] * 2.0 * np.sin(omega_rf[1] * ts + phi_rf[1] + 0.3)
+            + voltage[2] * np.sin(omega_rf[2] * ts + phi_rf[2])
+        )
+        np.testing.assert_allclose(
+            copy_to_cpu(mhc.calc_gap_voltage_with_feedbacks()),
+            expected,
+            **allclose_tolerances(expected),
+        )
+
+    @staticmethod
+    def _feedback_on_profile(profile):
+        cavity_feedback = Mock(spec=LocalFeedback)
+        cavity_feedback.profile = profile
+        cavity_feedback.relative_amplitude_correction = None
+        return cavity_feedback
+
+    def test_attach_feedbacks_on_different_profiles_raises(self):
+        mhc = MultiHarmonicRFStation(
+            voltage=np.array([6e6, 1e6]),
+            harmonic=np.array([25000, 50000]),
+            n_harmonics=2,
+            main_harmonic_idx=0,
+            phi_rf=np.array([0, 0]),
+        )
+        feedback_a = self._feedback_on_profile(Mock(spec=StaticProfile))
+        feedback_b = self._feedback_on_profile(Mock(spec=StaticProfile))
+
+        with self.assertRaisesRegex(ValueError, "same profile"):
+            mhc.attach_cavity_feedback([feedback_a, feedback_b])
+
+        mhc.attach_cavity_feedback(feedback_a, harmonic_index=0)
+        with self.assertRaisesRegex(ValueError, "same profile"):
+            mhc.attach_cavity_feedback(feedback_b, harmonic_index=1)
+
+    def test_attach_feedbacks_on_same_profile(self):
+        mhc = MultiHarmonicRFStation(
+            voltage=np.array([6e6, 1e6]),
+            harmonic=np.array([25000, 50000]),
+            n_harmonics=2,
+            main_harmonic_idx=0,
+            phi_rf=np.array([0, 0]),
+        )
+        profile = Mock(spec=StaticProfile)
+        feedback_a = self._feedback_on_profile(profile)
+        feedback_b = self._feedback_on_profile(profile)
+
+        mhc.attach_cavity_feedback(feedback_a, harmonic_index=0)
+        mhc.attach_cavity_feedback(feedback_b, harmonic_index=1)
+        self.assertIs(feedback_b, mhc.cavity_feedback_list[1])
+
+        # Replacing the only feedback with one on another profile is fine
+        feedback_c = self._feedback_on_profile(Mock(spec=StaticProfile))
+        mhc.attach_cavity_feedback([None, feedback_c])
+        self.assertIs(feedback_c, mhc.cavity_feedback_list[1])
+
     def test_attach_cavity_feedback(self):
         cavity_feedback_good = Mock(spec=LocalFeedback)
         cavity_feedback_good.relative_amplitude_correction = None

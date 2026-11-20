@@ -62,6 +62,7 @@ if TYPE_CHECKING:  # pragma: no cover
         BeamFeedbackBase,
     )
     from blond.physics.impedances.base import WakeField
+    from blond.physics.profiles import ProfileBaseClass
 
 TWOPI_C0 = 2.0 * np.pi * c0
 
@@ -499,6 +500,25 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         )
 
     @property
+    def _feedback_profile(self) -> ProfileBaseClass:
+        """
+        Profile all attached cavity feedbacks work on.
+
+        Every attached feedback uses the same profile (enforced by
+        `attach_cavity_feedback`), so the gap voltage with feedbacks is
+        calculated on its bins.
+
+        Returns
+        -------
+        profile
+            The profile of the first attached cavity feedback.
+        """
+        for cavity_feedback in self.cavity_feedback_list:
+            if cavity_feedback is not None:
+                return cavity_feedback.profile
+        raise RuntimeError("No cavity feedback is attached.")
+
+    @property
     def omega_rf(self) -> NumpyArray | float:
         """
         RF angular frequency.
@@ -870,6 +890,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
                     stacklevel=2,
                 )
 
+            self._check_same_profile(cavity_feedback)
             for index, feedback in enumerate(cavity_feedback):
                 if feedback is None:
                     continue
@@ -901,12 +922,54 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
                     "Harmonic index must be less than the number of RF stations."
                 )
 
+            self._check_same_profile(
+                [cavity_feedback]
+                + [
+                    feedback
+                    for index, feedback in enumerate(self.cavity_feedback_list)
+                    if index != harmonic_index
+                ]
+            )
             self._set_feedback_parent(
                 cavity_feedback, harmonic_index=harmonic_index
             )
             self.cavity_feedback_list[harmonic_index] = cavity_feedback
         else:
             raise TypeError(f"Invalid input type {type(cavity_feedback)=}")
+
+    @staticmethod
+    def _check_same_profile(
+        cavity_feedbacks: list[LocalFeedback | LocalFeedbackExp | None],
+    ) -> None:
+        """
+        Check that all cavity feedbacks of an RF station share one profile.
+
+        The gap voltage with feedbacks is calculated on a single profile, so
+        the corrections of every feedback have to be defined on its bins.
+
+        Parameters
+        ----------
+        cavity_feedbacks
+            The feedbacks the RF station would hold; None entries are
+            ignored.
+
+        Raises
+        ------
+        ValueError
+            If two of the feedbacks work on different profiles.
+        """
+        feedbacks = [fb for fb in cavity_feedbacks if fb is not None]
+        if not feedbacks:
+            return
+        first = feedbacks[0]
+        for feedback in feedbacks[1:]:
+            if feedback is not first and feedback.profile is not first.profile:
+                raise ValueError(
+                    "All cavity feedbacks of an RF station have to work on "
+                    "the same profile, but "
+                    f"{type(feedback).__name__} and {type(first).__name__} "
+                    "use different ones."
+                )
 
     def _set_feedback_parent(
         self,
@@ -1512,13 +1575,11 @@ class SingleHarmonicRFStation(
                 voltage = backend.array(
                     self.calc_gap_voltage_with_feedbacks(), dtype=backend.float
                 )
-                time_axis = self.cavity_feedback_list[0].profile.hist_x
+                profile = self._feedback_profile
+                time_axis = profile.hist_x
                 sparse_metadata = (
-                    self.cavity_feedback_list[0].profile.sparse_kick_metadata
-                    if isinstance(
-                        self.cavity_feedback_list[0].profile,
-                        EquidistantMultiProfile,
-                    )
+                    profile.sparse_kick_metadata
+                    if isinstance(profile, EquidistantMultiProfile)
                     else None
                 )
                 if self._delayed_kick is not None:
@@ -2057,20 +2118,19 @@ class MultiHarmonicRFStation(
         gap_voltage
             Gap voltage in [V] within the length of the profile.
         """
-        gap_voltage = backend.zeros(
-            self.cavity_feedback_list[0].profile.n_bins
-        )
+        profile = self._feedback_profile
+        gap_voltage = backend.zeros(profile.n_bins)
         for ind, feedback in enumerate(self.cavity_feedback_list):
             if feedback is not None:
                 gap_voltage += self._get_gap_voltage_per_harmonic(
-                    ts=self.cavity_feedback_list[0].profile.hist_x,
+                    ts=profile.hist_x,
                     harmonic_index=ind,
                     voltage_correction_factors=feedback.relative_amplitude_correction,
                     phase_offsets=feedback.phase_correction,
                 )
             else:
                 gap_voltage += self._get_gap_voltage_per_harmonic(
-                    ts=self.cavity_feedback_list[0].profile.hist_x,
+                    ts=profile.hist_x,
                     harmonic_index=ind,
                 )
 
@@ -2101,13 +2161,11 @@ class MultiHarmonicRFStation(
                 voltage = backend.array(
                     self.calc_gap_voltage_with_feedbacks(), dtype=backend.float
                 )
-                time_axis = self.cavity_feedback_list[0].profile.hist_x
+                profile = self._feedback_profile
+                time_axis = profile.hist_x
                 sparse_metadata = (
-                    self.cavity_feedback_list[0].profile.sparse_kick_metadata
-                    if isinstance(
-                        self.cavity_feedback_list[0].profile,
-                        EquidistantMultiProfile,
-                    )
+                    profile.sparse_kick_metadata
+                    if isinstance(profile, EquidistantMultiProfile)
                     else None
                 )
                 if self._delayed_kick is not None:

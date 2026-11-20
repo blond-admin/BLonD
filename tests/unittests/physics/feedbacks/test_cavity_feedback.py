@@ -393,3 +393,49 @@ class TestHarmonicIndexFromAttach(BLonDTestCase):
         cavity.attach_cavity_feedback(cavity_feedback)
 
         self.assertEqual(0, cavity_feedback.harmonic_index)
+
+
+class TestFeedbackOnHigherHarmonicOnly(BLonDTestCase):
+    """A feedback attached only on harmonic 1, with harmonic 0 left empty."""
+
+    def test_track_one_turn(self):
+        beam = Beam(1e9, proton)
+        lattice = DriftSimple(
+            orbit_length=circumference, momentum_compaction_factor=alpha
+        )
+        cavity = MultiHarmonicRFStation(
+            n_harmonics=2,
+            main_harmonic_idx=0,
+            voltage=np.array([voltage, voltage * 0.2]),
+            phi_rf=np.array([0.0, np.pi]),
+            harmonic=np.array([h, 2 * h]),
+        )
+        energy = np.sqrt(momentum**2 + proton.mass**2)
+        rel_beta = np.sqrt(1 - 1 / (energy / proton.mass) ** 2)
+        t_rf = (
+            2
+            * np.pi
+            / cavity.calc_main_harmonic_omega_rf_design(
+                rel_beta, circumference
+            )
+        )
+        profile = StaticProfile(cut_left=0.0, cut_right=4 * t_rf, n_bins=128)
+        cavity_feedback = DummyFeedback(profile=profile)
+        cavity.attach_cavity_feedback([None, cavity_feedback])
+
+        ring = Ring(circumference)
+        ring.add_elements([profile, cavity, lattice])
+        simulation = Simulation(
+            ring, ConstantMagneticCycle(proton, momentum, in_unit="momentum")
+        )
+        simulation.prepare_beam(
+            beam, BiGaussian(1000, sigma_dt=tau_bunch / 4, seed=1234)
+        )
+        beam._dt.array_local += 2 * t_rf
+
+        simulation.run_simulation((beam,), n_turns=1)
+
+        self.assertEqual(1, cavity_feedback.harmonic_index)
+        self.assertEqual(
+            profile.n_bins, len(cavity.calc_gap_voltage_with_feedbacks())
+        )
