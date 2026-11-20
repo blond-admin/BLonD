@@ -408,14 +408,6 @@ nitpick_ignore_regex = [
     # references into them from the blond.interfaces.xsuite wrappers cannot
     # be resolved to a target.
     (r"py:.*", r"x(track|part|objects)(\..*)?"),
-    (
-        r"py:class",
-        r"blond\.physics\.feedbacks\.cavity_feedback\.Buffer(Coarse|Fine)",
-    ),
-    (
-        r"py:obj",
-        r"blond\.physics\.feedbacks\.cavity_feedback\.Buffer(Coarse|Fine)",
-    ),
 ]
 
 

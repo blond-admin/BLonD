@@ -52,14 +52,16 @@ if TYPE_CHECKING:  # pragma: no cover
     from blond.physics.profiles import StaticProfile
 
 
-BufferCoarse = TypeVar(
-    "BufferCoarse", bound=TwoTurnBufferBase | OneTurnBufferBase
+# Private type variables for the buffer types of a concrete feedback; the
+# leading underscore keeps them out of the documentation
+_BufferCoarse = TypeVar(
+    "_BufferCoarse", bound=TwoTurnBufferBase | OneTurnBufferBase
 )
 
-BufferFine = TypeVar("BufferFine", bound=OneTurnBufferBase)
+_BufferFine = TypeVar("_BufferFine", bound=OneTurnBufferBase)
 
 
-class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
+class IQCavityFeedback(LocalFeedback, Generic[_BufferCoarse, _BufferFine]):
     """
     Base class for local rf feedback systems with IQ signal processing.
 
@@ -92,8 +94,9 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         set by subclasses.
     """
 
-    buffer_cls_coarse: ClassVar[type[BufferCoarse]]
-    buffer_cls_fine: ClassVar[type[BufferFine]]
+    # A ClassVar cannot hold a type variable, so these use the bounds
+    buffer_cls_coarse: ClassVar[type[TwoTurnBufferBase | OneTurnBufferBase]]
+    buffer_cls_fine: ClassVar[type[OneTurnBufferBase]]
 
     def __init__(
         self,
@@ -153,8 +156,8 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         # Phase [rad] of the fine-grid antenna voltage
         self.alpha_sum: NumpyArray | None = None
 
-        self.buffers_coarse: BufferCoarse | None = None
-        self.buffers_fine: BufferFine | None = None
+        self.buffers_coarse: _BufferCoarse | None = None
+        self.buffers_fine: _BufferFine | None = None
 
         self.gap_voltage_phase: NumpyArray | None = None
 
