@@ -94,14 +94,6 @@ class TestSwitchAndLimit(unittest.TestCase):
 
 
 class TestCavityResponseMatrix(unittest.TestCase):
-    def test_beam_induced_voltage_lhc_flatbottom(self):
-        # TODO: Initialize a single bunch simulation
-        # TODO: calculate beam induced voltage using the resonator and the cavity response matrix
-        pass
-
-    def test_beam_induced_voltage_lhc_flattop(self):
-        pass
-
     def test_constant_drive(self):
         n_bins = 20_000
         t_rf = 2.495080129972677e-09
@@ -159,9 +151,6 @@ class TestCavityResponseMatrix(unittest.TestCase):
         self.assertAlmostEqual(np.mean(v_ant.imag), 0.0)
 
         self.assertAlmostEqual(np.mean(v_ant.real), v_ant_init, places=5)
-
-    def test_constant_drive_and_beam_induced_voltage(self):
-        pass
 
 
 class TestFIRFilterCoefficients(unittest.TestCase):
