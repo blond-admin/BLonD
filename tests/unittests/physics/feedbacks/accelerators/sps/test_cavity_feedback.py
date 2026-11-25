@@ -1131,6 +1131,13 @@ class TestSPSCavityFeedbackAttach(BLonDTestCase):
         ]
         self.assertEqual(2, len(cavity_type_lines))
 
+    def test_loggers_named_after_module(self):
+        module_name = SPSCavityFeedback.__module__
+
+        self.assertEqual(module_name, self.cavity_feedback.logger.name)
+        self.assertEqual(module_name, self.cavity_feedback.OTFB_1.logger.name)
+        self.assertEqual(module_name, self.cavity_feedback.OTFB_2.logger.name)
+
 
 class TestSPSOneTurnFeedbackCavityModel(BLonDTestCase):
     """The travelling wave cavity model is chosen by the number of sections."""

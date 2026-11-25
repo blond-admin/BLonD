@@ -339,7 +339,7 @@ class SPSOneTurnFeedback(
         )
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
 
         # Commissioning options
         self.open_loop = commissioning.open_loop
@@ -1152,7 +1152,7 @@ class SPSCavityFeedback:
             )
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
 
         # Initialise OTFB without beam
         self.n_pretrack = int(n_pretrack)

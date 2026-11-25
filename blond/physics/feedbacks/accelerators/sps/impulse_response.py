@@ -255,7 +255,7 @@ class TravellingWaveCavity:
         self.W_gen: NumpyArray | None = None
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
         self.logger.info("Class initialized")
         self.logger.debug("Filling time %.4e s", self.tau)
 

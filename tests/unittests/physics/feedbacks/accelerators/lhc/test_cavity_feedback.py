@@ -93,6 +93,13 @@ def stub_parent_rf_station(
 class TestLHCCavityFeedbackBlocks(BLonDTestCase):
     """Fast tests of the individual per-sample blocks of the model."""
 
+    def test_logger_named_after_module(self):
+        cavity_feedback = make_small_feedback()
+
+        self.assertEqual(
+            LHCCavityFeedback.__module__, cavity_feedback.logger.name
+        )
+
     def test_small_setup_dimensions(self):
         cavity_feedback = make_small_feedback()
         self.assertEqual(cavity_feedback.n_coarse, 100)

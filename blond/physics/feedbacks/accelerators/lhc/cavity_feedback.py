@@ -339,7 +339,7 @@ class LHCCavityFeedback(
         self.omega_c: float | None = None
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
 
         # Options for commissioning the feedback
         if commissioning is None:

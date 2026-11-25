@@ -91,6 +91,11 @@ class TestRectangleAndTriangleFunctions(BLonDTestCase):
 
 
 class TestTravellingWaveCavities(BLonDTestCase):
+    def test_logger_named_after_module(self):
+        twc = SPS3Section200MHzTWC()
+
+        self.assertEqual(TravellingWaveCavity.__module__, twc.logger.name)
+
     def test_incorrect_group_velocity(self):
         with self.assertRaises(ValueError):
             twc = TravellingWaveCavity(
