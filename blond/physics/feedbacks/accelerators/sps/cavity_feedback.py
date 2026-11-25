@@ -1273,6 +1273,30 @@ class SPSCavityFeedback:
             rf_station, harmonic_index=harmonic_index
         )
 
+    def info_string(self, prefix: str = "") -> str:
+        """
+        Describe the state of both cavity types.
+
+        Called by the parent RF station's ``info_string``.
+
+        Parameters
+        ----------
+        prefix
+            Added to the start of every line.
+
+        Returns
+        -------
+        info_string
+            One line for the wrapper, followed by the description of each
+            cavity type.
+        """
+        lines = [f"{prefix}{type(self).__name__}"]
+        lines += [
+            otfb.info_string(prefix=prefix + " ↓ ")
+            for otfb in (self.OTFB_1, self.OTFB_2)
+        ]
+        return "\n".join(lines)
+
     def track(self, beam: BeamBaseClass):
         """
         Main tracking method for the SPSCavityFeedback.
