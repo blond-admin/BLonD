@@ -1119,6 +1119,19 @@ class TestSPSCavityFeedbackAttach(BLonDTestCase):
         )
         self.assert_both_types_on_harmonic(1)
 
+    def test_info_string_lists_both_cavity_types(self):
+        self.cavity.attach_cavity_feedback(
+            self.cavity_feedback, harmonic_index=0
+        )
+
+        info = self.cavity.info_string()
+
+        self.assertIn("SPSCavityFeedback", info)
+        cavity_type_lines = [
+            line for line in info.splitlines() if "SPSOneTurnFeedback" in line
+        ]
+        self.assertEqual(2, len(cavity_type_lines))
+
 
 class TestSPSOneTurnFeedbackCavityModel(BLonDTestCase):
     """The travelling wave cavity model is chosen by the number of sections."""
