@@ -790,7 +790,7 @@ def SparseSlices(
     )
 
 
-class SparseBunch(SparseProfileBaseClass):
+class SparseBunch(_SparseProfileBaseClass):
     """
     This class instantiates a Profile object for each filled bucket according
     to the provided filling pattern or bunch list, and narrows it down to
