@@ -1788,7 +1788,7 @@ class TestRFStationUnknownKwargs(BLonDTestCase):
         self.assertEqual(rf_station.main_harmonic_idx, 1)
 
 
-class TestOmegaRfDesignFollowsReference(unittest.TestCase):
+class TestOmegaRfDesignFollowsReference(BLonDTestCase):
     """``omega_rf_design`` must rescale with the live reference each track.
 
     Headless stations (``magnetic_cycle=None``) are driven by an external

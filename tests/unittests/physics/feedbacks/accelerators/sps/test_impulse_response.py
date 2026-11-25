@@ -1,5 +1,3 @@
-import unittest
-
 import numpy as np
 
 from blond import backend
@@ -13,9 +11,10 @@ from blond.physics.feedbacks.accelerators.sps.impulse_response import (
     triangle,
 )
 from blond.physics.impedances.sources import TravelingWaveCavity as ImpTWC
+from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestRectangleAndTriangleFunctions(unittest.TestCase):
+class TestRectangleAndTriangleFunctions(BLonDTestCase):
     def test_rectangle_function(self):
         n_points = 200
         tau = 1
@@ -91,7 +90,7 @@ class TestRectangleAndTriangleFunctions(unittest.TestCase):
             y_arr = triangle(t=x_arr + tau / 2, tau=tau)
 
 
-class TestTravellingWaveCavities(unittest.TestCase):
+class TestTravellingWaveCavities(BLonDTestCase):
     def test_incorrect_group_velocity(self):
         with self.assertRaises(ValueError):
             twc = TravellingWaveCavity(

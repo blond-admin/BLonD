@@ -1,5 +1,4 @@
 import copy
-import unittest
 
 import numpy as np
 from scipy.signal import find_peaks
@@ -66,7 +65,7 @@ G_ff = 1
 a_comb = 63 / 64
 
 
-class TestSPSOneTurnFeedback(unittest.TestCase):
+class TestSPSOneTurnFeedback(BLonDTestCase):
     @staticmethod
     def create_scenario(
         commissioning: SPSCavityFeedbackCommissioning = None,
@@ -279,7 +278,7 @@ class TestSPSOneTurnFeedback(unittest.TestCase):
         )
 
 
-class TestSPSCavityFeedback(unittest.TestCase):
+class TestSPSCavityFeedback(BLonDTestCase):
     @staticmethod
     def create_scenario(
         commissioning: SPSCavityFeedbackCommissioning | list = None,
@@ -887,7 +886,7 @@ class TestSPSCavityFeedback(unittest.TestCase):
             self.create_scenario(v_part=-0.2)
 
 
-class TestSPSCavityFeedbackTransferFunction(unittest.TestCase):
+class TestSPSCavityFeedbackTransferFunction(BLonDTestCase):
     def get_simulated_transfer_function(
         self,
         commissioning: SPSCavityFeedbackCommissioning,

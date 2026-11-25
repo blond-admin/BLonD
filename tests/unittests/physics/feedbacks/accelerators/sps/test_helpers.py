@@ -1,5 +1,3 @@
-import unittest
-
 import numpy as np
 
 from blond.physics.feedbacks.accelerators.sps.helpers import (
@@ -17,7 +15,7 @@ from blond.physics.feedbacks.buffers import TwoTurnArray
 from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestPowerFromCurrent(unittest.TestCase):
+class TestPowerFromCurrent(BLonDTestCase):
     def test_real_current(self):
         current = 1
         matched_impedance = 50
@@ -51,7 +49,7 @@ class TestPowerFromCurrent(unittest.TestCase):
         )
 
 
-class TestMovingAverage(unittest.TestCase):
+class TestMovingAverage(BLonDTestCase):
     def test_step(self):
         n_points = 20
         n_mov = 5
@@ -77,7 +75,7 @@ class TestMovingAverage(unittest.TestCase):
         np.testing.assert_almost_equal(filtered_step, expected_result)
 
 
-class TestCombFilter(unittest.TestCase):
+class TestCombFilter(BLonDTestCase):
     def test_cancellation(self):
         n_points = 20
 
@@ -89,7 +87,7 @@ class TestCombFilter(unittest.TestCase):
         np.testing.assert_almost_equal(0.5 * dirac_delta, result)
 
 
-class TestModulator(unittest.TestCase):
+class TestModulator(BLonDTestCase):
     def test_modulation_to_frequency_and_back(self):
         n_points = 2000
         initial_frequency = 1e6
@@ -151,7 +149,7 @@ class TestModulator(unittest.TestCase):
             )
 
 
-class TestFeedforwardFilterGenerator(unittest.TestCase):
+class TestFeedforwardFilterGenerator(BLonDTestCase):
     def test_3_section(self):
         fir_filter = feedforward_filter_generator(number_of_sections=3)
 

@@ -8,8 +8,6 @@ klystron and tuner regressions) are in
 ``tests/integration/feedback_integration/test_lhc_cavity_feedback.py``.
 """
 
-import unittest
-
 import numpy as np
 
 from blond import (
@@ -32,6 +30,7 @@ from blond.physics.feedbacks.accelerators.lhc.cavity_feedback import (
     LHCCavityFeedbackCoarseBuffers,
 )
 from blond.physics.feedbacks.helpers import generate_white_noise
+from blond.testing.backend_testing import BLonDTestCase
 
 g_a = 6.79e-6
 g_d = 10
@@ -91,7 +90,7 @@ def stub_parent_rf_station(
     cavity_feedback.get_voltage_from_parent_rf_station = lambda: voltage
 
 
-class TestLHCCavityFeedbackBlocks(unittest.TestCase):
+class TestLHCCavityFeedbackBlocks(BLonDTestCase):
     """Fast tests of the individual per-sample blocks of the model."""
 
     def test_small_setup_dimensions(self):
@@ -507,7 +506,7 @@ class TestLHCCavityFeedbackBlocks(unittest.TestCase):
         self.assertLess(ramp[-1].real, new_setpoint[0].real)
 
 
-class TestLHCCavityFeedbackStaticHelpers(unittest.TestCase):
+class TestLHCCavityFeedbackStaticHelpers(BLonDTestCase):
     def test_half_detuning(self):
         detuning = LHCCavityFeedback.half_detuning(
             imag_peak_beam_current=2,
@@ -558,7 +557,7 @@ class TestLHCCavityFeedbackStaticHelpers(unittest.TestCase):
         np.testing.assert_allclose(power, expected)
 
 
-class TestLHCCavityFeedbackCommissioningModes(unittest.TestCase):
+class TestLHCCavityFeedbackCommissioningModes(BLonDTestCase):
     n_pretrack = 3
 
     def test_without_excitation_stays_at_zero(self):
@@ -638,7 +637,7 @@ class TestLHCCavityFeedbackCommissioningModes(unittest.TestCase):
         )
 
 
-class TestLHCCavityFeedbackFineGrid(unittest.TestCase):
+class TestLHCCavityFeedbackFineGrid(BLonDTestCase):
     def test_cavity_response_fine_matrix(self):
         cavity_feedback = make_small_feedback()
         stub_parent_rf_station(cavity_feedback, voltage=5e6)
@@ -730,7 +729,7 @@ class TestLHCCavityFeedbackFineGrid(unittest.TestCase):
         )
 
 
-class TestLHCCavityFeedbackInSimulation(unittest.TestCase):
+class TestLHCCavityFeedbackInSimulation(BLonDTestCase):
     """Smoke test: the feedback inside a real, very small simulation."""
 
     @classmethod

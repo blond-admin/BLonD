@@ -1,5 +1,4 @@
 import copy
-import unittest
 
 import numpy as np
 import pytest
@@ -23,6 +22,7 @@ from blond.physics.feedbacks.accelerators.lhc import (
 from blond.physics.feedbacks.transfer_function_analysis import (
     estimate_transfer_function,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 circumference = 26658.8832  # [m]
 momentum = 450e9
@@ -71,7 +71,7 @@ def assert_matches_away_from_comb_peaks(h_est, h_model):
     np.testing.assert_array_less(np.percentile(error, 95), 0.2 * peak)
 
 
-class TestLHCCavityFeedback(unittest.TestCase):
+class TestLHCCavityFeedback(BLonDTestCase):
     @staticmethod
     def create_scenario(
         commissioning: LHCCavityFeedbackCommissioning = None,
@@ -486,7 +486,7 @@ class TestLHCCavityFeedback(unittest.TestCase):
         )
 
 
-class TestLHCCavityFeedbackTransferFunction(unittest.TestCase):
+class TestLHCCavityFeedbackTransferFunction(BLonDTestCase):
     @staticmethod
     def create_scenario(
         commissioning: LHCCavityFeedbackCommissioning,

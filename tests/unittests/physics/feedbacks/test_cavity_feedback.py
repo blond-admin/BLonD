@@ -56,7 +56,7 @@ class DummyFeedback(IQCavityFeedback[OneTurnBufferBase, OneTurnBufferBase]):
         pass
 
 
-class TestIQCavityFeedback(unittest.TestCase):
+class TestIQCavityFeedback(BLonDTestCase):
     def test_n_periods_coarse_as_float(self):
         profile = StaticProfile(cut_left=0.0, cut_right=2.5e-9, n_bins=64)
 

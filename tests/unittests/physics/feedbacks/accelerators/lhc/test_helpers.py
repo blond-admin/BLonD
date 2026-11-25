@@ -1,5 +1,3 @@
-import unittest
-
 import numpy as np
 
 from blond.physics.feedbacks.accelerators.lhc.helpers import (
@@ -8,9 +6,10 @@ from blond.physics.feedbacks.accelerators.lhc.helpers import (
     ideal_switch_and_limit,
     klystron_saturation_curve,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestKlystronSaturationCurveModel(unittest.TestCase):
+class TestKlystronSaturationCurveModel(BLonDTestCase):
     def test_maximum_output_current(self):
         n_samples = 2000
         max_current = 1
@@ -76,7 +75,7 @@ class TestKlystronSaturationCurveModel(unittest.TestCase):
             )
 
 
-class TestSwitchAndLimit(unittest.TestCase):
+class TestSwitchAndLimit(BLonDTestCase):
     def test_limiting(self):
         n_samples = 200
         max_current = 1
@@ -93,7 +92,7 @@ class TestSwitchAndLimit(unittest.TestCase):
         self.assertEqual(max_current, np.max(output_signal))
 
 
-class TestCavityResponseMatrix(unittest.TestCase):
+class TestCavityResponseMatrix(BLonDTestCase):
     def test_constant_drive(self):
         n_bins = 20_000
         t_rf = 2.495080129972677e-09
@@ -153,7 +152,7 @@ class TestCavityResponseMatrix(unittest.TestCase):
         self.assertAlmostEqual(np.mean(v_ant.real), v_ant_init, places=5)
 
 
-class TestFIRFilterCoefficients(unittest.TestCase):
+class TestFIRFilterCoefficients(BLonDTestCase):
     def test_n_taps_short(self):
         taps = fir_filter_lhc_otfb_coeff(n_taps=15)
 
