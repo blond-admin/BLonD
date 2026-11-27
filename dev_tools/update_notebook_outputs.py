@@ -37,6 +37,7 @@ SOURCE_HASH_KEY = "blond_marimo_source_sha256"
 NOTEBOOKS = {
     "blond/examples/notebooks/getting_started.py": False,
     "blond/examples/notebooks/single_bunch_acceleration.py": False,
+    "blond/examples/notebooks/student_tutorial.py": False,
     "blond/examples/notebooks/tutorial_SemiEmpiricMatcher.py": False,
     "blond/examples/notebooks/wake_impedance_pooled.py": False,
     "docs/models_new/pole-residue/bin_averaged_wake_derivation.py": True,
