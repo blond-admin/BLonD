@@ -6,14 +6,28 @@
 Welcome to the BLonD documentation!
 ===================================
 
-.. important:: The BlonD development team is actively working on a revision of the entire
-    BLonD package. If you have any suggestions, do not hesitate to contact us!
-    The release via PyPi is planned for the third quarter of 2026. A preview version is available via our GitLab page https://gitlab.cern.ch/blond/BLonD/ .
+.. important:: This documentation describes **BLonD 3**, which is not on
+    PyPI yet: ``pip install blond`` installs **BLonD 2**, whose API is
+    different. Install BLonD 3 from GitLab instead:
+
+    - For your own simulation study, start from the
+      `BLonD 3 Simulation Template`_. It installs BLonD 3 and contains an
+      example study with tests.
+    - To install into an existing environment, run
+      ``pip install "blond @ git+https://gitlab.cern.ch/blond/BLonD.git@blonder"``
+      (see the README_ for the GPU variants).
+
+    BLonD 3 is under active development. If you have any suggestions, do not
+    hesitate to contact us!
+
+.. _BLonD 3 Simulation Template: https://gitlab.cern.ch/blond/blond3-simulation-template
+.. _README: https://gitlab.cern.ch/blond/BLonD/-/tree/blonder#installation
 
 Contents
 ========
 The Beam Longitudinal Dynamics code BLonD is a CERN software package for the
-simulatation of longitudinal beam dynamics in synchrotrons.
+simulation of longitudinal beam dynamics in synchrotrons. New to BLonD? Start
+with the Getting Started guide below.
 
 Visit the BLonD website_ for more details and the gitlab_ distribution to
 download the code.
