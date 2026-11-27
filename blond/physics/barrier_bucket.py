@@ -17,7 +17,7 @@ import scipy.constants as cont
 
 from blond.core.backends.backend import backend
 from blond.generals.exceptions_ import ArrayShapeError
-from blond.physics.cavities import RFManipulationBaseClass
+from blond.physics.rf_station import RFManipulationBaseClass
 
 if TYPE_CHECKING:  # pragma: no cover
     from cupy.typing import NDArray as CupyArray
@@ -74,6 +74,9 @@ class BarrierRF(RFManipulationBaseClass):
         self._register_schedulable_variables(
             "t_center", "t_width", "peak_voltage"
         )
+
+        # TODO:  Add delayed kick infrastructure
+        self._delayed_kick = None
 
     def waveform_at_turn_or_time(
         self, turn_i: int, reference_time: float, bin_centers: AnyArray
@@ -239,13 +242,11 @@ class BarrierRF(RFManipulationBaseClass):
         )
 
         # TODO: Integrate with `PooledInterpolationKick`
-        backend.specials.kick_interpolated(
-            beam.write_partial_dt(),
-            beam.write_partial_dE(),
-            waveform,
-            bins,
-            beam.particle_type.charge,
-            acceleration_kick=-reference_energy_change,
+        self._track_interp(
+            beam=beam,
+            reference_energy_change=reference_energy_change,
+            time_axis=bins,
+            voltage=waveform,
         )
 
 

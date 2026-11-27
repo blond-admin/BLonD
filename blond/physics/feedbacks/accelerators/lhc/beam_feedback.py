@@ -85,8 +85,10 @@ class LHCBeamControl(BeamFeedbackBase):
         Use ``beam_control.schedule("sl_gain", ...)`` to influence
         the parameter along the simulated cycle.
     current_thres
-        Beam current threshold for gating of the profiles. This is only used
-        for the cavity sum phase calculation when tracking with cavity feedbacks as well.
+        Beam current threshold for gating of the profiles, as a fraction in
+        [0, 1) of the peak coarse-grid RF beam current. Slots with a larger
+        beam current count as filled. This is only used for the cavity sum
+        phase calculation when tracking with cavity feedbacks as well.
     lhc_a
         The synchronization loop coefficient.
         Use ``beam_control.schedule("lhc_a", ...)`` to influence
@@ -136,6 +138,11 @@ class LHCBeamControl(BeamFeedbackBase):
         self.lhc_t = lhc_t
 
         self.reference = 0.0
+        if current_thres is not None and not 0 <= current_thres < 1:
+            raise ValueError(
+                "`current_thres` is a fraction of the peak beam current and "
+                f"has to be in [0, 1), but was {current_thres}."
+            )
         self.current_thres = current_thres
 
         self._register_schedulable_variables(

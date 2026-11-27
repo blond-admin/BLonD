@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar
 
 import numpy as np
 
-from blond import MultiHarmonicRFStation, SingleHarmonicRFStation
 from blond.core.backends.backend import backend
 from blond.core.helpers import int_from_float_with_warning
 from blond.core.ring.helpers import requires
@@ -38,24 +37,31 @@ from blond.physics.feedbacks.helpers import (
     polar_to_cartesian,
     rf_beam_current,
 )
+from blond.physics.rf_station import (
+    MultiHarmonicRFStation,
+    SingleHarmonicRFStation,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from typing import Any
 
     from numpy.typing import NDArray as NumpyArray
 
-    from blond import Simulation, StaticProfile
     from blond.core.beam.base import BeamBaseClass
+    from blond.core.simulation.simulation import Simulation
+    from blond.physics.profiles import StaticProfile
 
 
-BufferCoarse = TypeVar(
-    "BufferCoarse", bound=TwoTurnBufferBase | OneTurnBufferBase
+# Private type variables for the buffer types of a concrete feedback; the
+# leading underscore keeps them out of the documentation
+_BufferCoarse = TypeVar(
+    "_BufferCoarse", bound=TwoTurnBufferBase | OneTurnBufferBase
 )
 
-BufferFine = TypeVar("BufferFine", bound=OneTurnBufferBase)
+_BufferFine = TypeVar("_BufferFine", bound=OneTurnBufferBase)
 
 
-class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
+class IQCavityFeedback(LocalFeedback, Generic[_BufferCoarse, _BufferFine]):
     """
     Base class for local rf feedback systems with IQ signal processing.
 
@@ -71,8 +77,6 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         Number of cavities the feedback controls.
     n_periods_coarse
         Number of periods for the coarse grid.
-    harmonic_index
-        Index of the RF harmonic that should be controlled by the feedback.
     use_lowpass_filter
         Whether to apply a lowpass filter when calculating the beam current.
     section_index
@@ -90,20 +94,20 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         set by subclasses.
     """
 
-    buffer_cls_coarse: ClassVar[type[BufferCoarse]]
-    buffer_cls_fine: ClassVar[type[BufferFine]]
+    # A ClassVar cannot hold a type variable, so these use the bounds
+    buffer_cls_coarse: ClassVar[type[TwoTurnBufferBase | OneTurnBufferBase]]
+    buffer_cls_fine: ClassVar[type[OneTurnBufferBase]]
 
     def __init__(
         self,
         profile: StaticProfile,
         n_cavities: int,
         n_periods_coarse: int | float,
-        harmonic_index: int,
         use_lowpass_filter: bool = False,
         section_index: int = 0,
         name: str | None = None,
     ):
-        from blond import StaticProfile  # cyclic import
+        from blond.physics.profiles import StaticProfile  # cyclic import
 
         assert isinstance(profile, StaticProfile)
         super().__init__(
@@ -122,12 +126,6 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         # Apply a low-pass filter to the RF beam current
         self.use_lowpass_filter = use_lowpass_filter
 
-        # The harmonic index the cavity feedback is working on
-        self.harmonic_index = int_from_float_with_warning(
-            harmonic_index,
-            warning_stacklevel=2,
-        )
-
         # Ratio between rf periods and coarse grid sampling period
         if type(n_periods_coarse) is not int:
             warnings.warn(
@@ -136,35 +134,32 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
             )
         self.n_periods_coarse = n_periods_coarse
 
-        self.omega_carrier_prev: float | None = None
+        # Carrier angular frequency [rad/s] of the present and previous turn
         self.omega_carrier: float | None = None
+        self.omega_carrier_prev: float | None = None
 
-        # Present sampling time
-        self.T_s_prev: float | None = None
+        # Coarse-grid sampling time [s] of the present and previous turn
         self.T_s: float | None = None
+        self.T_s_prev: float | None = None
 
-        # Update the coarse grid sampling
+        # Number of coarse-grid samples per turn
         self.n_coarse: int | None = None
 
-        # Present coarse grid and save previous turn coarse grid
-        self.rf_centers_prev: float | None = None
-
-        # Residual part of last turn entering the current turn due to non-integer harmonic number
-        self.dT: float | None = None
-
+        # Coarse-grid sample times [s] of the present and previous turn
         self.rf_centers: NumpyArray | None = None
-
-        self.alpha_sum: NumpyArray | None = None
-        self.omega_carrier_prev: float | None = None
-        self.T_s_prev: float | None = None
         self.rf_centers_prev: NumpyArray | None = None
 
-        self.buffers_coarse: BufferCoarse | None = None
-        self.buffers_fine: BufferFine | None = None
+        # Time shift [s] of the coarse grid due to the RF phase,
+        # -phi_rf / omega_rf (see `update_rf_variables`)
+        self.dT: float | None = None
+
+        # Phase [rad] of the fine-grid antenna voltage
+        self.alpha_sum: NumpyArray | None = None
+
+        self.buffers_coarse: _BufferCoarse | None = None
+        self.buffers_fine: _BufferFine | None = None
 
         self.gap_voltage_phase: NumpyArray | None = None
-
-        self.dT: float | None = None
 
     @requires(["RFStationBaseClass", "BeamBaseClass"])
     def on_run_simulation(
@@ -345,7 +340,50 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         voltage
             Voltage from the parent RF station, either at harmonic_index or the only one.
         """
-        return self._parent_rf_station.get_main_harmonic_voltage()
+        if isinstance(self._parent_rf_station, SingleHarmonicRFStation):
+            return self._parent_rf_station.voltage
+        elif isinstance(self._parent_rf_station, MultiHarmonicRFStation):
+            return self._parent_rf_station.voltage[self.harmonic_index]
+        else:
+            raise TypeError("The parent rf station was an unrecognized type")
+
+    @property
+    def coarse_beam_current(self) -> NumpyArray:
+        """
+        RF beam current [A] of the present turn on the coarse grid.
+
+        Returns
+        -------
+        coarse_beam_current
+            Copy of the coarse-grid RF beam current of the present turn.
+        """
+        return np.copy(self.buffers_coarse.i_beam[:])
+
+    @property
+    def coarse_cavity_voltage(self) -> NumpyArray:
+        """
+        Total antenna voltage [V] of all cavities on the coarse grid.
+
+        Returns
+        -------
+        coarse_cavity_voltage
+            Antenna voltage of the present turn, summed over the
+            `n_cavities` cavities the feedback controls.
+        """
+        return self.n_cavities * self.buffers_coarse.v_ant[:]
+
+    @property
+    def coarse_setpoint_voltage(self) -> NumpyArray:
+        """
+        Total setpoint voltage [V] of all cavities on the coarse grid.
+
+        Returns
+        -------
+        coarse_setpoint_voltage
+            Setpoint voltage of the present turn, summed over the
+            `n_cavities` cavities the feedback controls.
+        """
+        return self.n_cavities * self.buffers_coarse.v_setpoint[:]
 
     def update_rf_variables(
         self, omega_rf: float | None = None, harmonic: float | None = None
@@ -403,7 +441,8 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         -----
         This is meant to be implemented in the child class by the user.
         The only requirement for this method is that it has to update the
-        V_ANT_FINE and V_SET arrays turn-by-turn.
+        fine-grid antenna voltage `buffers_fine.v_ant` and the coarse-grid
+        setpoint `buffers_coarse.v_setpoint` turn-by-turn.
         """
         pass
 
@@ -458,8 +497,8 @@ class IQCavityFeedback(LocalFeedback, Generic[BufferCoarse, BufferFine]):
         self.relative_amplitude_correction /= (
             self.get_voltage_from_parent_rf_station()
         )
-        self.phase_correction = self.alpha_sum - np.mean(
-            np.angle(self.buffers_coarse.v_setpoint[:])
+        self.phase_correction = self.alpha_sum - np.angle(
+            np.mean(self.buffers_coarse.v_setpoint[:])
         )
 
         self.relative_amplitude_correction = backend.array(

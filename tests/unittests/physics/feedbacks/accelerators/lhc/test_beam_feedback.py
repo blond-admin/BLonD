@@ -1,4 +1,5 @@
 import unittest
+import warnings
 from unittest.mock import Mock
 
 import numpy as np
@@ -22,7 +23,7 @@ from blond.physics.feedbacks.accelerators.lhc import (
 from blond.physics.feedbacks.base import (
     LocalFeedback,
 )
-from blond.physics.feedbacks.buffers import BufferBase, TwoTurnArray
+from blond.testing.backend_testing import BLonDTestCase
 
 circumference = 26658.8832  # [m]
 momentum = 450e9
@@ -39,7 +40,7 @@ injection_offset_phase = 20
 reference = -20
 
 
-class TestLHCBeamFeedback(unittest.TestCase):
+class TestLHCBeamFeedback(BLonDTestCase):
     def create_scenario(
         self,
         open_synchro: bool = False,
@@ -69,19 +70,23 @@ class TestLHCBeamFeedback(unittest.TestCase):
 
         if mock_cavity_feedback:
             cavity_feedback = Mock(spec=LocalFeedback)
-            coarse_buffer = Mock(spec=BufferBase)
 
             n_coarse = 3564
             cavity_feedback.n_coarse = n_coarse
-            _i_coarse = TwoTurnArray(n_coarse, dtype=complex)
+            _i_coarse = np.zeros(n_coarse, dtype=complex)
             _i_coarse[0] = 1.5 + 0 * 1j
-            coarse_buffer.i_beam = _i_coarse
+            cavity_feedback.coarse_beam_current = _i_coarse
 
-            _v_ant = TwoTurnArray(n_coarse, dtype=complex)
-            _v_ant[:] = voltage * np.exp(1j * 10 / 180 * np.pi)
-            coarse_buffer.v_ant = _v_ant
-
-            cavity_feedback.buffers_coarse = coarse_buffer
+            # The cavity sum phase is measured relative to the setpoint,
+            # so give the setpoint a non-zero phase of its own
+            _setpoint_phase = 30 / 180 * np.pi
+            cavity_feedback.coarse_setpoint_voltage = (
+                voltage * np.exp(1j * _setpoint_phase) * np.ones(n_coarse)
+            )
+            cavity_feedback.coarse_cavity_voltage = (
+                cavity_feedback.coarse_setpoint_voltage
+                * np.exp(1j * 10 / 180 * np.pi)
+            )
             cavity_feedback.relative_amplitude_correction = None
         else:
             cavity_feedback = None
@@ -195,19 +200,23 @@ class TestLHCBeamFeedback(unittest.TestCase):
 
         if mock_cavity_feedback:
             cavity_feedback = Mock(spec=LocalFeedback)
-            coarse_buffer = Mock(spec=BufferBase)
 
             n_coarse = 3564
             cavity_feedback.n_coarse = n_coarse
-            _i_coarse = TwoTurnArray(n_coarse, dtype=complex)
+            _i_coarse = np.zeros(n_coarse, dtype=complex)
             _i_coarse[0] = 1.5 + 0 * 1j
-            coarse_buffer.i_beam = _i_coarse
+            cavity_feedback.coarse_beam_current = _i_coarse
 
-            _v_ant = TwoTurnArray(n_coarse, dtype=complex)
-            _v_ant[:] = voltage * np.exp(1j * 10 / 180 * np.pi)
-            coarse_buffer.v_ant = _v_ant
-
-            cavity_feedback.buffers_coarse = coarse_buffer
+            # The cavity sum phase is measured relative to the setpoint,
+            # so give the setpoint a non-zero phase of its own
+            _setpoint_phase = 30 / 180 * np.pi
+            cavity_feedback.coarse_setpoint_voltage = (
+                voltage * np.exp(1j * _setpoint_phase) * np.ones(n_coarse)
+            )
+            cavity_feedback.coarse_cavity_voltage = (
+                cavity_feedback.coarse_setpoint_voltage
+                * np.exp(1j * 10 / 180 * np.pi)
+            )
             cavity_feedback.relative_amplitude_correction = None
         else:
             cavity_feedback = None
@@ -411,6 +420,34 @@ class TestLHCBeamFeedback(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.create_scenario(mock_cavity_feedback=True)
 
+    def test_lhc_beam_control_current_thres_out_of_range(self):
+        profile = StaticProfile(cut_left=0.0, cut_right=1e-9, n_bins=16)
+        for current_thres in (-0.1, 1.0, 1.5):
+            with self.subTest(current_thres=current_thres):
+                with self.assertRaises(ValueError):
+                    LHCBeamControl(
+                        profile=profile, current_thres=current_thres
+                    )
+
+    def test_lhc_beam_control_current_thres_relative_to_peak(self):
+        self.create_scenario(mock_cavity_feedback=True, current_thres=0.5)
+        cavity_feedback = self.beam_control.cavities[
+            0
+        ].get_main_harmonic_cavity_feedback()
+
+        # Slot 1 carries 0.6 A, above an absolute threshold of 0.5 A but
+        # below half of the 1.5 A peak, so it must not count as filled
+        cavity_feedback.coarse_beam_current[1] = 0.6
+        cavity_feedback.coarse_cavity_voltage[1] = (
+            cavity_feedback.coarse_setpoint_voltage[1]
+            * np.exp(1j * 50 / 180 * np.pi)
+        )
+
+        self.beam_control.dphi = 0.0
+        self.beam_control.cavity_sum_phase(self.beam_control.current_thres)
+
+        self.assertAlmostEqual(np.degrees(self.beam_control.dphi), 10.0)
+
     def test_lhc_beam_control_cavity_sum_phase(self):
         self.create_scenario(mock_cavity_feedback=True, current_thres=0.5)
 
@@ -420,13 +457,34 @@ class TestLHCBeamFeedback(unittest.TestCase):
             places=2,
         )
 
+    missing_feedback_warning = "do not have a cavity feedback model"
+
     def test_lhc_beam_control_warning_with_two_cavity_controllers(self):
-        with self.assertWarns(Warning):
+        with self.assertWarnsRegex(UserWarning, self.missing_feedback_warning):
             self.create_double_scenario(
                 mock_cavity_feedback=True,
                 current_thres=0.5,
                 one_mock_only=True,
             )
+
+    def assert_no_missing_feedback_warning(self, **scenario_kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.create_double_scenario(**scenario_kwargs)
+
+        messages = [str(warning.message) for warning in caught]
+        self.assertFalse(
+            any(self.missing_feedback_warning in m for m in messages),
+            msg=f"unexpected warning in {messages}",
+        )
+
+    def test_lhc_beam_control_no_warning_when_all_have_feedback(self):
+        self.assert_no_missing_feedback_warning(
+            mock_cavity_feedback=True, current_thres=0.5
+        )
+
+    def test_lhc_beam_control_no_warning_without_feedbacks(self):
+        self.assert_no_missing_feedback_warning(mock_cavity_feedback=False)
 
     def test_lhc_beam_control_mock_rf_noise(self):
         self.create_scenario(
@@ -440,7 +498,7 @@ class TestLHCBeamFeedback(unittest.TestCase):
         )
 
         # Track the next turn
-        self.simulation.turn_i.value = 1
+        self.simulation.turn_counter.value = 1
         self.beam_control.track(self.beam)
 
         self.assertAlmostEqual(

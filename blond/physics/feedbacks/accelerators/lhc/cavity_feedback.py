@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from scipy.signal import firwin
 
-from blond import Simulation, StaticProfile
 from blond.core.ring.helpers import requires
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.accelerators.lhc.helpers import (
@@ -44,17 +43,19 @@ from blond.physics.feedbacks.cavity_feedback import (
     IQCavityFeedback,
 )
 from blond.physics.feedbacks.helpers import generate_white_noise
+from blond.physics.profiles import StaticProfile
 
 if TYPE_CHECKING:  # pragma: no cover
     from numpy.typing import NDArray as NumpyArray
 
     from blond.core.beam.base import BeamBaseClass
+    from blond.core.simulation.simulation import Simulation
 
 
 @dataclass
 class LHCCavityFeedbackCoarseBuffers(TwoTurnBufferBase):
     """
-    Container class for the coarse-grid signal buffers for the SPS one-turn feedback.
+    Container class for the coarse-grid signal buffers for the LHC cavity feedback.
 
     Attributes
     ----------
@@ -180,7 +181,7 @@ class LHCCavityFeedbackCommissioning:
     open_loop
         Open (True) or closed (False) cavity loop at RFFB; default is False.
     open_otfb
-        Open (true) or closed (False) one-turn feedback; default is False.
+        Open (True) or closed (False) one-turn feedback; default is False.
     open_rffb
         Open (True) or closed (False) RFFB; default is False.
     open_tuner
@@ -190,15 +191,19 @@ class LHCCavityFeedbackCommissioning:
     saturation
         Simulate the saturation effect of the LHC klystrons; default is False.
     enable_klystron
-        Flag to enable or disable the group-delay and bandwidth of the klystron.
+        Flag to enable or disable the group-delay and bandwidth of the
+        klystron; default is False.
     excitation
         Perform BBNA measurement of the feedback (True); default is False.
+        This version injects the noise into the set point.
     excitation_otfb_1
         Perform BBNA measurement of the feedback (True); default is False.
-        This version injects the noise via the OTFB.
+        This version injects the noise at the OTFB output and records the
+        response at the RF feedback input.
     excitation_otfb_2
         Perform BBNA measurement of the feedback (True); default is False.
-        This version injects the noise via the OTFB.
+        This version injects the noise at the OTFB output and records the
+        response at the OTFB output.
     seed1
         Seed for the generation of the white noise.
     seed2
@@ -295,10 +300,9 @@ class LHCCavityFeedback(
     tau_otfb
         Total loop delay as seen by OTFB [s]; default is 1200e-9 s.
     commissioning
-        LHCCavityLoopCommissioning type class containing RF FB gains and delays.
-        If this parameter is None, a new LHCCavityLoopCommissioning is used.
-    harmonic_index
-        Index of the harmonic the loop is regulating on.
+        LHCCavityFeedbackCommissioning object containing RF FB gains and
+        delays. If this parameter is None, a default
+        LHCCavityFeedbackCommissioning is used.
     """
 
     buffer_cls_coarse = LHCCavityFeedbackCoarseBuffers
@@ -317,13 +321,11 @@ class LHCCavityFeedback(
         tau_loop: float = 650e-9,
         tau_otfb: float = 1200e-9,
         commissioning: LHCCavityFeedbackCommissioning | None = None,
-        harmonic_index: int = 0,
     ):
         super().__init__(
             profile=profile,
             n_cavities=n_cavities,
             n_periods_coarse=10,
-            harmonic_index=harmonic_index,
         )
         # variables that are declared later
         self.samples: float | None = None
@@ -337,7 +339,7 @@ class LHCCavityFeedback(
         self.omega_c: float | None = None
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
 
         # Options for commissioning the feedback
         if commissioning is None:
@@ -354,7 +356,7 @@ class LHCCavityFeedback(
         self.r_over_q = r_over_q
         self.tau_loop = tau_loop
         self.tau_otfb = tau_otfb
-        self.logger.debug(f"Cavity loaded Q is {self.q_l:.0f}")
+        self.logger.debug("Cavity loaded Q is %.0f", self.q_l)
 
         # Import RF FB properties
         self.alpha = self.commissioning.alpha
@@ -426,17 +428,17 @@ class LHCCavityFeedback(
         self.setup_feedback()
         self.update_rf_variables()
         self.update_fb_variables()
-        self.logger.debug(f"Relative detuning is {self.detuning:.4e}")
+        self.logger.debug("Relative detuning is %.4e", self.detuning)
 
         self.get_next_setpoint = self.set_point_from_rfstation
 
         # Pre-track without beam
-        self.logger.debug(f"Track without beam for {self.n_pretrack} turns")
+        self.logger.debug("Track without beam for %d turns", self.n_pretrack)
 
         self.logger.debug("Pre-tracking without beam")
         self.track_no_beam(self.n_pretrack)
 
-        self.logger.info("LHCCavityLoop class initialized")
+        self.logger.info("LHCCavityFeedback class initialized")
 
     def set_hardware_commissioning(
         self, omega_rf: float, harmonic: int, setpoint_voltage: float = 0.0
@@ -471,10 +473,10 @@ class LHCCavityFeedback(
 
         self.get_next_setpoint = get_voltage
 
-        self.logger.debug(f"Relative detuning is {self.detuning:.4e}")
+        self.logger.debug("Relative detuning is %.4e", self.detuning)
 
         # Pre-track without beam
-        self.logger.debug(f"Track without beam for {self.n_pretrack} turns")
+        self.logger.debug("Track without beam for %d turns", self.n_pretrack)
         if self.excitation:
             self.logger.debug("Injecting noise in voltage set point")
             self.track_no_beam_excitation(self.n_pretrack)
@@ -486,19 +488,19 @@ class LHCCavityFeedback(
             self.logger.debug("Pre-tracking without beam")
             self.track_no_beam(self.n_pretrack)
 
-        self.logger.info("LHCCavityLoop class initialized")
+        self.logger.info("LHCCavityFeedback class initialized")
 
     def setup_feedback(self):
         """Method to setup the cavity feedback model."""
         self.logger.debug(
-            f"Length of arrays in generator path {self.n_coarse}"
+            "Length of arrays in generator path %d", self.n_coarse
         )
 
         # Initialise FIR filter for OTFB
         self.fir_n_taps = 63
         self.fir_coeff = fir_filter_lhc_otfb_coeff(n_taps=self.fir_n_taps)
         self.logger.debug(
-            f"Sum of FIR coefficients {np.sum(self.fir_coeff):.4e}"
+            "Sum of FIR coefficients %.4e", np.sum(self.fir_coeff)
         )
 
         self.buffers_fine.i_gen = np.zeros(
@@ -709,19 +711,14 @@ class LHCCavityFeedback(
         t_s
             Sampling time on the coarse-grid.
         """
-        # Calculate voltage difference to act on
-        if self.commissioning.enable_klystron:
-            self.buffers_coarse.v_feedback_in[self.ind] = (
-                self.buffers_coarse.v_setpoint[self.ind]
-                - self.commissioning.open_loop
-                * self.buffers_coarse.v_ant[self.ind]
-            )
-        else:
-            self.buffers_coarse.v_feedback_in[self.ind] = (
-                self.buffers_coarse.v_setpoint[self.ind]
-                - self.commissioning.open_loop
-                * self.buffers_coarse.v_ant[self.ind]
-            )
+        # Calculate voltage difference to act on. The loop delay is not
+        # applied here but in `generator_current`: by the klystron FIR
+        # filter if the klystron is enabled, else by `n_delay` samples.
+        self.buffers_coarse.v_feedback_in[self.ind] = (
+            self.buffers_coarse.v_setpoint[self.ind]
+            - self.commissioning.open_loop
+            * self.buffers_coarse.v_ant[self.ind]
+        )
 
         # On the analog branch, OTFB can contribute
         self.buffers_coarse.v_otfb_ac_in[self.ind] = (
@@ -1036,8 +1033,9 @@ class LHCCavityFeedback(
 
         Returns
         -------
-        float
-            Optimum detuning (revolution) frequency in the half-detuning scheme.
+        detuning
+            Optimum detuning frequency in the half-detuning scheme, in the
+            same unit as `rf_frequency`.
         """
         return (
             -0.25 * r_over_q * imag_peak_beam_current / voltage * rf_frequency
@@ -1059,8 +1057,8 @@ class LHCCavityFeedback(
 
         Returns
         -------
-        float
-            Optimum detuning (revolution) frequency in the half-detuning scheme.
+        power
+            RF power [W] in the half-detuning scheme with optimum detuning.
         """
         return 0.125 * peak_beam_current * voltage
 

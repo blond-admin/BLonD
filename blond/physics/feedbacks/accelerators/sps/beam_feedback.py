@@ -21,11 +21,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
+    from blond.core.simulation.simulation import Simulation
     from blond.physics.profiles import ProfileBaseClass
 
 import numpy as np
 
-from blond import Simulation
 from blond.core.beam.base import BeamBaseClass
 from blond.physics.feedbacks.beam_feedback import BeamFeedbackBase
 
@@ -80,8 +80,10 @@ class SPSBeamControl(BeamFeedbackBase):
     delay_turns
         The delay [turns] between measurement at correction from the beam control.
     current_thres
-        Beam current threshold for gating of the profiles. This is only used
-        for the cavity sum phase calculation when tracking with cavity feedbacks as well.
+        Beam current threshold for gating of the profiles, as a fraction in
+        [0, 1) of the peak coarse-grid RF beam current. Slots with a larger
+        beam current count as filled. This is only used for the cavity sum
+        phase calculation when tracking with cavity feedbacks as well.
     **kwargs
         Variable keyword arguments for the `BeamFeedbackBase`. These are
 
@@ -153,6 +155,11 @@ class SPSBeamControl(BeamFeedbackBase):
         self.domega_sync = 0.0
         self.domega_freq = 0.0
 
+        if current_thres is not None and not 0 <= current_thres < 1:
+            raise ValueError(
+                "`current_thres` is a fraction of the peak beam current and "
+                f"has to be in [0, 1), but was {current_thres}."
+            )
         self.current_thres = current_thres
 
         self._register_schedulable_variables(

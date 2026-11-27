@@ -7,6 +7,11 @@ from unittest.mock import Mock
 import numpy as np
 from numpy.testing import assert_allclose
 from scipy.constants import speed_of_light as c0
+from scipy.interpolate import (
+    Akima1DInterpolator,
+    PchipInterpolator,
+    interp1d,
+)
 
 from blond import (
     ConstantMagneticCycle,
@@ -34,6 +39,7 @@ from blond.cycles.magnetic_cycle import (
     MagneticCycleBase,
     _to_magnetic_rigidity,
 )
+from blond.testing.backend_testing import BLonDTestCase
 from blond.testing.simulation import (
     ExampleSimulation01,
     SimulationTwoRFStations,
@@ -65,7 +71,7 @@ def _to_momentum(
     )
 
 
-class TestRelativisticFunctions(unittest.TestCase):
+class TestRelativisticFunctions(BLonDTestCase):
     def setUp(self):
         self.mass = 938e6  # Proton mass in eV/c²
         self.p = 1e9  # 1 GeV/c
@@ -91,7 +97,7 @@ class TestRelativisticFunctions(unittest.TestCase):
         self.assertAlmostEqual(kin_energy, expected, places=8)
 
 
-class TestFunctions(unittest.TestCase):
+class TestFunctions(BLonDTestCase):
     def test__to_momentum_momentum(self):
         data = np.array([1e6, 2e6, 3e6])  # [eV/c]
         result = _to_momentum(
@@ -166,7 +172,7 @@ class TestFunctions(unittest.TestCase):
         pass
 
 
-class TestConstantEnergyCycle(unittest.TestCase):
+class TestConstantEnergyCycle(BLonDTestCase):
     def setUp(self):
         self.constant_magnetic_cycle = ConstantMagneticCycle(
             value=2000e6,
@@ -203,6 +209,22 @@ class TestConstantEnergyCycle(unittest.TestCase):
             cec.get_target_total_energy(0, 0, 0, proton),
             cec.get_target_total_energy(111, 111, 111, proton),
         )
+
+    def test_properties(self):
+        self.assertEqual(self.constant_magnetic_cycle.value, 2000e6)
+        self.assertEqual(self.constant_magnetic_cycle.in_unit, "total energy")
+        self.assertIsNone(self.constant_magnetic_cycle.bending_radius)
+
+    def test_properties_bending_field(self):
+        cycle = ConstantMagneticCycle(
+            reference_particle=proton,
+            value=1.5,
+            in_unit="bending field",
+            bending_radius=10.0,
+        )
+        self.assertEqual(cycle.value, 1.5)
+        self.assertEqual(cycle.in_unit, "bending field")
+        self.assertEqual(cycle.bending_radius, 10.0)
 
     def test_get_target_total_energy(self):
         e_tot_1 = self.constant_magnetic_cycle.get_target_total_energy(
@@ -244,7 +266,7 @@ class MagneticCycleBaseHelper(MagneticCycleBase):
         pass
 
 
-class TestEnergyCycleBase(unittest.TestCase):
+class TestEnergyCycleBase(BLonDTestCase):
     def setUp(self):
         self.momentum_init = 16
         self.magnetic_cycle_base = MagneticCycleBaseHelper(
@@ -281,7 +303,7 @@ class TestEnergyCycleBase(unittest.TestCase):
         )
 
 
-class TestEnergyCycleByTime(unittest.TestCase):
+class TestEnergyCycleByTime(BLonDTestCase):
     def setUp(self):
         self.magnetic_cycle_by_time = MagneticCycleByTime(
             reference_time=np.linspace(1, 12, 12),
@@ -307,6 +329,58 @@ class TestEnergyCycleByTime(unittest.TestCase):
         self.assertEqual(
             ebt.get_total_energy_init(particle_type=uranium_29), 1e12
         )
+
+    def test_properties_defaults(self):
+        cycle = self.magnetic_cycle_by_time
+        assert_allclose(cycle.reference_time, np.linspace(1, 12, 12))
+        assert_allclose(cycle.reference_values, np.linspace(1e9, 5e9, 12))
+        self.assertEqual(cycle.in_unit, "momentum")
+        self.assertIsNone(cycle.bending_radius)
+        self.assertIs(cycle.interpolator_type, interp1d)
+        self.assertEqual(cycle.interpolator_kwargs, {})
+
+    def test_properties_keep_given_unit(self):
+        values = np.linspace(1.0, 2.0, 5)
+        cycle = MagneticCycleByTime(
+            reference_particle=proton,
+            reference_time=np.linspace(0.0, 4.0, 5),
+            reference_values=values,
+            in_unit="bending field",
+            bending_radius=10.0,
+        )
+        assert_allclose(cycle.reference_values, values)
+        self.assertEqual(cycle.in_unit, "bending field")
+        self.assertEqual(cycle.bending_radius, 10.0)
+
+    def test_properties_interpolator(self):
+        for interpolator, kwargs in (
+            (Akima1DInterpolator, {"method": "makima"}),
+            (PchipInterpolator, {"extrapolate": False}),
+            (interp1d, {"kind": "linear", "assume_sorted": True}),
+        ):
+            with self.subTest(interpolator=interpolator.__name__):
+                cycle = MagneticCycleByTime(
+                    reference_particle=proton,
+                    reference_time=np.linspace(0.0, 4.0, 5),
+                    reference_values=np.linspace(1e9, 2e9, 5),
+                    interpolator=interpolator,
+                    **kwargs,
+                )
+                self.assertIs(cycle.interpolator_type, interpolator)
+                self.assertEqual(cycle.interpolator_kwargs, kwargs)
+
+    def test_properties_are_copies_of_input(self):
+        times = np.linspace(0.0, 4.0, 5)
+        values = np.linspace(1e9, 2e9, 5)
+        cycle = MagneticCycleByTime(
+            reference_particle=proton,
+            reference_time=times,
+            reference_values=values,
+        )
+        times[:] = -1.0
+        values[:] = -1.0
+        assert_allclose(cycle.reference_time, np.linspace(0.0, 4.0, 5))
+        assert_allclose(cycle.reference_values, np.linspace(1e9, 2e9, 5))
 
     def test_get_target_total_energy(self):
         cycle = MagneticCycleByTime.headless(
@@ -424,7 +498,7 @@ class TestEnergyCycleByTime(unittest.TestCase):
         self.assertEqual(n_turns_explicit, n_turns_auto)
 
 
-class TestBaseFunctions(unittest.TestCase):
+class TestBaseFunctions(BLonDTestCase):
     def test_error_throwing_to_magnetic_rigidity(self):
         with self.assertRaisesRegex(
             ValueError, "must be provided and cannot be None"
@@ -446,7 +520,7 @@ class TestBaseFunctions(unittest.TestCase):
             )
 
 
-class TestEnergyCyclePerTurn(unittest.TestCase):
+class TestEnergyCyclePerTurn(BLonDTestCase):
     def setUp(self):
         self.momentum = np.linspace(1, 10, 11)
         self.magnetic_cycle_per_turn = MagneticCyclePerTurn(
@@ -499,7 +573,7 @@ class TestEnergyCyclePerTurn(unittest.TestCase):
         self.assertEqual(evpt._magnetic_rigidity.shape, (2, 10))
 
 
-class TestEnergyCyclePerTurnAllCavities(unittest.TestCase):
+class TestEnergyCyclePerTurnAllCavities(BLonDTestCase):
     def setUp(self):
         self.momentum = np.ones((1, 10))
         self.magnetic_cycle_per_turn_all_cavities = (

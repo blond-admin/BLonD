@@ -70,7 +70,7 @@ def rectangle(t: NumpyArray, tau: float) -> NumpyArray:
             "ERROR in impulse_response.rectangle(): time"
             + " array has multiple falling edges!"
         )
-    logger.debug(f"In rectangle(), index of rising edge is {llimit[0]}")
+    logger.debug("In rectangle(), index of rising edge is %d", llimit[0])
     y = np.zeros(len(t))
     y[llimit[0]] = 0.5
     if len(ulimit) == 1:
@@ -114,7 +114,7 @@ def triangle(t: NumpyArray, tau: float) -> NumpyArray:
             "ERROR in impulse_response.triangle(): time"
             + " array doesn't start at rising edge!"
         )
-    logger.debug(f"In triangle(), index of rising edge is {llimit[0]}")
+    logger.debug("In triangle(), index of rising edge is %d", llimit[0])
     y = np.zeros(len(t))
     y[llimit[0]] = 0.5
     y[llimit[0] + 1 :] = 1 - t[llimit[0] + 1 :] / tau
@@ -163,8 +163,8 @@ class TravellingWaveCavity:
         \sin((\omega_c - \omega_r)t) \, ,
 
     where :math:`\text{tri}(x)` is the triangular function, :math:`\omega_r`
-    is the central revolution frequency of the cavity, and :math:`\omega_c` is
-    the carrier revolution frequency of the I,Q demodulated current signal. On
+    is the central angular frequency of the cavity, and :math:`\omega_c` is
+    the carrier angular frequency of the I,Q demodulated current signal. On
     the carrier frequency, :math:`\omega_c = \omega_r`,
 
     .. math::
@@ -209,9 +209,9 @@ class TravellingWaveCavity:
     v_g
         Group velocity [c] in units of the speed of light.
     omega_r
-        Central (resonance) revolution frequency [1/s] of the cavity.
+        Central (resonance) angular frequency [rad/s] of the cavity.
     df
-        Option to add a shift to the central frequency.
+        Shift [Hz] added to the central frequency.
     """
 
     def __init__(
@@ -255,9 +255,9 @@ class TravellingWaveCavity:
         self.W_gen: NumpyArray | None = None
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
         self.logger.info("Class initialized")
-        self.logger.debug(f"Filling time {self.tau:.4e}%.4e s")
+        self.logger.debug("Filling time %.4e s", self.tau)
 
     def impulse_response_gen(self, omega_c: float, time_coarse: NumpyArray):
         r"""
@@ -265,16 +265,16 @@ class TravellingWaveCavity:
 
         For a signal that is I,Q demodulated at a given carrier
         frequency :math:`\omega_c`. The formulae assume that the carrier
-        frequency is close to the central frequency
-        :math:`\omega_c/\omega_r \ll 1` and that the signal is low-pass
+        frequency is close to the central frequency,
+        :math:`|\omega_c - \omega_r|/\omega_r \ll 1`, and that the signal is low-pass
         filtered (i.e.\ high-frequency components can be neglected).
 
         Parameters
         ----------
         omega_c
-            Carrier revolution frequency [1/s].
+            Carrier angular frequency [rad/s].
         time_coarse
-            Time array of the LLRF to act on.
+            Time array [s] of the LLRF to act on.
         """
         h_thres = 1e-12
         freq_thres = 0.1
@@ -315,18 +315,18 @@ class TravellingWaveCavity:
 
         For a signal that is I,Q demodulated at a given carrier
         frequency :math:`\omega_c`. The formulae assume that the carrier
-        frequency is be close to the central frequency
-        :math:`\omega_c/\omega_r \ll 1` and that the signal is low-pass
+        frequency is close to the central frequency,
+        :math:`|\omega_c - \omega_r|/\omega_r \ll 1`, and that the signal is low-pass
         filtered (i.e.\ high-frequency components can be neglected).
 
         Parameters
         ----------
-        omega_c : float
-            Carrier revolution frequency [1/s].
-        time_fine : NumpyArray
-            Time array of the beam profile to act on.
-        time_coarse : NumpyArray
-            Time array of the LLRF to act on; default is None.
+        omega_c
+            Carrier angular frequency [rad/s].
+        time_fine
+            Time array [s] of the beam profile to act on.
+        time_coarse
+            Time array [s] of the LLRF to act on; default is None.
         """
         h_thres = 1e-12
         freq_thres = 0.1
@@ -420,8 +420,8 @@ class SPS3Section200MHzTWC(TravellingWaveCavity):
         \sin((\omega_c - \omega_r)t) \, ,
 
     where :math:`\text{tri}(x)` is the triangular function, :math:`\omega_r`
-    is the central revolution frequency of the cavity, and :math:`\omega_c` is
-    the carrier revolution frequency of the I,Q demodulated current signal. On
+    is the central angular frequency of the cavity, and :math:`\omega_c` is
+    the carrier angular frequency of the I,Q demodulated current signal. On
     the carrier frequency, :math:`\omega_c = \omega_r`,
 
     .. math::
@@ -507,8 +507,8 @@ class SPS4Section200MHzTWC(TravellingWaveCavity):
         \sin((\omega_c - \omega_r)t) \, ,
 
     where :math:`\text{tri}(x)` is the triangular function, :math:`\omega_r`
-    is the central revolution frequency of the cavity, and :math:`\omega_c` is
-    the carrier revolution frequency of the I,Q demodulated current signal. On
+    is the central angular frequency of the cavity, and :math:`\omega_c` is
+    the carrier angular frequency of the I,Q demodulated current signal. On
     the carrier frequency, :math:`\omega_c = \omega_r`,
 
     .. math::
@@ -594,8 +594,8 @@ class SPS5Section200MHzTWC(TravellingWaveCavity):
         \sin((\omega_c - \omega_r)t) \, ,
 
     where :math:`\text{tri}(x)` is the triangular function, :math:`\omega_r`
-    is the central revolution frequency of the cavity, and :math:`\omega_c` is
-    the carrier revolution frequency of the I,Q demodulated current signal. On
+    is the central angular frequency of the cavity, and :math:`\omega_c` is
+    the carrier angular frequency of the I,Q demodulated current signal. On
     the carrier frequency, :math:`\omega_c = \omega_r`,
 
     .. math::

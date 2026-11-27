@@ -16,12 +16,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from blond import backend
+from blond.core.backends.backend import backend
 from blond.core.base import BeamPhysicsRelevant
-from blond.core.ring.helpers import requires
+from blond.core.ordering import requires
 from blond.physics.profiles import StaticProfile
 
 if TYPE_CHECKING:  # pragma: no cover
+    from cupy.typing import NDArray as CupyArray
     from numpy.typing import NDArray as NumpyArray
 
     from blond.core.beam.base import BeamBaseClass
@@ -47,7 +48,7 @@ class MultiProfile(BeamPhysicsRelevant, ABC):
     def __init__(
         self, section_index: int = 0, name: str | None = None, **kwargs
     ) -> None:
-        super().__init__(section_index, name)
+        super().__init__(section_index, name, **kwargs)
 
 
 def _gen_array_bucket_index_to_memory_index(
@@ -148,8 +149,8 @@ class EquidistantMultiProfile(MultiProfile):
         self._first_left_cut: float | None = None
         self.profiles: tuple[StaticProfile, ...] | None = None
 
-        self._continuous_memory_hist_x = None
-        self._continuous_memory_hist_y = None
+        self._continuous_memory_hist_x: NumpyArray | CupyArray | None = None
+        self._continuous_memory_hist_y: NumpyArray | CupyArray | None = None
 
         self.hist_y_to_density_factor: float | None = None
 
@@ -410,7 +411,7 @@ class EquidistantMultiProfile(MultiProfile):
 
         self._continuous_memory_hist_x = backend.zeros(
             total,
-            dtype=self.profiles[0]._hist_x.dtype,
+            dtype=self.profiles[0].hist_x.dtype,
         )
         self._continuous_memory_hist_y = backend.zeros_like(
             self._continuous_memory_hist_x
@@ -420,8 +421,8 @@ class EquidistantMultiProfile(MultiProfile):
             sel = self._get_slice_single_profile(i)
 
             # core region
-            self._continuous_memory_hist_x[sel] = profile._hist_x
-            self._continuous_memory_hist_y[sel] = profile._hist_y
+            self._continuous_memory_hist_x[sel] = profile.hist_x
+            self._continuous_memory_hist_y[sel] = profile.hist_y
 
         self._bind_profiles()
 
@@ -430,8 +431,10 @@ class EquidistantMultiProfile(MultiProfile):
         for i, _profile in enumerate(self.profiles):
             sel = self._get_slice_single_profile(i)
 
-            self.profiles[i]._hist_x = self._continuous_memory_hist_x[sel]
-            self.profiles[i]._hist_y = self._continuous_memory_hist_y[sel]
+            self.profiles[i]._bind_arrays(
+                hist_x=self._continuous_memory_hist_x[sel],
+                hist_y=self._continuous_memory_hist_y[sel],
+            )
 
     def _get_slice_single_profile(self, index: int) -> slice:
         """
@@ -462,8 +465,9 @@ class EquidistantMultiProfile(MultiProfile):
         beam
             Beam class to interact with this element.
         """
-        if len(beam._dt.array_local) == 0:
-            # No particles to track
+        # The global size, not the local one: a rank without particles
+        # must still take part in the collective sum of the histograms.
+        if beam.common_array_size == 0:
             self._continuous_memory_hist_y[:] = 0
             self.hist_y_to_density_factor = 0.0
             return

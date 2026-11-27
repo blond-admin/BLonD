@@ -1,5 +1,3 @@
-import unittest
-
 import numpy as np
 
 from blond.physics.feedbacks.accelerators.sps.helpers import (
@@ -8,13 +6,16 @@ from blond.physics.feedbacks.accelerators.sps.helpers import (
     feedforward_filter_TWC3,
     feedforward_filter_TWC4,
     feedforward_filter_TWC5,
+    fir_filter_two_turns,
     get_power_from_current,
     modulator,
     moving_average,
 )
+from blond.physics.feedbacks.buffers import TwoTurnArray
+from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestPowerFromCurrent(unittest.TestCase):
+class TestPowerFromCurrent(BLonDTestCase):
     def test_real_current(self):
         current = 1
         matched_impedance = 50
@@ -48,7 +49,7 @@ class TestPowerFromCurrent(unittest.TestCase):
         )
 
 
-class TestMovingAverage(unittest.TestCase):
+class TestMovingAverage(BLonDTestCase):
     def test_step(self):
         n_points = 20
         n_mov = 5
@@ -74,7 +75,7 @@ class TestMovingAverage(unittest.TestCase):
         np.testing.assert_almost_equal(filtered_step, expected_result)
 
 
-class TestCombFilter(unittest.TestCase):
+class TestCombFilter(BLonDTestCase):
     def test_cancellation(self):
         n_points = 20
 
@@ -86,7 +87,7 @@ class TestCombFilter(unittest.TestCase):
         np.testing.assert_almost_equal(0.5 * dirac_delta, result)
 
 
-class TestModulator(unittest.TestCase):
+class TestModulator(BLonDTestCase):
     def test_modulation_to_frequency_and_back(self):
         n_points = 2000
         initial_frequency = 1e6
@@ -148,7 +149,7 @@ class TestModulator(unittest.TestCase):
             )
 
 
-class TestFeedforwardFilterGenerator(unittest.TestCase):
+class TestFeedforwardFilterGenerator(BLonDTestCase):
     def test_3_section(self):
         fir_filter = feedforward_filter_generator(number_of_sections=3)
 
@@ -167,3 +168,38 @@ class TestFeedforwardFilterGenerator(unittest.TestCase):
     def test_wrong_section(self):
         with self.assertRaises(ValueError):
             feedforward_filter_generator(number_of_sections=6)
+
+
+class TestFIRFilterTwoTurns(BLonDTestCase):
+    @staticmethod
+    def reference_fir_filter(signal: TwoTurnArray, coefficients):
+        """The sample-by-sample loop the vectorised filter replaces."""
+        output = np.zeros(signal.n_samples, dtype=complex)
+        for ind in range(signal.n_samples):
+            for k in range(len(coefficients)):
+                output[ind] += coefficients[k] * signal[ind - k]
+        return output
+
+    def test_matches_sample_by_sample_filter(self):
+        rng = np.random.default_rng(1234)
+        signal = TwoTurnArray(20, dtype=complex)
+        signal.prev = rng.normal(size=20) + 1j * rng.normal(size=20)
+        signal.curr = rng.normal(size=20) + 1j * rng.normal(size=20)
+
+        for coefficients in (
+            rng.normal(size=7),
+            rng.normal(size=21),  # reaches back over the whole last turn
+            feedforward_filter_TWC3[:1],
+        ):
+            with self.subTest(n_taps=len(coefficients)):
+                np.testing.assert_allclose(
+                    self.reference_fir_filter(signal, coefficients),
+                    fir_filter_two_turns(signal, coefficients),
+                    rtol=1e-12,
+                    atol=1e-12,
+                )
+
+    def test_too_many_taps_raises(self):
+        signal = TwoTurnArray(20, dtype=complex)
+        with self.assertRaises(ValueError):
+            fir_filter_two_turns(signal, np.ones(22))

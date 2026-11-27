@@ -14,18 +14,18 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from blond.core.beam.base import BeamBaseClass
-from blond.generals.cupy_.no_cupy_import import copy_to_cpu
-from blond.generals.distributed.helpers import (
-    mpi_aware_random_generator_cpu,
+from blond.core.backends.backend import backend
+from blond.core.backends.mpi_distributed.helpers import (
+    mpi_aware_random_generator,
     mpi_local_size,
 )
+from blond.core.beam.base import BeamBaseClass
+from blond.core.beam.beams import Beam
+from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 
 if TYPE_CHECKING:
     from cupy.typing import NDArray as CupyArray  # type: ignore
     from numpy._typing import NDArray as NumpyArray
-
-    from blond import Beam
 
 
 def make_multibunch_beam(
@@ -65,8 +65,6 @@ def make_multibunch_beam(
     ...     common_offset=111,
     ... )
     """
-    from blond import Beam, backend  # prevent cyclic import
-
     assert beam.is_set_up(), (
         "Please set up beam correctly, e.g. using ``beam.setup_beam(...)``."
     )
@@ -75,20 +73,35 @@ def make_multibunch_beam(
         particle_type=beam.particle_type,
         is_counter_rotating=beam.is_counter_rotating,
     )
-    # np.repeat([1,2], 2)
-    # array([1, 1, 2, 2])
-    full_dE = backend.repeat(beam._dE.array_local, n_times)
-
-    full_dt = backend.repeat(beam._dt.array_local, n_times)
+    dt_local = beam._dt.array_local
+    dE_local = beam._dE.array_local
+    n_macroparticles_local = dt_local.size
+    # The copies are stored bunch by bunch (and NOT interleaved), so that
+    # neighbouring particles in memory also lie close together in ``dt``.
+    # Interleaving would make consecutive particles belong to different
+    # bunches, spreading every access over the whole bunch train and
+    # thrashing the cache during e.g. the profile (histogram) calculation.
+    full_dt = backend.empty(
+        n_macroparticles_local * n_times, dtype=dt_local.dtype
+    )
+    full_dE = backend.empty(
+        n_macroparticles_local * n_times, dtype=dE_local.dtype
+    )
     for i in range(n_times):
         t_offset = t_distance * i + common_offset
-        sel = slice(i, None, n_times)
-        full_dt[sel] += t_offset
+        sel = slice(
+            i * n_macroparticles_local, (i + 1) * n_macroparticles_local
+        )
+        # `out=` writes in place, `dt_local + t_offset` would allocate
+        # a temporary copy of the bunch first
+        backend.add(dt_local, t_offset, out=full_dt[sel])
+        full_dE[sel] = dE_local
 
     full_beam.setup_beam(
         dt=full_dt,
         dE=full_dE,
         mpi_mode="all-ranks",
+        copy=False,  # fresh arrays, a copy would double the memory
     )
     return full_beam
 
@@ -99,6 +112,7 @@ def generate_particle_coordinates(
     density_grid: NumpyArray,
     n_macroparticles: int,
     seed: int | None,
+    backend_dependent_random_numbers: bool = False,
 ) -> tuple[NumpyArray | CupyArray, NumpyArray | CupyArray]:
     """
     Fill bunch with macroparticles according to `density_distribution`.
@@ -116,6 +130,12 @@ def generate_particle_coordinates(
     seed
         Random seed, to make function with same seed
         always return the same value.
+    backend_dependent_random_numbers
+        If False (default), the same seed gives the same coordinates on
+        every backend, as the random numbers are drawn on the CPU. If
+        True, a GPU backend draws them directly on the GPU, which is
+        faster and needs no host memory for the coordinates, but the same
+        seed then gives different coordinates than on the CPU.
 
     Returns
     -------
@@ -124,27 +144,25 @@ def generate_particle_coordinates(
     dE_local
         Particle coordinates (on the local MPI node, if MPI is active).
     """
-    from blond import backend  # prevent cyclic import
-
     # Initialise the random number generator
     # DEV NOTE (2025) It might be checked at a later time,
     # if cupy and numpy provide for the exact same random generators.
     n_macroparticles_local = mpi_local_size(
         n_macroparticles, warning_hint="n_macroparticles"
     )
-    random_generator_cpu = mpi_aware_random_generator_cpu(
-        seed=seed, n_forward_per_rank=n_macroparticles_local
+    random_generator = mpi_aware_random_generator(
+        seed=seed,
+        backend_dependent_random_numbers=backend_dependent_random_numbers,
     )
     # Generating particles randomly inside the grid cells according to the
     # provided density_grid
-    indexes = random_generator_cpu.choice(
-        np.arange(0, np.size(density_grid)),
-        n_macroparticles_local,
-        p=copy_to_cpu(density_grid.flatten() / np.sum(density_grid)),
+    indexes = backend.asarray(
+        random_generator.choice(
+            np.size(density_grid),  # gives the same as an `arange` of it
+            n_macroparticles_local,
+            p=copy_to_cpu(density_grid.flatten() / np.sum(density_grid)),
+        )
     )
-    indexes = np.array(
-        indexes
-    )  # finally convert to the correct backend. See above why.
     time_step = time_grid[0, 1] - time_grid[0, 0]
     assert time_step > 0, f"{time_step=}"
     deltaE_step = deltaE_grid[1, 0] - deltaE_grid[0, 0]
@@ -152,16 +170,14 @@ def generate_particle_coordinates(
     # Randomize particles inside each grid cell (uniform distribution)
     # ``backend.random.triangular`` has rotational symmetry, but is
     # distributed within a square.
-    dt_local = backend.array(
-        time_grid.flatten()[indexes]
-        + random_generator_cpu.triangular(
+    dt_local = backend.asarray(time_grid).ravel()[indexes] + backend.asarray(
+        random_generator.triangular(
             left=-1, mode=0, right=1, size=n_macroparticles_local
         )
         * time_step
     )
-    dE_local = backend.array(
-        deltaE_grid.flatten()[indexes]
-        + random_generator_cpu.triangular(
+    dE_local = backend.asarray(deltaE_grid).ravel()[indexes] + backend.asarray(
+        random_generator.triangular(
             left=-1, mode=0, right=1, size=n_macroparticles_local
         )
         * deltaE_step
@@ -176,6 +192,7 @@ def populate_beam(
     density_grid: NumpyArray,
     n_macroparticles: int,
     seed: int | None,
+    backend_dependent_random_numbers: bool = False,
 ) -> None:
     """
     Fill bunch with macroparticles according to `density_distribution`.
@@ -195,6 +212,9 @@ def populate_beam(
     seed
         Random seed, to make function with same seed
         always return the same value.
+    backend_dependent_random_numbers
+        If True, a GPU backend draws the random numbers directly on the
+        GPU, see `generate_particle_coordinates`.
 
     Notes
     -----
@@ -206,6 +226,8 @@ def populate_beam(
         density_grid=density_grid,
         n_macroparticles=n_macroparticles,
         seed=seed,
+        backend_dependent_random_numbers=backend_dependent_random_numbers,
     )
 
-    beam.setup_beam(dt=dt_local, dE=dE_local, mpi_mode="all-ranks")
+    # fresh arrays, a copy would double the memory
+    beam.setup_beam(dt=dt_local, dE=dE_local, mpi_mode="all-ranks", copy=False)

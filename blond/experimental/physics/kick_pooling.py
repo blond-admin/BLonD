@@ -69,7 +69,7 @@ class PooledInterpolationKick(BeamPhysicsRelevant):
         maxsize=100,
         **kwargs,
     ) -> None:
-        super().__init__(section_index, name)
+        super().__init__(section_index, name, **kwargs)
         self._maxsize = maxsize
         self._buffer_voltage = OrderedDict()
         self._buffer_time_axis = OrderedDict()
@@ -207,7 +207,7 @@ class PooledInterpolationKick(BeamPhysicsRelevant):
             The beam object whose state will be updated by this element.
         """
         for key in self._buffer_voltage.keys():
-            if beam.common_array_size > 0:
+            if beam.n_macroparticles_partial() > 0:
                 voltage = self._buffer_voltage[key]
                 time = self._buffer_time_axis[key]
                 sparse_metadata = self._buffer_sparse_metadata[key]
@@ -251,7 +251,7 @@ class SupportsPooledInterpolationKickMixIn(Preparable):
         delayed_kick: PooledInterpolationKick | None = None,
         **kwargs,
     ) -> None:
-        super().__init__()
+        super().__init__(**kwargs)
         self._delayed_kick = delayed_kick
 
     def on_init_simulation(self, simulation: Simulation, **kwargs) -> None:

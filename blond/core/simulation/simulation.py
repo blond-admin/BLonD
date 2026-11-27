@@ -30,6 +30,7 @@ import numpy as np
 from scipy.integrate import cumulative_simpson  # type: ignore[import-untyped]
 
 from blond.core.backends.backend import backend
+from blond.core.backends.mpi_distributed.helpers import mpi_run_on_root
 from blond.core.base import (
     AltersReference,
     DynamicParameter,
@@ -40,8 +41,8 @@ from blond.core.helpers import (
     find_instances_with_method,
     int_from_float_with_warning,
 )
+from blond.core.ordering import filter_elements, get_required_order
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
-from blond.core.ring.helpers import filter_elements, get_required_order
 from blond.cycles.magnetic_cycle import MagneticCycleBase
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.generals.formatting_ import si_format
@@ -60,8 +61,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from matplotlib.lines import Line2D
     from numpy.typing import NDArray as NumpyArray
 
-    from blond import BiGaussian
     from blond.beam_preparation.base import BeamPreparationRoutine
+    from blond.beam_preparation.bigaussian import BiGaussian
     from blond.core.beam.base import BeamBaseClass
     from blond.core.beam.particle_types import ParticleType
     from blond.core.ring.ring import Ring
@@ -139,6 +140,9 @@ class Simulation(Preparable):
     >>> sim = Simulation.from_locals(locals())
     """
 
+    # Deprecated alias; reading it in the object walk would warn.
+    skip_find_instances_attributes = ["turn_i"]
+
     def __init__(
         self,
         ring: Ring,
@@ -172,7 +176,7 @@ class Simulation(Preparable):
         warnings.warn(
             "`turn_i` will be removed in future, use `turn_counter` instead!",
             DeprecationWarning,
-            stacklevel=1,
+            stacklevel=2,
         )
         return self.turn_counter
 
@@ -181,7 +185,7 @@ class Simulation(Preparable):
         warnings.warn(
             "`turn_i` will be removed in future, use `turn_counter` instead!",
             DeprecationWarning,
-            stacklevel=1,
+            stacklevel=2,
         )
         self.turn_counter = value
 
@@ -274,9 +278,12 @@ class Simulation(Preparable):
         end_turn = start_turn_i + int_from_float_with_warning(
             n_turns, warning_stacklevel=2
         )
-        # deepcopy to prevent side effects
-        deepcopy(self).run_simulation(
-            beams=beams,
+        # Deepcopy simulation and beams in one go to prevent side effects
+        # on the caller's objects; a joint copy keeps references between
+        # them (e.g. `self._beams`) pointing at the copied beams.
+        simulation_copy, beams_copy = deepcopy((self, beams))
+        simulation_copy.run_simulation(
+            beams=beams_copy,
             n_turns=end_turn,
             show_progressbar=False,
             callbacks=start_profiling,
@@ -587,6 +594,11 @@ class Simulation(Preparable):
         >>> plt.title('RF Potential Well')
         >>> plt.show()
         """
+        if len(dt) == 0 or len(dt) == 1:
+            raise ValueError(
+                f"dt must contain at least two values, but was {dt}."
+            )
+
         from blond.core.beam.beams import ProbeBeam  # prevent circular import
 
         probe_bunch = ProbeBeam(
@@ -629,7 +641,8 @@ class Simulation(Preparable):
             if backend.specials_mode != "cuda"
             else probe_bunch.read_partial_dE().get(),
             initial=0,
-        ) / len(dt)
+        ) / (len(dt) - 1)
+        # -1: number of edges being different from number of bins
 
         if self.ring.is_below_transition(beam=probe_bunch):
             # peaks and troughs are flipped when below transition
@@ -655,22 +668,22 @@ class Simulation(Preparable):
         **kwargs
             Extra keyword arguments.
         """
-        logger.debug(f"Calling all {method}({kwargs}) in {self}")
+        logger.debug("Calling all %s(%s) in %s", method, kwargs, self)
         instances = find_instances_with_method(self, f"{method}")
-        logger.debug(f"Found {instances} to be initialized")
+        logger.debug("Found %s to be initialized", instances)
         ordered_classes = get_required_order(instances, f"{method}.requires")
 
         classes_check = set()
         for ins in instances:
             classes_check.add(type(ins))
 
-        logger.info(f"Execution order for `{method}` is {ordered_classes}")
+        logger.info("Execution order for `%s` is %s", method, ordered_classes)
 
         for cls in ordered_classes:
             for element in instances:
                 if type(element).__name__ != cls:
                     continue
-                logger.info(f"Running `{method}` of {element}")
+                logger.info("Running `%s` of %s", method, element)
                 getattr(element, method)(**kwargs)
 
     def _exec_on_init_simulation(self) -> None:
@@ -712,7 +725,8 @@ class Simulation(Preparable):
 
     @staticmethod
     def from_locals(
-        locals: dict[str, Any], verbose: bool = False
+        locals: dict[str, Any],  # noqa: A002 (public keyword)
+        verbose: bool = False,
     ) -> Simulation:
         """
         Automatically create a Simulation by discovering components in the current scope.
@@ -813,9 +827,9 @@ class Simulation(Preparable):
             SRM[0].prepare_ring_for_synchrotron_radiation_tracking(
                 ring=ring,
             )
-        logger.debug(f"{ring=}")
-        logger.debug(f"{beams=}")
-        logger.debug(f"{elements=}")
+        logger.debug("ring=%s", ring)
+        logger.debug("beams=%s", beams)
+        logger.debug("elements=%s", elements)
 
         sim = Simulation(ring=ring, magnetic_cycle=magnetic_cycle)
         order_info = sim.ring.elements.get_order_info()
@@ -991,7 +1005,8 @@ class Simulation(Preparable):
         self,
         beams: BeamBaseClass | tuple[BeamBaseClass, ...],
         n_turns: int,
-        observe: tuple[ObservablesOncePerTurnBase, ...] = (),
+        observe: ObservablesOncePerTurnBase
+        | tuple[ObservablesOncePerTurnBase, ...] = (),
         show_progressbar: bool = True,
         callbacks: Sequence[CallbackTypeHint] | CallbackTypeHint | None = None,
         until_section_index: int = -1,
@@ -1016,7 +1031,11 @@ class Simulation(Preparable):
             called at the end of each turn.
             Useful for custom data collection or live plotting. Default is None.
 
-            The callback can be defined as follows.
+            Each callback is called as ``callback(simulation, beam)``
+            with the running
+            :class:`~blond.core.simulation.simulation.Simulation` and
+            the tracked beam, e.g. a
+            :class:`~blond.core.beam.beams.Beam`.
             The rate at with which this function is
             called can be set by `each_turn_i`.
 
@@ -1137,7 +1156,11 @@ class Simulation(Preparable):
             called at the end of each turn.
             Useful for custom data collection or live plotting. Default is None.
 
-            The callback can be defined as follows.
+            Each callback is called as ``callback(simulation, beam)``
+            with the running
+            :class:`~blond.core.simulation.simulation.Simulation` and
+            the tracked beam, e.g. a
+            :class:`~blond.core.beam.beams.Beam`.
             The rate at with which this function is
             called can be set by `each_turn_i`.
         verbose
@@ -1151,6 +1174,10 @@ class Simulation(Preparable):
             If ``n_turns`` is None and the magnetic cycle has unlimited turns.
         NotImplementedError
             If more than two beams are provided (currently unsupported).
+        NotImplementedError
+            If turns were already tracked. Resuming a simulation is not
+            supported yet; to interrupt a run, call ``finalize`` once for
+            all turns and then ``mainloop`` repeatedly.
 
         See Also
         --------
@@ -1226,12 +1253,13 @@ class Simulation(Preparable):
         >>>     ...
         >>> my_callback.each_turn_i = 2
         """
+        self._raise_if_resuming()
         beams = _as_tuple(beams)
         observe = _as_tuple(observe)
         if callbacks is not None:
             callbacks = _as_tuple(callbacks)
 
-        logger.info(f"Running `run_simulation` with {locals()}")
+        logger.info("Running `run_simulation` with %s", locals())
         n_turns = (
             int_from_float_with_warning(n_turns, warning_stacklevel=2)
             if n_turns is not None
@@ -1257,11 +1285,22 @@ class Simulation(Preparable):
             until_section_index=until_section_index,
         )
 
+    def _raise_if_resuming(self) -> None:
+        """Refuse to continue a simulation that already tracked turns."""
+        if self.turn_counter.value != 0:
+            raise NotImplementedError(
+                f"Resuming a simulation is not supported yet, but"
+                f" {self.turn_counter.value} turns were already tracked."
+                f" To interrupt a run, call `finalize` once with the total"
+                f" `n_turns` and then `mainloop` repeatedly."
+            )
+
     def finalize(
         self,
         beams: BeamBaseClass | tuple[BeamBaseClass, ...],
         n_turns: int | None = None,
-        observe: tuple[ObservablesOncePerTurnBase, ...] = (),
+        observe: ObservablesOncePerTurnBase
+        | tuple[ObservablesOncePerTurnBase, ...] = (),
     ) -> int:
         """
         Initialize all simulation components before running or loading results.
@@ -1467,6 +1506,8 @@ class Simulation(Preparable):
         -----
         - Saved files are typically stored in the current working directory or a subdirectory defined by the observable.
         - Use ``load_results()`` to load saved data without re-running the simulation.
+        - Under MPI, only rank 0 writes the files; all ranks return once
+          they are written. If writing fails, every rank raises.
 
         Examples
         --------
@@ -1496,10 +1537,18 @@ class Simulation(Preparable):
         ...     common_name="simulation_450GeV_1000turns"
         ... )
         """
+        # Every rank renames, so all ranks agree on the file paths.
         for observable in observe:
             if common_name is not None:
                 observable.rename(new_common_filepath=common_name)
-            observable.to_disk()
+
+        def write_to_disk() -> None:
+            for observable in observe:
+                observable.to_disk()
+
+        # Under MPI only rank 0 writes; the others would write the same
+        # paths at the same time.
+        mpi_run_on_root(write_to_disk)
 
     def load_results(
         self,

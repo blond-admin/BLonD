@@ -27,12 +27,15 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from blond import Simulation, backend
+from blond.core.backends.backend import backend
+from blond.core.backends.mpi_distributed.distributed_array import (
+    DistributedArray,
+)
 from blond.core.base import (
     DynamicParameter,
     Schedulable,
 )
-from blond.core.ring.helpers import requires
+from blond.core.ordering import requires
 from blond.physics.feedbacks.base import (
     GlobalFeedback,
 )
@@ -41,9 +44,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from numpy.typing import NDArray as NumpyArray
 
     from blond.core.beam.base import BeamBaseClass
-    from blond.physics.cavities import RFStationBaseClass
-    from blond.physics.feedbacks.base import LocalFeedback
+    from blond.core.simulation.simulation import Simulation
+    from blond.physics.feedbacks.cavity_feedback import IQCavityFeedback
     from blond.physics.profiles import ProfileBaseClass
+    from blond.physics.rf_station import RFStationBaseClass
 
 
 class BeamFeedbackBase(GlobalFeedback, Schedulable):
@@ -60,18 +64,21 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         Any Profile object which exposes the x- and y-axis of the beam line density.
     phase_noise
         Option to add phase noise through the beam control.
+    delay
+        Delay (in units of turns) of the initial correction of the
+        feedback system.
+    window_coefficient
+        Window coefficient for the calculation of the beam phase.
+        This parameter will reduce the weight of later samples of the
+        beam profile.
+    time_offset
+        Time offset for the calculation of the beam phase, in [s].
+    sample_de
+        Determines downsampling of macroparticles for mean energy
+        calculation. Every `sample_de` particle is sampled.
     **kwargs
-        Additional variable keyword arguments for the class. These are
-
-        * delay: Delay (in units of turns) of the initial correction of the feedback system.
-
-        * window_coefficient: Window coefficient for the calculation of the beam phase.
-          This parameter will reduce the weight of later samples of the beam profile.
-
-        * time_offset: Time offset [s] for the calculation of the beam phase.
-
-        * sample_de: Determines downsampling of macroparticles for mean energy calculation.
-          Every `sample_de` particle is sampled.
+        Additional keyword arguments for method resolution order of
+        inheriting elements, e.g. `section_index` and `name`.
 
     Attributes
     ----------
@@ -93,13 +100,17 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         self,
         profile: ProfileBaseClass,
         phase_noise=None,
+        delay: int = 0,
+        window_coefficient: float = 0.0,
+        time_offset: float | None = None,
+        sample_de: int = 1,
         **kwargs,
     ):
-        super().__init__(profile=profile)
-        self._delay = kwargs.get("delay", 0)
-        self.window_coefficient = kwargs.get("window_coefficient", 0.0)
-        self.time_offset = kwargs.get("time_offset")
-        self.sample_de = kwargs.get("sample_de", 1)
+        super().__init__(profile=profile, **kwargs)
+        self._delay = delay
+        self.window_coefficient = window_coefficient
+        self.time_offset = time_offset
+        self.sample_de = sample_de
         self.phase_noise = phase_noise
 
         self.delta_omega_rf = 0.0
@@ -136,6 +147,7 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
             turn_counter=simulation.turn_counter,
             **kwargs,
         )
+        self._first_turn_value_checked = False
 
     def configure(
         self,
@@ -179,9 +191,7 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
             Additional keyword arguments.
         """
         self.update_main_rf_stations()
-        self._first_turn_value_checked = False
         self._simulation = simulation
-
         self.check_main_rf_stations_with_cavity_feedback()
 
     @abstractmethod  # pragma: no cover
@@ -286,41 +296,61 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         """
         Calculate the cavity sum phase when tracking with cavity feedbacks.
 
-        This method sums the cavity gap voltage over all rf stations having
-        the main harmonic and that have a cavity feedback model acting the
-        main harmonic. Cavity sum phase is then added to `dphi`.
+        This method sums the cavity voltage and the setpoint voltage over
+        all rf stations having the main harmonic and that have a cavity
+        feedback model acting on the main harmonic. The phase of the cavity
+        sum relative to the setpoint sum, averaged over the filled slots,
+        is then added to `dphi`.
 
         Parameters
         ----------
         current_thres
-            Beam current threshold for gating of the profiles.
+            Beam current threshold for gating of the profiles, as a
+            fraction in [0, 1) of the peak coarse-grid RF beam current.
+            Slots with a larger beam current count as filled.
+
+        Notes
+        -----
+        The cavity feedback has to provide the coarse-grid signals
+        `coarse_beam_current`, `coarse_cavity_voltage` and
+        `coarse_setpoint_voltage`, e.g. an `IQCavityFeedback`.
         """
         filled_slots: NumpyArray | None = None
         cavity_sum: NumpyArray | None = None
+        setpoint_sum: NumpyArray | None = None
 
         # iterate over rf stations on the main harmonic
         # TODO: Handling of simulations with some main rf stations without cavity FB and some with
         for cav in self._main_cavities:
             # Get cavity feedback on main harmonic for every rf station
-            _cavity_feedback: LocalFeedback = (
+            _cavity_feedback: IQCavityFeedback | None = (
                 cav.get_main_harmonic_cavity_feedback()
             )
+            if _cavity_feedback is None:
+                continue
 
-            # If the cavity is not None then add its contribution to the cavity sum
-            if _cavity_feedback is not None and filled_slots is None:
-                filled_slots = (
-                    np.abs(_cavity_feedback.buffers_coarse.i_beam[:])
-                    > current_thres
+            # The filled slots are taken from the first cavity feedback
+            if filled_slots is None:
+                beam_current = np.abs(_cavity_feedback.coarse_beam_current)
+                filled_slots = beam_current > current_thres * np.max(
+                    beam_current
+                )
+                cavity_sum = _cavity_feedback.coarse_cavity_voltage
+                setpoint_sum = _cavity_feedback.coarse_setpoint_voltage
+            else:
+                cavity_sum = (
+                    cavity_sum + _cavity_feedback.coarse_cavity_voltage
+                )
+                setpoint_sum = (
+                    setpoint_sum + _cavity_feedback.coarse_setpoint_voltage
                 )
 
-                cavity_sum = _cavity_feedback.buffers_coarse.v_ant[:]
-
-            elif _cavity_feedback is not None and filled_slots is not None:
-                cavity_sum += _cavity_feedback.buffers_coarse.v_ant[:]
-
         if cavity_sum is not None:
-            cavity_sum_phase = np.angle(cavity_sum)
-            cavity_sum_phase = cavity_sum_phase[filled_slots]
+            # Phase of the cavity sum w.r.t. the setpoint, as the setpoint
+            # can be rotated in I/Q (e.g. by -pi/2 in the SPS model)
+            cavity_sum_phase = np.angle(
+                cavity_sum[filled_slots] / setpoint_sum[filled_slots]
+            )
 
             self.dphi = self.dphi + np.mean(cavity_sum_phase)
 
@@ -337,10 +367,11 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         alpha = self._simulation.ring.momentum_compaction_factor
         ring_radius = self._simulation.ring.circumference / (2 * np.pi)
 
-        # Correct for design orbit
-        self.average_de = float(
-            beam.read_partial_dE()[:: self.sample_de].mean()
-        )
+        # Correct for design orbit. The mean is over all MPI ranks, so
+        # that every rank applies the same correction.
+        self.average_de = DistributedArray(
+            beam.dE.array_local[:: self.sample_de]
+        ).mean()
 
         self.drho = (
             alpha
@@ -403,9 +434,10 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         all_none = mask.all()
         all_not_none = (~mask).all()
 
-        if not all_none or not all_not_none:
+        # Warn only for a mix of stations with and without a feedback
+        if not (all_none or all_not_none):
             warnings.warn(
-                "Some RF stations acting on the main harmonic do not have a cavity feedback model."
+                "Some RF stations acting on the main harmonic do not have a cavity feedback model. "
                 "Calculation of cavity sum phase might give incorrect results.",
                 stacklevel=1,
             )

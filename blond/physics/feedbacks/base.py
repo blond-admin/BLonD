@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, TypeVar
 import numpy as np
 
 from blond.core.base import BeamPhysicsRelevant
-from blond.core.ring.helpers import requires
+from blond.core.ordering import requires
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Callable
@@ -35,12 +35,12 @@ if TYPE_CHECKING:  # pragma: no cover
 
     from blond.core.beam.base import BeamBaseClass
     from blond.core.simulation.simulation import Simulation
-    from blond.physics.cavities import (
+    from blond.physics.profiles import ProfileBaseClass
+    from blond.physics.rf_station import (
         MultiHarmonicRFStation,
         RFStationBaseClass,
         SingleHarmonicRFStation,
     )
-    from blond.physics.profiles import ProfileBaseClass
 
 T = TypeVar("T")
 
@@ -55,14 +55,18 @@ class FeedbackBaseClass(BeamPhysicsRelevant):
         Section index of the feedback.
     name
         Name of the feedback.
+    **kwargs
+        Additional keyword arguments for method
+        resolution order of inheriting elements.
     """
 
     def __init__(
         self,
         section_index: int = 0,
         name: str | None = None,
+        **kwargs,
     ):
-        super().__init__(section_index=section_index, name=name)
+        super().__init__(section_index=section_index, name=name, **kwargs)
 
 
 class LocalFeedback(FeedbackBaseClass):
@@ -99,11 +103,15 @@ class LocalFeedback(FeedbackBaseClass):
         """Relative correction to the setpoint voltage stemming from the feedback, has to be defined on the profile time grid."""
         self.phase_correction: NumpyArray | None = None
         """Correction to the rf phase, has to be defined on the profile time grid."""
+        self.harmonic_index: int | None = None
+        """Index of the RF harmonic the feedback acts on, set when attached to an RF station."""
 
         self.profile = profile
 
     def set_parent_rf_station(
-        self, rf_station: MultiHarmonicRFStation | SingleHarmonicRFStation
+        self,
+        rf_station: MultiHarmonicRFStation | SingleHarmonicRFStation,
+        harmonic_index: int = 0,
     ) -> None:
         """
         Set the parent RF station on initialization of the rf_station.
@@ -112,8 +120,11 @@ class LocalFeedback(FeedbackBaseClass):
         ----------
         rf_station
             Cavity to be the parent rf station.
+        harmonic_index
+            Index of the harmonic of the parent rf station the feedback
+            acts on, i.e. its position in the rf station's feedback list.
         """
-        from blond.physics.cavities import (  # no cyclic import
+        from blond.physics.rf_station import (  # no cyclic import
             MultiHarmonicRFStation,
             SingleHarmonicRFStation,
         )
@@ -130,6 +141,7 @@ class LocalFeedback(FeedbackBaseClass):
             )
         self._parent_rf_station = rf_station
         self._section_index = self._parent_rf_station.section_index
+        self.harmonic_index = harmonic_index
 
     @abstractmethod  # pragma: no cover
     def _track(self, beam: BeamBaseClass) -> None:
@@ -156,6 +168,9 @@ class GlobalFeedback(FeedbackBaseClass):
         Section index of the feedback.
     name
         Name of the feedback.
+    **kwargs
+        Additional keyword arguments for method
+        resolution order of inheriting elements.
     """
 
     def __init__(
@@ -163,10 +178,12 @@ class GlobalFeedback(FeedbackBaseClass):
         profile: ProfileBaseClass,
         section_index: int = 0,
         name: str | None = None,
+        **kwargs,
     ):
         super().__init__(
             section_index=section_index,
             name=name,
+            **kwargs,
         )
         self.profile = profile
         self.cavities: list[RFStationBaseClass] | None = None
@@ -185,7 +202,7 @@ class GlobalFeedback(FeedbackBaseClass):
         **kwargs
             Configure parameters collected by the MRO chain.
         """
-        from blond.physics.cavities import RFStationBaseClass
+        from blond.physics.rf_station import RFStationBaseClass
 
         super().on_init_simulation(
             simulation,

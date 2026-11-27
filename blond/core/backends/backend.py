@@ -15,20 +15,28 @@ import logging
 import os
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 import numpy as np
 from numpy.exceptions import ComplexWarning
 
+from blond.generals.cupy_.no_cupy_import import is_cupy_array
 from blond.generals.exceptions_ import ArrayCastingError, UnknownBackendMode
 from blond.generals.warnings_ import PrecisionWarning
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Callable
     from types import ModuleType
-    from typing import TYPE_CHECKING, Any, Literal, TypeVar
+    from typing import TYPE_CHECKING, Literal, NoReturn, TypeVar
 
-    BackendType = TypeVar("BackendType", bound="type[BackendBaseClass]")
+    BackendType = TypeVar("BackendType", bound="type[Numpy64Bit | Cupy64Bit]")
+    # The modes each backend family implements.
+    NumpySpecialsMode = Literal["python", "cpp", "cpp_single_core", "numba"]
+    CupySpecialsMode = Literal["cuda"]
+    # Every mode of every backend family: `change_backend` swaps the
+    # family of the global `backend` in place, so which modes are valid
+    # is only known at runtime (`UnknownBackendMode` otherwise).
+    SpecialsMode = NumpySpecialsMode | CupySpecialsMode
 
     from cupy.typing import NDArray as CupyArray  # type: ignore
     from numpy.typing import NDArray as NumpyArray
@@ -40,7 +48,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_BACKEND = "python"
 DEFAULT_BITS = "64"
 
-ALL_BACKENDS: dict[str, type[BackendBaseClass]] = {}
+#: Integer dtype of macroparticle counts, particle loop counters and particle
+#: ids, so a single process can hold more than 2**31 - 1 macroparticles.
+#: Must match `index_t` in `cpp/blond_common.h` and `cuda/kernels.cu`.
+INDEX_DTYPE = np.int64
+
+ALL_BACKENDS: dict[str, type[Numpy64Bit | Cupy64Bit]] = {}
 # `AVAILABLE_BACKENDS` is provided lazily via the module-level
 # `__getattr__` below; see `_probe_available_backends`.
 
@@ -69,8 +82,58 @@ def backend_class_for_mode(
     return Cupy64Bit if mode.lower() == "cuda" else Numpy64Bit
 
 
+def _array_like_to_numpy(array: AnyArray) -> NumpyArray:
+    """
+    Recursively convert an array-like to a numpy array.
+
+    Handles plain numpy/cupy arrays as well as (nested) containers of
+    them, e.g. a list of cupy arrays.
+
+    Parameters
+    ----------
+    array
+        The array-like object to convert. May be a numpy array, a
+        cupy array, or a (nested) container of either.
+
+    Returns
+    -------
+    NumpyArray
+        The input, converted to a numpy array.
+    """
+    if is_cupy_array(array):
+        out_array = array.get()
+    else:
+        try:
+            out_array = np.array(array)
+        except TypeError:
+            # If the input is e.g. a list of cupy array, the input is
+            # not a cupy array, but the call to `np.array(array)` will
+            # fail.  In that case, iterate recursively over the
+            # elements to extract them individually.
+            out_array = np.array([_array_like_to_numpy(a) for a in array])
+
+    return out_array
+
+
 class Specials(ABC):
-    """Abstract listing of functions that need implementation for a new backend."""
+    """
+    Abstract listing of functions to implement for a new backend.
+
+    Notes
+    -----
+    All kernels assume **finite** coordinates: the beam coordinates ``dt``
+    and ``dE``, and the profile coordinates (bin centres, cut edges), must
+    contain neither ``NaN`` nor ``+/-Inf``. No kernel checks for it, and
+    the check would not be free in a per-particle loop.
+
+    This is a real precondition, not just a convention. The range guards
+    that protect the conversion of a bin index to an integer are written
+    as ``index < lo or index >= hi``; a ``NaN`` index compares ``False``
+    against both bounds, so it passes the guard and reaches the
+    conversion, where an out-of-range or non-finite value is undefined
+    (in C/CUDA literally undefined behaviour). Callers are responsible
+    for not producing non-finite coordinates in the first place.
+    """
 
     @staticmethod
     @abstractmethod  # pragma: no cover
@@ -184,6 +247,67 @@ class Specials(ABC):
 
     @staticmethod
     @abstractmethod  # pragma: no cover
+    def centred_dot_product_1d_array(
+        array_1: NumpyArray | CupyArray,
+        offset_1: float,
+        array_2: NumpyArray | CupyArray,
+        offset_2: float,
+    ) -> float:
+        """
+        Return ``sum((array_1 - offset_1) * (array_2 - offset_2))``.
+
+        The offsets are subtracted per element, without a temporary
+        array, so a beam-sized input is never copied. Centring on the
+        mean before multiplying avoids the cancellation of the one-pass
+        form ``dot(x, y) - n * mean_x * mean_y``.
+
+        Parameters
+        ----------
+        array_1
+            Input array 1.
+        offset_1
+            Value subtracted from each element of `array_1`.
+        array_2
+            Input array 2, of the same size as `array_1`.
+        offset_2
+            Value subtracted from each element of `array_2`.
+
+        Returns
+        -------
+        centred_dot_product_1d_array
+            Dot product of the two centred arrays.
+        """
+        raise NotImplementedError(
+            "Abstract method `centred_dot_product_1d_array` is not "
+            "implemented."
+        )
+
+    @staticmethod
+    @abstractmethod  # pragma: no cover
+    def count_flag(flags: NumpyArray | CupyArray, flag: int) -> int:
+        """
+        Return the number of entries in `flags` that equal `flag`.
+
+        Counts without a temporary boolean mask.
+
+        Parameters
+        ----------
+        flags
+            The int32 macro-particle flags.
+        flag
+            The flag value to count, e.g. ``BeamFlags.ACTIVE.value``.
+
+        Returns
+        -------
+        count_flag
+            Number of entries equal to `flag`.
+        """
+        raise NotImplementedError(
+            "Abstract method `count_flag` is not implemented."
+        )
+
+    @staticmethod
+    @abstractmethod  # pragma: no cover
     def drift_simple(  # NOQA: D102
         dt: NumpyArray,
         dE: NumpyArray,
@@ -194,6 +318,20 @@ class Specials(ABC):
     ) -> None:
         raise NotImplementedError(
             "Abstract method `drift_simple` is not implemented."
+        )
+
+    @staticmethod
+    @abstractmethod  # pragma: no cover
+    def drift_like_line_segment(  # NOQA: D102
+        dt: NumpyArray,
+        dE: NumpyArray,
+        T: float,
+        eta_0: float,
+        beta: float,
+        energy: float,
+    ) -> None:
+        raise NotImplementedError(
+            "Abstract method `drift_like_line_segment` is not implemented."
         )
 
     @staticmethod
@@ -231,9 +369,9 @@ class Specials(ABC):
         Interpolated kick method.
 
         With the sparse-metadata arguments omitted, `bin_centers` must be
-        uniformly spaced; implementations raise `ValueError` otherwise
-        (e.g. when handed a gapped, multi-island array such as
-        `EquidistantMultiProfile.hist_x` without its metadata). With the
+        uniformly spaced; this is not checked, and a gapped, multi-island
+        array such as `EquidistantMultiProfile.hist_x` without its metadata
+        silently gives wrong kicks. With the
         sparse-metadata arguments given (all six together, typically via
         `EquidistantMultiProfile.sparse_kick_metadata`), particles are
         resolved to their own bucket before interpolation, matching
@@ -314,7 +452,7 @@ class Specials(ABC):
         dt: NumpyArray | CupyArray,
         dE: NumpyArray | CupyArray,
         ids: NumpyArray | CupyArray,
-    ) -> None:
+    ) -> int:
         """
         Reorder entries where ``flags == flag`` to the array end.
 
@@ -332,6 +470,11 @@ class Specials(ABC):
             Macro-particle ids.
             This allows to identify single particles,
             even if the array indexing is changed.
+
+        Returns
+        -------
+        n_new
+            Number of particles that are not flagged..
         """
         raise NotImplementedError(
             "The backend for `move_flagged_elements_to_end` is missing."
@@ -484,10 +627,10 @@ class Specials(ABC):
             "is not implemented."
         )
 
-    # The MuSiC kernel is intentionally *not* abstract: BLonD2 only shipped
-    # it for the ``python`` and ``cpp`` backends, so those two override the
-    # method below while ``numba`` and ``cuda`` raise by default.
+    # BLonD2 only shipped MuSiC for the ``python`` and ``cpp`` backends;
+    # ``numba`` and ``cuda`` override it to raise NotImplementedError.
     @staticmethod
+    @abstractmethod  # pragma: no cover
     def music_track(
         beam_dt: NumpyArray | CupyArray,
         beam_dE: NumpyArray | CupyArray,
@@ -559,9 +702,9 @@ class _ModeSwitchHelper:
         The mode of the specials to be set.
     """
 
-    def __init__(self, backend: BackendBaseClass, mode: str):
+    def __init__(self, backend: BackendBaseClass, mode: SpecialsMode):
         self.backend = backend
-        self.mode_org = None
+        self.mode_org: SpecialsMode | None = None
         self.mode_tmp = mode
 
     def __enter__(self):
@@ -569,6 +712,7 @@ class _ModeSwitchHelper:
         self.backend.set_specials(mode=self.mode_tmp)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        assert self.mode_org is not None  # set by `__enter__`
         self.backend.set_specials(mode=self.mode_org)
 
 
@@ -593,18 +737,13 @@ class BackendBaseClass(ABC):
     # type annotations for MyPy
     float: type[np.float64]
     complex: type[np.complex128]
+    specials_mode: SpecialsMode
 
     def __init__(  # NOQA: PLR0915
         self,
         float_: type[np.float64],
         complex_: type[np.complex128],
-        specials_mode: Literal[
-            "python",
-            "cpp",
-            "cpp_single_core",
-            "numba",
-            "cuda",
-        ],
+        specials_mode: SpecialsMode,
         is_gpu: bool,
         verbose: bool = False,
     ) -> None:
@@ -633,6 +772,8 @@ class BackendBaseClass(ABC):
 
         # Callables that link to e.g. Numpy, Cupy
         self.array: Callable = None  # type: ignore
+        self.asarray: Callable = None  # type: ignore
+        self.full: Callable = None  # type: ignore
         self.gradient: Callable = None  # type: ignore
         self.isclose: Callable = None  # type: ignore
         self.empty: Callable = None  # type: ignore
@@ -670,6 +811,7 @@ class BackendBaseClass(ABC):
         self.arctan2: Callable = None  # type: ignore
         self.sinc: Callable = None  # type: ignore
         self.exp: Callable = None  # type: ignore
+        self.expm1: Callable = None  # type: ignore
         self.any: Callable = None  # type: ignore
         self.abs: Callable = None  # type: ignore
         self.convolve: Callable = None  # type: ignore
@@ -682,7 +824,7 @@ class BackendBaseClass(ABC):
         self.repeat: Callable = None  # type: ignore
         self.ndarray: type = None  # type: ignore
         self.where: Callable = None  # type: ignore
-        self.hstack: type = None  # type: ignore
+        self.hstack: Callable = None  # type: ignore
 
     def _finalize(self) -> None:
         for attribute, val in self.__dict__.items():
@@ -697,18 +839,32 @@ class BackendBaseClass(ABC):
             (Numpy64Bit, "numba"),
             (Numpy64Bit, "python"),
         )
-        for backend_, mode_ in order:
-            try:
-                self.change_backend(new_backend=backend_)
-                self.set_specials(mode=mode_)
-                return
-            except Exception as exc:
-                logger.debug(
-                    "autoselect: `%s`/`%s` is not available: %r",
-                    backend_.__name__,
-                    mode_,
-                    exc,
-                )
+        # Silence the intermediate (possibly failing) attempts and report
+        # only the final, self-consistent backend/specials pair.
+        verbose = self.verbose
+        self.verbose = False
+        try:
+            for backend_, mode_ in order:
+                try:
+                    self.change_backend(new_backend=backend_)
+                    self.set_specials(mode=mode_)
+                    break
+                except Exception as exc:
+                    logger.debug(
+                        "autoselect: `%s`/`%s` is not available: %r",
+                        backend_.__name__,
+                        mode_,
+                        exc,
+                    )
+        finally:
+            # `change_backend` swaps `__dict__`, so restore on the final
+            # instance state rather than on the one at entry.
+            self.verbose = verbose
+        if self.verbose:
+            print(
+                f"Auto-selected backend `{type(self).__name__}` "
+                f"with specials `{self.specials_mode}`"
+            )
 
     def change_backend(
         self,
@@ -735,9 +891,10 @@ class BackendBaseClass(ABC):
         if self.__class__ is new_backend:
             # requesting the already active backend must be a no-op
             return
+        _new_backend = new_backend()
+        # Report only once the new backend could actually be created.
         if self.verbose:
             print(f"Changing backend to `{new_backend.__name__}`")
-        _new_backend = new_backend()
         # transfer variables that should be kept when changing backend.
         _new_backend.verbose = self.verbose
         specials_mode_org = self.specials_mode
@@ -751,7 +908,7 @@ class BackendBaseClass(ABC):
             self.set_specials(specials_mode_org)
 
     @abstractmethod  # pragma: no cover
-    def set_specials(self, mode: Any) -> None:
+    def set_specials(self, mode: SpecialsMode) -> None:
         """
         Set the special compiled functions.
 
@@ -807,13 +964,7 @@ class BackendBaseClass(ABC):
             "cuda",
         )
         if _backend_mode_raw in _allowed_backend_modes:
-            _backend_mode: Literal[
-                "python",
-                "cpp",
-                "cpp_single_core",
-                "numba",
-                "cuda",
-            ] = _backend_mode_raw  # type: ignore
+            _backend_mode: SpecialsMode = _backend_mode_raw  # type: ignore
         else:
             raise ValueError(
                 f"The environment variable `BLOND_BACKEND_MODE` "
@@ -841,9 +992,9 @@ class BackendBaseClass(ABC):
             # Anyways its beter to write if, elif, else explicitly
             raise ValueError(_backend_bits)  # pragma: no cover
         self.change_backend(backend_class_for_mode(_backend_mode))
-        self.set_specials(mode=_backend_mode)  # type: ignore
+        self.set_specials(mode=_backend_mode)
 
-    def temporary_specials_mode(self, mode: str):
+    def temporary_specials_mode(self, mode: SpecialsMode):
         """
         Helper to be used in a `with` statement to set the specials temporarily.
 
@@ -885,11 +1036,15 @@ class BackendBaseClass(ABC):
         self, arr: NumpyArray | CupyArray, dtype: type
     ) -> NumpyArray | CupyArray:
         if arr.dtype != dtype:
-            warnings.warn(
-                f"Automatically casting dtype from {arr.dtype} to {dtype}",
-                stacklevel=3,
-                category=PrecisionWarning,
-            )
+            # Only warn when values can change, e.g. complex -> float or
+            # float64 -> float32; int -> float is exact for usual inputs.
+            # stacklevel 4: the caller of `cast_arr_*_if_needed`.
+            if not np.can_cast(arr.dtype, dtype, casting="safe"):
+                warnings.warn(
+                    f"Automatically casting dtype from {arr.dtype} to {dtype}",
+                    stacklevel=4,
+                    category=PrecisionWarning,
+                )
             try:
                 # Casting numpy complex array -> float is smooth and
                 # includes an automatic ComplexWarning.  Trying to cast
@@ -987,6 +1142,83 @@ class BackendBaseClass(ABC):
         """
         return self._cast_arr_and_dtype(arr, self.complex)
 
+    def as_numpy_array(self, arr: AnyArray) -> NumpyArray:
+        """
+        Convert input to a numpy array, regardless of the active backend.
+
+        Parameters
+        ----------
+        arr
+            The object that should be returned as a numpy array.
+
+        Returns
+        -------
+        NumpyArray
+            The input, converted to a numpy array.
+        """
+        return _array_like_to_numpy(arr)
+
+    def as_cupy_array(self, arr: AnyArray) -> CupyArray:
+        """
+        Convert input to a cupy array, regardless of the active backend.
+
+        Parameters
+        ----------
+        arr
+            The object that should be returned as a cupy array.
+
+        Returns
+        -------
+        CupyArray
+            The input, converted to a cupy array.
+
+        Raises
+        ------
+        RuntimeError
+            If CuPy is not installed on this system.
+        """
+        try:
+            # import only if needed, which is not always the case
+            import cupy as cp  # type: ignore
+        except ImportError as e:
+            raise RuntimeError(
+                "Attempted conversion to CuPy array, but CuPy is not "
+                "available on this system."
+            ) from e
+        else:
+            return cp.array(arr)
+
+    def as_backend_array(self, arr: AnyArray) -> NumpyArray | CupyArray:
+        """
+        Convert input to an array matching this backend (numpy or cupy).
+
+        Parameters
+        ----------
+        arr
+            The object that should be returned as a backend array.
+
+        Returns
+        -------
+        NumpyArray | CupyArray
+            The input, converted to a numpy or cupy array, matching
+            whichever this backend uses.
+
+        Raises
+        ------
+        RuntimeError
+            If this backend is neither a `NumpyBackend` nor a
+            `CupyBackend`.
+        """
+        if isinstance(self, NumpyBackend):
+            return self.as_numpy_array(arr)
+        elif isinstance(self, CupyBackend):
+            return self.as_cupy_array(arr)
+        else:
+            raise RuntimeError(
+                "as_backend_array requires either a CupyBackend or a "
+                "NumpyBackend."
+            )
+
 
 class NumpyBackend(BackendBaseClass):
     """
@@ -1014,6 +1246,8 @@ class NumpyBackend(BackendBaseClass):
         from scipy.signal import fftconvolve
 
         self.array = np.array
+        self.asarray = np.asarray
+        self.full = np.full
         self.gradient = np.gradient
         self.isclose = np.isclose
         self.empty = np.empty
@@ -1054,6 +1288,7 @@ class NumpyBackend(BackendBaseClass):
         self.arctan2 = np.arctan2
         self.sinc = np.sinc
         self.exp = np.exp
+        self.expm1 = np.expm1
         self.any = np.any
         self.abs = np.abs
         self.convolve = np.convolve
@@ -1070,15 +1305,11 @@ class NumpyBackend(BackendBaseClass):
 
         self._finalize()
 
-    def set_specials(
-        self,
-        mode: Literal[
-            "python",
-            "cpp",
-            "cpp_single_core",
-            "numba",
-        ],
-    ) -> None:
+    @overload
+    def set_specials(self, mode: NumpySpecialsMode) -> None: ...
+    @overload
+    def set_specials(self, mode: CupySpecialsMode) -> NoReturn: ...
+    def set_specials(self, mode: SpecialsMode) -> None:
         """
         Set the special compiled functions.
 
@@ -1086,6 +1317,11 @@ class NumpyBackend(BackendBaseClass):
         ----------
         mode
             One of the available backend modes.
+
+        Raises
+        ------
+        UnknownBackendMode
+            If `mode` is not implemented by a NumPy backend.
         """
         onchange = self.specials_mode != mode
 
@@ -1166,6 +1402,8 @@ class CupyBackend(BackendBaseClass):
             from cupyx.scipy.signal import fftconvolve
 
         self.array = cp.array
+        self.asarray = cp.asarray
+        self.full = cp.full
         self.gradient = cp.gradient
         self.isclose = cp.isclose
         self.empty = cp.empty
@@ -1203,6 +1441,7 @@ class CupyBackend(BackendBaseClass):
         self.arctan2 = cp.arctan2
         self.sinc = cp.sinc
         self.exp = cp.exp
+        self.expm1 = cp.expm1
         self.any = cp.any
         self.abs = cp.abs
         self.convolve = cp.convolve
@@ -1223,7 +1462,11 @@ class CupyBackend(BackendBaseClass):
 
         self._finalize()
 
-    def set_specials(self, mode: Literal["cuda"]) -> None:
+    @overload
+    def set_specials(self, mode: CupySpecialsMode) -> None: ...
+    @overload
+    def set_specials(self, mode: NumpySpecialsMode) -> NoReturn: ...
+    def set_specials(self, mode: SpecialsMode) -> None:
         """
         Set the special compiled functions.
 
@@ -1231,6 +1474,11 @@ class CupyBackend(BackendBaseClass):
         ----------
         mode
             One of the available backend modes.
+
+        Raises
+        ------
+        UnknownBackendMode
+            If `mode` is not implemented by a CuPy backend.
         """
         if mode == "cuda":
             from blond.core.backends.cuda.callables import CudaSpecials
@@ -1255,7 +1503,7 @@ class Cupy64Bit(CupyBackend):
         )
 
 
-def _probe_available_backends() -> dict[str, type[BackendBaseClass]]:
+def _probe_available_backends() -> dict[str, type[Numpy64Bit | Cupy64Bit]]:
     """
     Probe which of the registered backends can be instantiated.
 
@@ -1264,7 +1512,7 @@ def _probe_available_backends() -> dict[str, type[BackendBaseClass]]:
     available_backends
         Mapping from backend name to backend class.
     """
-    available: dict[str, type[BackendBaseClass]] = {}
+    available: dict[str, type[Numpy64Bit | Cupy64Bit]] = {}
     for k, v in ALL_BACKENDS.items():
         try:
             v()

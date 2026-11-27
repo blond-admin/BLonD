@@ -1,8 +1,8 @@
 <div align="center">
-<img src="BLonD2_centered.png" alt="drawing" width="300"/>
+<img src="resources/BLonD3_centered.png" alt="drawing" width="300"/>
 </div>
 
-[![Pipeline Status](https://gitlab.cern.ch/blond/BLonD/badges/blonder/pipeline.svg)](https://gitlab.cern.ch/blond/BLonD/-/commits/blonder) [![Coverage Report](https://gitlab.cern.ch/blond/BLonD/badges/blonder/coverage.svg)](https://gitlab.cern.ch/blond/BLonD/-/commits/blonder) [![Latest Release](https://gitlab.cern.ch/blond/BLonD/-/badges/release.svg)](https://gitlab.cern.ch/blond/BLonD/-/releases) [![PyPi](https://img.shields.io/pypi/v/blond.svg)](https://pypi.org/project/blond/) [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](https://www.python.org) [![Documentation Pages](https://img.shields.io/badge/docs-sphinx-blue)](https://blond-code.docs.cern.ch/)
+[![Pipeline Status](https://gitlab.cern.ch/blond/BLonD/badges/blonder/pipeline.svg)](https://gitlab.cern.ch/blond/BLonD/-/commits/blonder) [![Coverage Report](https://gitlab.cern.ch/blond/BLonD/badges/blonder/coverage.svg)](https://gitlab.cern.ch/blond/BLonD/-/commits/blonder) [![Latest Release](https://gitlab.cern.ch/blond/BLonD/-/badges/release.svg)](https://gitlab.cern.ch/blond/BLonD/-/releases) [![PyPi](https://img.shields.io/pypi/v/blond.svg)](https://pypi.org/project/blond/) [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](https://www.python.org) [![Documentation Pages](https://img.shields.io/badge/docs-sphinx-blue)](https://blond-code.docs.cern.ch/)
 
 
 # Developer Guide for BLonD
@@ -40,7 +40,7 @@ blond/                        BLonD beam dynamics software.
 ├── cycles/                   Module to manage and describe the ramp of the magnets and other cycles.
 ├──── noise_generators/       Module for noise generators.
 ├── examples/                 Overview of BLonD input files as a starting point for new simulations..
-├──── notebooks/              Helpful jupyter notebooks that are presented on the website.
+├──── notebooks/              Helpful marimo/jupyter notebooks that are presented on the website.
 ├──── scripts/                Overview of BLonD input files as a starting point for new simulations..
 ├── experimental/             Untested/unstable code that might be changed in the future.
 ├──── acc_math/               Helpers for math to deal with the output of simulations.
@@ -56,22 +56,29 @@ blond/                        BLonD beam dynamics software.
 ├────────── lhc/              Functions to define the CERN Large Hadron Collider feedback systems.
 ├────────── psb/              Functions to define the CERN Proton Synchrotron Booster feedback systems.
 ├────────── sps/              Utility functions to define feedbacks for the CERN synchrotrons.
+├──── simulation/             Experimental extensions to :class:`~blond.core.simulation.simulation.Simulation`.
 ├── generals/                 Function definitions that are useful outside the beam physics context.
-├──── cupy/                   Scripts that are useful to work with Cupy.
-├──── distributed/            Helper module to work with CPU/GPU arrays distributed via MPI.
+├──── cupy_/                  Scripts that are useful to work with Cupy.
 ├── handle_results/           Helper functions and detailed implementations to define :class:`blond.handle_results.observables.ObservablesBaseClass`.
 ├── interfaces/               Managing access to other (optional) beam physics software, like XSuite.
 ├──── xsuite/                 Glue code for XSuite.
 ├────── beam_preparation/     Classes to setup the beam coordinates according to a :class:`~blond.core.simulation.simulation.Simulation`.
 ├────── physics/              Beam physics classes for interfacing XSuite.
+├──── rf_noise_cpp/           Python ctypes interface to CERN's external ``rf-noise-cpp`` library.
 ├── legacy/                   Access point for the legacy blond version, use ``from blond.legacy import blond2``.
 ├── physics/                  Implementations to handle different beam physics processes, like RF-Stations.
-├──── feedbacks/              Module to manage and describe the longitudinal feedbacks.
+├──── feedbacks/              Module to manage and describe rf feedback systems.
+├────── accelerators/         Module to manage and describe rf feedback systems for specific accelerators.
+├──────── lhc/                Module to manage and describe rf feedback systems for the Large Hadron Collider.
+├──────── ps/                 Module to manage and describe rf feedback systems for the Proton Synchrotron.
+├──────── psb/                Module to manage and describe rf feedback systems for the Proton Synchrotron Booster.
+├──────── sps/                Module to manage and describe rf feedback systems for the Super Proton Synchrotron.
 ├──── impedances/             Module to handle the interaction of impedance sources with the beam.
 ├──── synchrotron_radiation/  Implementations to simulate the effect of synchrotron radiation.
 ├── specifics/                Utility functions for specific accelerators.
 ├──── cern/                   Utility functions for CERN synchrotrons.
 ├────── lhc/                  Utility functions for the CERN Large Hadron Collider.
+├──────── varinoise/          LHC VariNoise data (spectral-shape ``gain_y`` for band-limited RF noise).
 ├────── ps/                   Utility functions for the CERN Proton Synchrotron.
 ├────── psb/                  Utility functions for the CERN Proton Synchrotron Booster.
 ├────── sps/                  Utility functions for the CERN Super Proton Synchrotron.
@@ -81,6 +88,7 @@ blond/                        BLonD beam dynamics software.
 ├── utilities/                Module contains various utilities used throughout the library.
 ├──── separatrix/             Package which contains utilities for working with separatrix.
 ```
+
 
 **Where to start reading:**
 
@@ -95,7 +103,7 @@ blond/                        BLonD beam dynamics software.
 
 Ensure the following tools are installed:
 
-* [Python 3.10+](https://www.python.org/downloads/)
+* [Python 3.11+](https://www.python.org/downloads/)
 * [Git](https://git-scm.com/)
 * [Pre-Commit](https://pre-commit.com/)
 
@@ -111,11 +119,18 @@ Ensure the following tools are installed:
 * **GPU Support:**
 
   * [CUDA Compiler Driver (NVCC)](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/)
-* **MPI Support** (required to build `mpi4py`):
+* **MPI Support** (only for the optional `mpi` extra; `mpi4py` installs
+  from a wheel, but needs an MPI runtime on the system to import):
 
   * Linux: `libopenmpi-dev` / `openmpi` (or your distribution's equivalent)
   * macOS: `brew install open-mpi`
   * Windows: [Microsoft MPI](https://learn.microsoft.com/en-us/message-passing-interface/microsoft-mpi)
+* **Documentation build** (not installable via pip, must be on `PATH`):
+
+  * [Pandoc](https://pandoc.org/installing.html) — used by `nbsphinx` for the example notebooks
+    (Linux: `apt install pandoc`, macOS: `brew install pandoc`, Windows: `winget install JohnMacFarlane.Pandoc`)
+  * [Graphviz](https://graphviz.org/download/) (`dot`) — used for the inheritance diagrams
+    (Linux: `apt install graphviz`, macOS: `brew install graphviz`, Windows: `winget install Graphviz.Graphviz`)
 
 ---
 
@@ -244,11 +259,52 @@ export BLOND_FORCE_TEST_ALL_BACKENDS=True
 python3 -m pytest -v tests/unittests/
 ```
 
+To run the suite in parallel, use pytest-xdist (part of the `dev` extra),
+as CI does for every non-MPI run. With CuPy, all workers share the GPU.
+
+```bash
+python3 -m pytest -n 4 --dist loadfile tests/unittests/
+```
+
+All `BLOND_*` environment variables that BLonD reads are listed with a short
+description in `pyproject.toml` under `[tool.blond] env-vars`. When you add,
+rename or remove one, update that list: the `check-env-vars` pre-commit hook
+fails if a variable used in `blond/` is missing there, or a listed one is no
+longer used.
+
 The tests with distributed computing (MPI) can be executed via
 ```bash
 export MPLBACKEND=Agg  # Prevent matplotlib deadlock
 mpirun -n 2 python3 -m pytest -v tests/unittests/ -m "mpi"
 ```
+CI runs them on 2 and on 3 ranks, so write MPI tests for any number of
+ranks: take it from `MPI_SIZE`, not from a hard-coded 2.
+
+To run a simulation with MPI, launch it through mpi4py's runner:
+```bash
+mpirun -n 4 python -m mpi4py my_simulation.py
+```
+All ranks take part in BLonD's collectives (sums, histograms, sizes). If
+one rank raises, the others keep waiting in the next collective, and the
+job hangs until its wall-clock limit. `python -m mpi4py` calls
+`MPI_Abort` on an uncaught exception instead, which ends every rank and
+prints the traceback. Use it in cluster job scripts too.
+
+BLonD only initialises MPI when it detects an MPI launcher (Open MPI,
+PMIx, PMI/PMI2 or MVAPICH environment variables). If your launcher is not
+detected, set `BLOND_LOAD_MPI=True`; `BLOND_LOAD_MPI=False` disables MPI.
+
+With the CUDA backend, each MPI rank of a node uses its own GPU
+(node-local rank modulo the number of visible GPUs). A launcher that sets
+`CUDA_VISIBLE_DEVICES` per rank works too. By default, GPU arrays are
+summed across ranks via a pinned host copy, which works with any MPI
+library. If your MPI is CUDA-aware, `BLOND_MPI_CUDA_AWARE=True` passes
+GPU memory to MPI directly and skips the copies. CUDA-awareness is a
+property of the MPI library and of the build of `mpi4py` against it,
+not of a Python package, and it cannot be detected at runtime. Setting
+the variable with an MPI that is not CUDA-aware crashes the run. For
+Open MPI, `ompi_info --parsable --all | grep cuda_support` shows whether
+it was built with CUDA support.
 
 ---
 
@@ -267,6 +323,13 @@ To run hooks on **all files**:
 ```bash
 pre-commit run --all-files
 ```
+C/C++ and CUDA sources are formatted by `clang-format` (style in
+[`.clang-format`](.clang-format)). The hook installs a pinned `clang-format`
+wheel into pre-commit's own environment, so no system clang installation is
+needed, and the version is identical on Linux, macOS and Windows. When editing
+C++/CUDA in an IDE, point it at that same version (`pip install
+clang-format==<rev in .pre-commit-config.yaml>`) to avoid format ping-pong.
+
 An optional check of the code can be done using the command
 ```bash
 ruff check
@@ -291,7 +354,8 @@ python3 dev_tools/copy_copyright_to_all_files.py
 ## Documentation
 > Automatically done in GitLab CI Pipeline
 
-To build the documentation locally:
+To build the documentation locally (requires [Pandoc and Graphviz](#dependencies)
+on `PATH`; `docs/conf.py` aborts with install hints if either is missing):
 
 ```bash
 python -m pip install .[doc]
@@ -302,6 +366,29 @@ See [`docs/create_docs.sh`](docs/create_docs.sh) for the full build steps.
 Built files appear in `docs/_build/html/`.
 
 Then, [index.html](docs/_build/html/index.html) can be opened with a web browser
+
+### Notebooks
+
+The notebooks in the docs are [marimo](https://marimo.io) notebooks: edit
+the `.py` files (`marimo edit <notebook>.py`), listed in `NOTEBOOKS` of
+`dev_tools/update_notebook_outputs.py`. Their executed outputs are cached as
+`.ipynb` in an `autogenerated/` folder next to each source, and committed:
+
+```
+blond/examples/notebooks/getting_started.py                    <- edit this
+blond/examples/notebooks/autogenerated/getting_started.ipynb   <- generated
+```
+
+The doc build only reads the cache, it never executes a notebook (some run
+full simulations); it prints a note for every cache older than its source.
+Refresh the cache after changing a notebook, or when a BLonD change should
+show up in the outputs, then commit the `autogenerated/` files:
+
+```bash
+cd docs && bash create_docs.sh --rerun-notebooks       # all, then build
+python dev_tools/update_notebook_outputs.py            # all, no build
+python dev_tools/update_notebook_outputs.py <nb>.py    # just one
+```
 
 ## Contributing
 

@@ -16,19 +16,24 @@ from typing import TYPE_CHECKING
 import matplotlib.pyplot as plt
 import numpy as np
 
-from blond.core.backends.backend import backend
+from blond.core.backends.backend import INDEX_DTYPE, backend
+from blond.core.backends.flags import BeamFlags
 from blond.core.backends.mpi_distributed.callables import rms_emittance
-from blond.core.beam.base import BeamBaseClass
-from blond.core.beam.flags import BeamFlags
-from blond.core.helpers import int_from_float_with_warning
-from blond.generals.cupy_.no_cupy_import import is_cupy_array
-from blond.generals.distributed.distributed_array import DistributedArray
-from blond.generals.distributed.helpers import (
+from blond.core.backends.mpi_distributed.distributed_array import (
+    DistributedArray,
+    local_sizes_match,
+    scatter_from_root,
+)
+from blond.core.backends.mpi_distributed.helpers import (
     distributed_arange,
-    mpi_aware_random_generator_cpu,
+    mpi_aware_random_generator,
     mpi_is_distributed,
     mpi_local_size,
 )
+from blond.core.beam.base import BeamBaseClass
+from blond.core.helpers import int_from_float_with_warning
+from blond.generals.cupy_.no_cupy_import import AllowPlotting
+from blond.generals.plotting_ import DEFAULT_CMAP
 
 if TYPE_CHECKING:  # pragma: no cover
     from typing import Literal
@@ -64,6 +69,18 @@ class Beam(BeamBaseClass):
        Default is False (co-rotating beam).
     """
 
+    # Not read by the object walk: `ratio` is deprecated (it would warn) and
+    # the reductions are a pass over all particles, `rms_emittance` with
+    # three temporaries as long as the beam (half of a run's peak memory).
+    skip_find_instances_attributes = [
+        "ratio",
+        "dt_min",
+        "dt_max",
+        "dE_min",
+        "dE_max",
+        "rms_emittance",
+    ]
+
     def __init__(
         self,
         intensity: int | float,
@@ -74,7 +91,7 @@ class Beam(BeamBaseClass):
             intensity=intensity,
             particle_type=particle_type,
             is_counter_rotating=is_counter_rotating,
-            is_distributed=False,
+            is_distributed=mpi_is_distributed(),
         )
 
     def is_set_up(self) -> bool:
@@ -103,7 +120,7 @@ class Beam(BeamBaseClass):
         reference_time: float | None = None,
         reference_total_energy: float | None = None,
         mpi_mode: Literal["root-distributes", "all-ranks"] = "all-ranks",
-        **kwargs,
+        copy: bool = True,
     ) -> None:
         """
         Configure the beam with an initial particle distributions.
@@ -145,58 +162,55 @@ class Beam(BeamBaseClass):
               large datasets (e.g., with `np.loadtxt(...)`) and distributing parts of the data
               across ranks.
 
-            - "all-ranks": Each rank independently generates and stores a full copy of the data.
-              While this mode uses more memory, it can be simpler to implement in scenarios where
-              each rank needs to work with its own independent data (e.g., generating separate
-              random distributions with `np.random.randn()`).
-
-        **kwargs
-            Unused - Keyword arguments to make the non-abstract implementation
-            extendable.
+            - "all-ranks": Each rank passes only its own macro-particles, its chunk
+              of the beam; the beam is the union of all chunks. Use this when each rank
+              can generate its share independently (e.g., random distributions drawn
+              with a different random stream on each rank).
+        copy
+            If True (default), the beam stores copies of `dt`, `dE` and
+            `flags`, so changing the passed arrays later does not move the
+            particles. If False, the beam takes over arrays that already
+            have the right dtype and backend, which saves memory for large
+            beams. Pass False only for arrays nothing else uses afterwards,
+            and never the same array for two beams.
         """
-        assert len(dt) == len(dE), f"{len(dt)} != {len(dE)}"
-        n_macroparticles = len(dt)
+        if mpi_mode not in ("root-distributes", "all-ranks"):
+            raise NameError(f"Unknown {mpi_mode=}")
+        if mpi_mode == "root-distributes":
+            # before moving to the backend, so no GPU holds the whole beam
+            dE = scatter_from_root(dE)
+            dt = scatter_from_root(dt)
+            flags = scatter_from_root(flags)
+
+        # `asarray` converts only when the dtype or backend differs
+        to_backend = backend.array if copy else backend.asarray
+        self._dE = DistributedArray(to_backend(dE, dtype=backend.float))
+        self._dt = DistributedArray(to_backend(dt, dtype=backend.float))
+        # intentionally 32 bit, this should be enough for all thinkable flags
         if flags is None:
-            flags = np.int32(BeamFlags.ACTIVE.value) * backend.ones(
-                n_macroparticles, dtype=np.int32
+            flags = backend.full(
+                self._dt.local_size, BeamFlags.ACTIVE.value, dtype=np.int32
             )
         else:
-            assert flags.max() <= BeamFlags.ACTIVE.value
-            assert len(dt) == len(flags)
-
-        self._dE: DistributedArray = DistributedArray(
-            backend.array(dE, dtype=backend.float)
+            flags = to_backend(flags, dtype=np.int32)
+        self._flags = DistributedArray(flags)
+        # global checks, so that a bad input fails on all ranks together
+        assert local_sizes_match(self._dt, self._dE, self._flags), (
+            "dt, dE and flags differ in length on at least one rank"
         )
-        self._dt: DistributedArray = DistributedArray(
-            backend.array(dt, dtype=backend.float)
-        )
+        if self._flags.global_size:
+            flags_max = self._flags.max()
+            assert flags_max <= BeamFlags.ACTIVE.value, f"{flags_max=}"
 
-        # intentionally 32 bit, this should be enough for all thinkable flags
-        self._flags: DistributedArray = DistributedArray(
-            backend.array(flags, dtype=np.int32)
-        )
-
-        if reference_time:
+        if reference_time is not None:
             self.reference.time = reference_time
-        if reference_total_energy:
+        if reference_total_energy is not None:
             self.reference.total_energy = reference_total_energy
 
-        if mpi_mode == "root-distributes":
-            self._dE.mpi_scatter()
-            self._dt.mpi_scatter()
-            self._flags.mpi_scatter()
-            # IDs need special treatment
-            self._ids: DistributedArray = DistributedArray(
-                backend.arange(len(dt), dtype=np.int32)
-            )
-            self._ids.mpi_scatter()
-        elif mpi_mode == "all-ranks":
-            # IDs need special treatment
-            self._ids: DistributedArray = distributed_arange(
-                len(dt), dtype=np.int32
-            )
-        else:
-            raise NameError(f"Unknown {mpi_mode=}")
+        # chunks are in rank order, so the ids are 0, 1, ... in both modes
+        self._ids: DistributedArray = distributed_arange(
+            self._dt.local_size, dtype=INDEX_DTYPE
+        )
 
     @property
     def ratio(self) -> float:
@@ -216,12 +230,9 @@ class Beam(BeamBaseClass):
         warnings.warn(
             "`ratio` might be removed in future.",
             DeprecationWarning,
-            stacklevel=1,
+            stacklevel=2,
         )
-        # As there are no weights, lets assume all weights are 1,
-        # The sum over all macro-particles with weight 1
-        # is thus `common_array_size`.
-        return self.intensity / self.common_array_size
+        return self._ratio
 
     @property
     def dt_min(self) -> float:
@@ -317,7 +328,7 @@ class Beam(BeamBaseClass):
             Additional keyword arguments passed to ``matplotlib.pyplot.hist2d``.
             Common options include:
             - bins: number of bins (default: 256)
-            - cmap: colormap (default: 'viridis')
+            - cmap: colormap (default: ``DEFAULT_CMAP``, i.e. 'turbo')
             - range: data range [[xmin, xmax], [ymin, ymax]]
 
         Returns
@@ -334,7 +345,7 @@ class Beam(BeamBaseClass):
                 "Beam `dt` and `dE` coordinates are not initialized!"
             )
         if "cmap" not in kwargs:
-            kwargs["cmap"] = "viridis"
+            kwargs["cmap"] = DEFAULT_CMAP
         if "bins" not in kwargs:
             kwargs["bins"] = 256
         if mpi_is_distributed():
@@ -343,14 +354,7 @@ class Beam(BeamBaseClass):
                 UserWarning,
                 stacklevel=2,
             )
-        if is_cupy_array(self._dt.array_local):
-            # variables below are just for the type hints to function correctly
-            dE: CupyArray = self._dE.array_local
-            dt: CupyArray = self._dt.array_local
-            counts, xedges, yedges, image = plt.hist2d(
-                dt.get(), dE.get(), **kwargs
-            )
-        else:
+        with AllowPlotting():  # handles Cupy arrays gracefully
             counts, xedges, yedges, image = plt.hist2d(
                 self._dt.array_local, self._dE.array_local, **kwargs
             )
@@ -373,7 +377,7 @@ class Beam(BeamBaseClass):
             The `PathCollection` of the scatter plot.
         """
         if ax is None:
-            ax = plt
+            ax = plt.gca()
         if self._dt is None or self._dE is None:
             raise ValueError(
                 "Beam `dt` and `dE` coordinates are not initialized!"
@@ -384,12 +388,7 @@ class Beam(BeamBaseClass):
                 UserWarning,
                 stacklevel=2,
             )
-        if is_cupy_array(self._dt.array_local):
-            # variables below are just for the type hints to function correctly
-            dE: CupyArray = self._dE.array_local
-            dt: CupyArray = self._dt.array_local
-            scat = ax.scatter(dt.get(), dE.get(), **kwargs)
-        else:
+        with AllowPlotting():  # handles Cupy arrays gracefully
             scat = ax.scatter(
                 self._dt.array_local, self._dE.array_local, **kwargs
             )
@@ -429,24 +428,15 @@ class Beam(BeamBaseClass):
                 UserWarning,
                 stacklevel=2,
             )
-        dE = self._dE.array_local
-        dt = self._dt.array_local
-
-        if is_cupy_array(dE):  # assume `dE` is the same like `dt`
-            if axis == 0:
-                dt = dt.get()
-            elif axis == 1:
-                dE = dE.get()
-            else:
-                raise ValueError(f"{axis=}")
-
         if axis == 0:
-            xs = dt
+            xs = self._dt.array_local
         elif axis == 1:
-            xs = dE
+            xs = self._dE.array_local
         else:
             raise ValueError(f"{axis=}")
-        plt.hist(xs, **kwargs)
+
+        with AllowPlotting():  # handles Cupy arrays gracefully
+            plt.hist(xs, **kwargs)
 
     @staticmethod
     def simple_gaussian(
@@ -461,6 +451,7 @@ class Beam(BeamBaseClass):
         reference_time: float | None = None,
         reference_total_energy: float | None = None,
         is_counter_rotating: bool = False,
+        backend_dependent_random_numbers: bool = False,
     ) -> Beam:
         """
         Generate a beam with gaussian macro-particle positions.
@@ -502,6 +493,12 @@ class Beam(BeamBaseClass):
         is_counter_rotating
            Whether this beam rotates in the opposite direction to the main beam.
            Default is False (co-rotating beam).
+        backend_dependent_random_numbers
+            If False (default), the same seed gives the same beam on every
+            backend, as the random numbers are drawn on the CPU. If True, a
+            GPU backend draws them directly on the GPU, which is faster and
+            needs no host memory for the beam, but the same seed then gives a
+            different beam than on the CPU.
 
         Returns
         -------
@@ -528,16 +525,21 @@ class Beam(BeamBaseClass):
             warning_hint="n_macroparticles",
         )
         dts = (
-            mpi_aware_random_generator_cpu(
-                seed=seed, n_forward_per_rank=local_size
+            mpi_aware_random_generator(
+                seed=seed,
+                backend_dependent_random_numbers=(
+                    backend_dependent_random_numbers
+                ),
             ).standard_normal(size=local_size)
             * dt_scale
             + dt_offset
         )
         dEs = (
-            mpi_aware_random_generator_cpu(
+            mpi_aware_random_generator(
                 seed=None if seed is None else seed + 1,
-                n_forward_per_rank=local_size,
+                backend_dependent_random_numbers=(
+                    backend_dependent_random_numbers
+                ),
             ).standard_normal(size=local_size)
             * dE_scale
             + dE_offset
@@ -553,6 +555,7 @@ class Beam(BeamBaseClass):
             mpi_mode="all-ranks",
             reference_time=reference_time,
             reference_total_energy=reference_total_energy,
+            copy=False,  # fresh arrays, a copy would double the memory
         )
         return beam
 

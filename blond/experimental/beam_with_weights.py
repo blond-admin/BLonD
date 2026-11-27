@@ -14,9 +14,14 @@ import numpy as np
 from cupy.typing import NDArray as CupyArray
 from numpy._typing import NDArray as NumpyArray
 
-from blond import Beam
+from blond.core.backends.backend import backend
+from blond.core.backends.mpi_distributed.distributed_array import (
+    DistributedArray,
+    local_sizes_match,
+    scatter_from_root,
+)
+from blond.core.beam.beams import Beam
 from blond.core.beam.particle_types import ParticleType
-from blond.generals.distributed.distributed_array import DistributedArray
 
 if TYPE_CHECKING:  # pragma: no cover
     from typing import Literal
@@ -41,6 +46,7 @@ class WeightenedBeam(Beam):
         reference_total_energy: float | None = None,
         mpi_mode: Literal["root-distributes", "all-ranks"] = "all-ranks",
         weights: NumpyArray | CupyArray = None,
+        copy: bool = True,
     ) -> None:
         """
         Sets beam array attributes for simulation
@@ -67,24 +73,28 @@ class WeightenedBeam(Beam):
               large datasets (e.g., with `np.loadtxt(...)`) and distributing parts of the data
               across ranks.
 
-            - "all-ranks": Each rank independently generates and stores a full copy of the data.
-              While this mode uses more memory, it can be simpler to implement in scenarios where
-              each rank needs to work with its own independent data (e.g., generating separate
-              random distributions with `np.random.randn()`).
+            - "all-ranks": Each rank passes only its own macro-particles, its chunk
+              of the beam; the beam is the union of all chunks. Use this when each rank
+              can generate its share independently (e.g., random distributions drawn
+              with a different random stream on each rank).
         weights
             Weight per macro-particle
+        copy
+            If False, take over arrays that already have the right dtype
+            and backend instead of copying them.
         """
-        assert weights is not None
-        assert len(dt) == len(weights)
-        super().setup_beam(dt=dt, dE=dE, flags=flags)
-        self._weights = DistributedArray(weights.astype(np.int32))
-
+        super().setup_beam(
+            dt=dt, dE=dE, flags=flags, mpi_mode=mpi_mode, copy=copy
+        )
         if mpi_mode == "root-distributes":
-            self._weights.mpi_scatter()
-        elif mpi_mode == "all-ranks":
-            pass
-        else:
-            raise NameError(f"Unknown {mpi_mode=}")
+            weights = scatter_from_root(weights)
+        assert weights is not None
+        self._weights = DistributedArray(
+            (backend.array if copy else backend.asarray)(
+                weights, dtype=np.int32
+            )
+        )
+        assert local_sizes_match(self._dt, self._weights)
 
     @staticmethod
     def from_beam(beam: Beam):

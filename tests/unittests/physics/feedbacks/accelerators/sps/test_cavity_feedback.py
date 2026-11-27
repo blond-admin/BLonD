@@ -1,5 +1,4 @@
 import copy
-import unittest
 
 import numpy as np
 from scipy.signal import find_peaks
@@ -12,17 +11,25 @@ from blond import (
     MultiHarmonicRFStation,
     Ring,
     Simulation,
+    SingleHarmonicRFStation,
     StaticProfile,
     proton,
 )
+from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.accelerators.sps import (
     SPSCavityFeedback,
     SPSCavityFeedbackCommissioning,
     SPSOneTurnFeedback,
 )
+from blond.physics.feedbacks.accelerators.sps.impulse_response import (
+    SPS3Section200MHzTWC,
+    SPS4Section200MHzTWC,
+    SPS5Section200MHzTWC,
+)
 from blond.physics.feedbacks.transfer_function_analysis import (
     estimate_transfer_function,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 # Initialize the accelerator
 circumference = 2 * np.pi * 1100.009  # [m]
@@ -58,7 +65,7 @@ G_ff = 1
 a_comb = 63 / 64
 
 
-class TestSPSOneTurnFeedback(unittest.TestCase):
+class TestSPSOneTurnFeedback(BLonDTestCase):
     @staticmethod
     def create_scenario(
         commissioning: SPSCavityFeedbackCommissioning = None,
@@ -271,7 +278,7 @@ class TestSPSOneTurnFeedback(unittest.TestCase):
         )
 
 
-class TestSPSCavityFeedback(unittest.TestCase):
+class TestSPSCavityFeedback(BLonDTestCase):
     @staticmethod
     def create_scenario(
         commissioning: SPSCavityFeedbackCommissioning | list = None,
@@ -887,7 +894,7 @@ class TestSPSCavityFeedback(unittest.TestCase):
             self.create_scenario(v_part=-0.2)
 
 
-class TestSPSCavityFeedbackTransferFunction(unittest.TestCase):
+class TestSPSCavityFeedbackTransferFunction(BLonDTestCase):
     def get_simulated_transfer_function(
         self,
         commissioning: SPSCavityFeedbackCommissioning,
@@ -986,3 +993,190 @@ class TestSPSCavityFeedbackTransferFunction(unittest.TestCase):
         self.assertEqual(len(peaks_exp), len(peaks_est))
 
         np.testing.assert_allclose(peaks_exp, peaks_est, atol=4)
+
+
+class TestSPSCavityFeedbackSingleHarmonic(BLonDTestCase):
+    """SPSCavityFeedback on a SingleHarmonicRFStation, whose voltage is a float."""
+
+    def setUp(self):
+        self.beam = Beam(intensity, proton)
+        cycle = ConstantMagneticCycle(proton, momentum, in_unit="momentum")
+        lattice = DriftSimple(
+            orbit_length=circumference, momentum_compaction_factor=alpha
+        )
+        self.cavity = SingleHarmonicRFStation(
+            voltage=voltage_200, phi_rf=phase_200, harmonic=h
+        )
+
+        t_rf = (
+            2
+            * np.pi
+            / self.cavity.calc_main_harmonic_omega_rf_design(
+                rel_beta, lattice.orbit_length
+            )
+        )
+        profile = StaticProfile(
+            cut_left=0.0, cut_right=4 * t_rf, n_bins=4 * 2**5
+        )
+
+        self.cavity_feedback = SPSCavityFeedback(
+            profile=profile,
+            g_ff=G_ff,
+            g_tx=G_tx,
+            g_llrf=G_llrf,
+            a_comb=a_comb,
+            n_pretrack=2,
+        )
+        self.cavity.attach_cavity_feedback(self.cavity_feedback)
+
+        ring = Ring(circumference)
+        ring.add_elements([profile, self.cavity, lattice])
+        simulation = Simulation(ring, cycle)
+        simulation.prepare_beam(
+            self.beam,
+            BiGaussian(
+                n_macroparticles=1000, sigma_dt=tau_bunch / 4, seed=1234
+            ),
+        )
+        # Runs SPSCavityFeedback.track_init via on_run_simulation
+        simulation.finalize((self.beam,), 1)
+        profile.track(self.beam)
+
+    def assert_normalised_to_station_voltage(self):
+        # The correction is a backend array, so CuPy on GPU backends
+        np.testing.assert_allclose(
+            copy_to_cpu(self.cavity_feedback.relative_amplitude_correction),
+            np.abs(copy_to_cpu(self.cavity_feedback.V_sum)) / voltage_200,
+        )
+
+    def test_track_init_with_single_harmonic_station(self):
+        self.assert_normalised_to_station_voltage()
+
+    def test_track_with_single_harmonic_station(self):
+        self.cavity_feedback.track(self.beam)
+        self.assert_normalised_to_station_voltage()
+
+    def test_debug_messages_when_enabled(self):
+        # Both OTFBs log through the same logger
+        logger = self.cavity_feedback.OTFB_1.logger
+
+        with self.assertLogs(logger, level="DEBUG") as logs:
+            self.cavity_feedback.track(self.beam)
+
+        messages = "\n".join(logs.output)
+        self.assertIn("In error_and_gain, average set point voltage", messages)
+
+    def test_coarse_signals_sum_both_cavity_types(self):
+        otfb_1 = self.cavity_feedback.OTFB_1
+        otfb_2 = self.cavity_feedback.OTFB_2
+
+        np.testing.assert_allclose(
+            otfb_1.n_cavities * otfb_1.buffers_coarse.v_ant.curr
+            + otfb_2.n_cavities * otfb_2.buffers_coarse.v_ant.curr,
+            self.cavity_feedback.coarse_cavity_voltage,
+        )
+        np.testing.assert_allclose(
+            otfb_1.n_cavities * otfb_1.buffers_coarse.v_setpoint.curr
+            + otfb_2.n_cavities * otfb_2.buffers_coarse.v_setpoint.curr,
+            self.cavity_feedback.coarse_setpoint_voltage,
+        )
+        np.testing.assert_array_equal(
+            otfb_1.buffers_coarse.i_beam.curr,
+            self.cavity_feedback.coarse_beam_current,
+        )
+
+
+class TestSPSCavityFeedbackAttach(BLonDTestCase):
+    """Attaching SPSCavityFeedback passes the harmonic to both cavity types."""
+
+    def setUp(self):
+        self.cavity = MultiHarmonicRFStation(
+            voltage=np.array([voltage_200, voltage_800]),
+            phi_rf=np.array([phase_200, phase_800]),
+            harmonic=np.array([h, 4 * h]),
+            n_harmonics=2,
+            main_harmonic_idx=0,
+        )
+        profile = StaticProfile(cut_left=0.0, cut_right=2e-8, n_bins=64)
+        self.cavity_feedback = SPSCavityFeedback(profile=profile)
+
+    def assert_both_types_on_harmonic(self, harmonic_index):
+        self.assertEqual(
+            harmonic_index, self.cavity_feedback.OTFB_1.harmonic_index
+        )
+        self.assertEqual(
+            harmonic_index, self.cavity_feedback.OTFB_2.harmonic_index
+        )
+
+    def test_attach_by_index(self):
+        self.cavity.attach_cavity_feedback(
+            self.cavity_feedback, harmonic_index=1
+        )
+
+        self.assertIs(
+            self.cavity_feedback, self.cavity.cavity_feedback_list[1]
+        )
+        self.assert_both_types_on_harmonic(1)
+
+    def test_attach_in_list(self):
+        self.cavity.attach_cavity_feedback([None, self.cavity_feedback])
+
+        self.assertIs(
+            self.cavity_feedback, self.cavity.cavity_feedback_list[1]
+        )
+        self.assert_both_types_on_harmonic(1)
+
+    def test_info_string_lists_both_cavity_types(self):
+        self.cavity.attach_cavity_feedback(
+            self.cavity_feedback, harmonic_index=0
+        )
+
+        info = self.cavity.info_string()
+
+        self.assertIn("SPSCavityFeedback", info)
+        cavity_type_lines = [
+            line for line in info.splitlines() if "SPSOneTurnFeedback" in line
+        ]
+        self.assertEqual(2, len(cavity_type_lines))
+
+    def test_loggers_named_after_module(self):
+        module_name = SPSCavityFeedback.__module__
+
+        self.assertEqual(module_name, self.cavity_feedback.logger.name)
+        self.assertEqual(module_name, self.cavity_feedback.OTFB_1.logger.name)
+        self.assertEqual(module_name, self.cavity_feedback.OTFB_2.logger.name)
+
+
+class TestSPSOneTurnFeedbackCavityModel(BLonDTestCase):
+    """The travelling wave cavity model is chosen by the number of sections."""
+
+    def setUp(self):
+        self.profile = StaticProfile(cut_left=0.0, cut_right=2e-8, n_bins=64)
+
+    def test_cavity_model_per_number_of_sections(self):
+        df = 0.18433333e6
+        for n_sections, twc_class in (
+            (3, SPS3Section200MHzTWC),
+            (4, SPS4Section200MHzTWC),
+            (5, SPS5Section200MHzTWC),
+        ):
+            with self.subTest(n_sections=n_sections):
+                cavity_feedback = SPSOneTurnFeedback(
+                    profile=self.profile, n_sections=n_sections, df=df
+                )
+
+                self.assertIsInstance(cavity_feedback.TWC, twc_class)
+                self.assertEqual(
+                    twc_class(df=df).omega_r, cavity_feedback.TWC.omega_r
+                )
+                self.assertEqual(
+                    cavity_feedback.TWC.omega_r, cavity_feedback.omega_c
+                )
+
+    def test_invalid_number_of_sections(self):
+        for n_sections in (2, 6):
+            with self.subTest(n_sections=n_sections):
+                with self.assertRaises(ValueError):
+                    SPSOneTurnFeedback(
+                        profile=self.profile, n_sections=n_sections
+                    )

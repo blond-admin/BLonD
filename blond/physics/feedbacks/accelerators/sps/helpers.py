@@ -25,6 +25,8 @@ import numpy as np
 if TYPE_CHECKING:  # pragma: no cover
     from numpy.typing import NDArray as NumpyArray
 
+    from blond.physics.feedbacks.buffers import TwoTurnArray
+
 
 def get_power_from_current(
     i_gen_per_cav: NumpyArray | complex | float, z_0: float
@@ -131,9 +133,9 @@ def modulator(
     signal
         Signal to be demodulated.
     omega_i
-        Initial revolution frequency [1/s] of signal (before demodulation).
+        Initial angular frequency [rad/s] of signal (before demodulation).
     omega_f
-        Final revolution frequency [1/s] of signal (after demodulation).
+        Final angular frequency [rad/s] of signal (after demodulation).
     t_sampling
         Sampling period (temporal bin size) [s] of the signal.
     phi_0
@@ -162,6 +164,45 @@ def modulator(
     Q_new = sn * signal.real + cs * signal.imag
 
     return I_new + 1j * Q_new
+
+
+def fir_filter_two_turns(
+    signal: TwoTurnArray, coefficients: NumpyArray
+) -> NumpyArray:
+    """
+    Apply a FIR filter to the present turn of a two-turn signal.
+
+    Output sample ``i`` is ``sum_k coefficients[k] * signal[i - k]``, where
+    negative indices reach back into the previous turn.
+
+    Parameters
+    ----------
+    signal
+        Two-turn signal to filter.
+    coefficients
+        FIR filter coefficients, at most ``signal.n_samples + 1`` of them.
+
+    Returns
+    -------
+    filtered_signal
+        The filtered signal of the present turn, with ``signal.n_samples``
+        samples.
+
+    Raises
+    ------
+    ValueError
+        If the filter reaches back further than the previous turn.
+    """
+    n_samples = signal.n_samples
+    n_taps = len(coefficients)
+    if n_taps > n_samples + 1:
+        raise ValueError(
+            f"A FIR filter with {n_taps} taps reaches back further than one "
+            f"turn of {n_samples} samples."
+        )
+    # The last n_taps - 1 samples of the previous turn and the present turn
+    window = signal.full[n_samples - n_taps + 1 :]
+    return np.convolve(window, coefficients, mode="valid")
 
 
 def feedforward_filter_generator(number_of_sections: int) -> NumpyArray:

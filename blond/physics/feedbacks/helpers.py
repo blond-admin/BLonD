@@ -37,8 +37,6 @@ if TYPE_CHECKING:  # pragma: no cover
 
     from blond.physics.profiles import StaticProfile
 
-logger = logging.getLogger(__name__)
-
 
 def generate_white_noise(n_points: int, seed1=1234, seed2=5678):
     """
@@ -124,17 +122,18 @@ def rf_beam_current(
 
     .. math:: I_{\mathsf{DC}} = \frac{Q_{\mathsf{tot}}}{T_0}
 
-    The RF beam charge distribution [C] at a revolution frequency
+    The RF beam charge distribution [C] at an angular frequency
     :math:`\omega_c` is the complex quantity
 
     .. math::
         \left( \begin{matrix} I_{rf,i} \\
         Q_{rf,i} \end{matrix} \right)
         = 2 Q_i \left( \begin{matrix} \cos(\omega_c t_i) \\
-        \sin(\omega_c t_i)\end{matrix} \right) \, ,
+        -\sin(\omega_c t_i)\end{matrix} \right) \, ,
 
     where :math:`t_i` are the time coordinates of the beam profile.
-    After demodulation, a low-pass filter at 20 MHz is applied.
+    After demodulation, a low-pass filter at 20 MHz is applied if
+    `use_lowpass_filter` is True.
 
     For multi-bunch cases, make sure that the real beam intensity is the total
     number of charges in the ring.
@@ -146,7 +145,7 @@ def rf_beam_current(
     profile
         A Profile type class.
     omega_c
-        Revolution frequency [1/s] at which the current should be calculated.
+        Angular frequency [rad/s] at which the current should be calculated.
     use_lowpass_filter
         Apply low-pass filter; default is True.
     downsample
@@ -164,7 +163,7 @@ def rf_beam_current(
         RF beam charge array [C] at 'frequency' omega_c, with the sampling time
         of the Profile object. To obtain current, divide by the sampling time.
     charges_coarse
-        If time_coarse is specified, returns also the RF beam charge array [C]
+        Only returned if `downsample` is given: the RF beam charge array [C]
         on the coarse time grid.
     """
     # Convert from dimensionless to Coulomb/Ampères
@@ -172,18 +171,18 @@ def rf_beam_current(
     prof_time = copy_to_cpu(profile.hist_x)
     prof_density = copy_to_cpu(profile.hist_y)
 
+    # Real particles per macro-particle; `beam.ratio` is deprecated
+    real_per_macroparticle = beam.intensity / beam.common_array_size
     charges = (
-        beam.ratio  # FIXME add to beam
-        * beam.particle_type.charge
-        * e
-        * prof_density
+        real_per_macroparticle * beam.particle_type.charge * e * prof_density
     )
-    logger.debug(
-        "Sum of particles: %d, total charge: %.4e C",
-        np.sum(profile.hist_y),
-        np.sum(charges),
-    )
-    logger.debug("DC current is %.4e A/s", np.sum(charges))
+    # Guarded, as the sums would be computed every turn otherwise
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Sum of macroparticles in profile: %.0f, total charge: %.4e C",
+            np.sum(prof_density),
+            np.sum(charges),
+        )
 
     # Mix with frequency of interest; remember factor 2 demodulation
     I_f = 2.0 * charges * np.cos(omega_c * prof_time)
@@ -195,7 +194,10 @@ def rf_beam_current(
         cutoff = 20.0e6 * 2.0 * profile.hist_step
         I_f = low_pass_filter(I_f, cutoff_frequency=cutoff)
         Q_f = low_pass_filter(Q_f, cutoff_frequency=cutoff)
-    logger.debug("RF total current is %.4e A/s", np.fabs(np.sum(I_f)))
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Total in-phase RF beam charge: %.4e C", np.fabs(np.sum(I_f))
+        )
 
     charges_fine = I_f + 1j * Q_f
     if external_reference:

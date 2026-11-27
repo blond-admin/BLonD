@@ -19,27 +19,28 @@ Helga Timko
 from __future__ import annotations
 
 import logging
-import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from scipy.signal import fftconvolve
 
-from blond import Simulation, backend
+from blond.core.backends.backend import backend
 from blond.core.ring.helpers import requires
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.accelerators.sps.helpers import (
     comb_filter,
     feedforward_filter_generator,
+    fir_filter_two_turns,
     get_power_from_current,
     modulator,
     moving_average,
 )
-from blond.physics.feedbacks.accelerators.sps.impulse_response import (  # NOQA
+from blond.physics.feedbacks.accelerators.sps.impulse_response import (
     SPS3Section200MHzTWC,
     SPS4Section200MHzTWC,
     SPS5Section200MHzTWC,
+    TravellingWaveCavity,
 )
 from blond.physics.feedbacks.buffers import (
     OneTurnBufferBase,
@@ -59,10 +60,19 @@ if TYPE_CHECKING:  # pragma: no cover
     from numpy.typing import NDArray as NumpyArray
 
     from blond.core.beam.base import BeamBaseClass
-    from blond.physics.cavities import (
+    from blond.core.simulation.simulation import Simulation
+    from blond.physics.rf_station import (
         MultiHarmonicRFStation,
         SingleHarmonicRFStation,
     )
+
+
+TWC_MODELS_BY_N_SECTIONS: dict[int, type[TravellingWaveCavity]] = {
+    3: SPS3Section200MHzTWC,
+    4: SPS4Section200MHzTWC,
+    5: SPS5Section200MHzTWC,
+}
+"""SPS 200 MHz travelling wave cavity models by their number of sections."""
 
 
 @dataclass
@@ -224,7 +234,9 @@ class SPSCavityFeedbackCommissioning:
     open_ff
         Open (True) or closed (False) feed-forward; default is True.
     v_set
-        Array set point voltage; default is False.
+        Custom I/Q set point voltage [V] covering two turns, i.e.
+        `2 * n_coarse` samples; default is None, which takes the set point
+        from the RF station voltage.
     pwr_clamp
         Enable (True) or disable (False) power clamping; default is False.
     rot_iq
@@ -293,10 +305,8 @@ class SPSOneTurnFeedback(
     n_pretrack
         Number of turns to pre-track without beam.
     commissioning
-        A SPSCavityLoopCommissioning type class; default is None. If this parameter is None, a new
-        SPSCavityLoopCommissioning is used.
-    harmonic_index
-        Index of the harmonic the feedback should be working on.
+        SPSCavityFeedbackCommissioning object; default is None. If this
+        parameter is None, a default SPSCavityFeedbackCommissioning is used.
     """
 
     buffer_cls_coarse = SPSOneTurnFeedbackCoarseBuffers
@@ -315,7 +325,6 @@ class SPSOneTurnFeedback(
         df: float = 0,
         n_pretrack: int = 1000,
         commissioning: SPSCavityFeedbackCommissioning | None = None,
-        harmonic_index: int = 0,
     ):
         self.V_set: NumpyArray | None = None
         self.n_delay: int | None = None
@@ -327,11 +336,10 @@ class SPSOneTurnFeedback(
             profile=profile,
             n_cavities=n_cavities,
             n_periods_coarse=1,
-            harmonic_index=harmonic_index,
         )
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
 
         # Commissioning options
         self.open_loop = commissioning.open_loop
@@ -359,28 +367,33 @@ class SPSOneTurnFeedback(
                 "ERROR in SPSOneTurnFeedback: V_part should be in range (0,1)!"
             )
 
-        # Gain settings
-        self.G_ff = float(g_ff)
+        # 200 MHz travelling wave cavity (TWC) model
+        twc_class = TWC_MODELS_BY_N_SECTIONS.get(self.n_sections)
+        if twc_class is None:
+            raise ValueError(
+                f"ERROR in SPSOneTurnFeedback: n_sections has to be one of "
+                f"{sorted(TWC_MODELS_BY_N_SECTIONS)}, but was "
+                f"{self.n_sections}!"
+            )
+        self.TWC = twc_class(df=self.df)
+
+        # Feed-forward filter; normalise the gain by the filter and the
+        # beam-to-generator current ratio
+        self.coeff_ff = feedforward_filter_generator(self.n_sections)
+        self.n_ff = len(self.coeff_ff)
+        self.G_ff = (
+            float(g_ff)
+            * self.TWC.R_beam
+            / (self.TWC.R_gen * np.sum(self.coeff_ff))
+        )
+
+        # Rest of the feedback gains
         self.G_llrf = float(g_llrf)
         self.G_tx = float(g_tx)
         self.a_comb = float(a_comb)
 
-        # 200 MHz travelling wave cavity (TWC) model
-        if self.n_sections in [3, 4, 5]:
-            self.TWC = eval(
-                "SPS"
-                + str(self.n_sections)
-                + "Section200MHzTWC("
-                + str(self.df)
-                + ")"
-            )
-
-            # TWC resonant frequency
-            self.omega_c = self.TWC.omega_r
-        else:
-            raise ValueError(
-                "ERROR in SPSOneTurnFeedback: argument n_sections has invalid value!"
-            )
+        # TWC resonant frequency
+        self.omega_c = self.TWC.omega_r
 
         self.dphi_mod = 0
 
@@ -495,26 +508,22 @@ class SPSOneTurnFeedback(
         """Method to setup the cavity feedback model."""
         # 200 MHz travelling wave cavity (TWC) model
         if self.open_ff == 1:
-            # Feed-forward filter
-            self.coeff_ff = feedforward_filter_generator(self.n_sections)
-            self.n_ff = len(self.coeff_ff)  # Number of coefficients for FF
+            # Feed-forward delay
             self.n_ff_delay = round(
                 0.5 * (self.n_ff - 1) + 0.5 * self.TWC.tau / self.T_s / 5
             )
 
             self.logger.debug(
-                f"Feed-forward delay in samples {self.n_ff_delay}"
-            )
-
-            # Multiply gain by normalisation factors from filter and
-            # beam-to generator current
-            self.G_ff *= self.TWC.R_beam / (
-                self.TWC.R_gen * np.sum(self.coeff_ff)
+                "Feed-forward delay in samples %d", self.n_ff_delay
             )
 
         self.logger.debug(
-            f"SPS OTFB cavities: {self.n_cavities}, sections: {self.n_sections}, "
-            f"voltage partition {self.V_part:.2f}, gain: {self.G_tx:.2e}",
+            "SPS OTFB cavities: %d, sections: %d, voltage partition %.2f, "
+            "gain: %.2e",
+            self.n_cavities,
+            self.n_sections,
+            self.V_part,
+            self.G_tx,
         )
 
         # Length of arrays in LLRF
@@ -539,12 +548,12 @@ class SPSOneTurnFeedback(
 
         # Array to hold the bucket-by-bucket voltage with length LLRF
         self.logger.debug(
-            f"Length of arrays on coarse grid 2x {self.n_coarse}"
+            "Length of arrays on coarse grid 2x %d", self.n_coarse
         )
 
         # Initialize moving average
         self.n_mov_av = round(self.TWC.tau / self.T_s)
-        self.logger.debug(f"Moving average over {self.n_mov_av} points")
+        self.logger.debug("Moving average over %d points", self.n_mov_av)
 
         n_mov_av_thres = 2
         if self.n_mov_av < n_mov_av_thres:
@@ -715,15 +724,9 @@ class SPSOneTurnFeedback(
                 dt=self.dT,
             )
 
-            self.buffers_ffwd.i_ffwd_filtered.curr = np.zeros(
-                self.n_coarse_ff, dtype=complex
+            self.buffers_ffwd.i_ffwd_filtered.curr = fir_filter_two_turns(
+                self.buffers_ffwd.i_beam_modulated, self.coeff_ff
             )
-            for ind in range(self.n_coarse_ff):
-                for k in range(self.n_ff):
-                    self.buffers_ffwd.i_ffwd_filtered.curr[ind] += (
-                        self.coeff_ff[k]
-                        * self.buffers_ffwd.i_beam_modulated[ind - k]
-                    )
 
             # Do a down-modulation to the resonant frequency of the TWC
             phi_delay = (
@@ -787,9 +790,6 @@ class SPSOneTurnFeedback(
 
     def set_point_std(self):
         """Compute the desired set point voltage in I/Q."""
-        self.logger.debug(
-            f"Entering {sys._getframe(0).f_code.co_name} function"
-        )
         # Read RF voltage from rf object
         self.V_set = self.set_point_from_rfstation()
         self.V_set = (
@@ -808,9 +808,6 @@ class SPSOneTurnFeedback(
         This function is called instead of set_point_std if a modulated set point is used.
         That is, if the set point is non-constant over a turn with the periodicity of a turn.
         """
-        self.logger.debug(
-            f"Entering {sys._getframe(0).f_code.co_name} function"
-        )
         pass
 
     def error_and_gain(self):
@@ -830,21 +827,15 @@ class SPSOneTurnFeedback(
             )
             + self.excitation * self.buffers_coarse.noise.curr
         )
-        self.logger.debug(
-            "In %s, average set point voltage %.6f MV",
-            sys._getframe(0).f_code.co_name,
-            1e-6 * np.mean(np.absolute(self.buffers_coarse.v_setpoint.curr)),
-        )
-        self.logger.debug(
-            "In %s, average antenna voltage %.6f MV",
-            sys._getframe(0).f_code.co_name,
-            1e-6 * np.mean(np.absolute(self.buffers_coarse.v_ant.curr)),
-        )
-        self.logger.debug(
-            "In %s, average voltage error %.6f MV",
-            sys._getframe(0).f_code.co_name,
-            1e-6 * np.mean(np.absolute(self.buffers_coarse.dv_llrf.curr)),
-        )
+        # Guarded, as the averages would be computed every turn otherwise
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                "In error_and_gain, average set point voltage %.6f MV, "
+                "antenna voltage %.6f MV, voltage error %.6f MV",
+                1e-6 * np.mean(np.abs(self.buffers_coarse.v_setpoint.curr)),
+                1e-6 * np.mean(np.abs(self.buffers_coarse.v_ant.curr)),
+                1e-6 * np.mean(np.abs(self.buffers_coarse.dv_llrf.curr)),
+            )
 
     def comb(self):
         """Apply the comb filter to the error signal."""
@@ -1025,16 +1016,17 @@ class SPSCavityFeedback:
         5-section) cavities have the same G_ff in the post- (pre-)LS2
         scenario. If passed as a list, the first and second elements correspond
         to the G_ff of the 3- and 4-section (4- and 5-section) cavity
-        feedback in the post- (pre-)LS2 scenario; default is 10.
+        feedback in the post- (pre-)LS2 scenario; default is 1.
     g_llrf
         LLRF Gain [1]; convention same as G_ff; default is 10.
     g_tx
         Transmitter gain [1] of the cavity feedback; convention same as G_ff;
         default is 0.5.
     a_comb
-        Comb filter ratio [1]; default is 15/16.
+        Comb filter ratio [1]; default is None, which results in 63/64 in the
+        post-LS2 scenario and 15/16 in the pre-LS2 scenario.
     n_pretrack
-        Number of turns to pre-track without beam.
+        Number of turns to pre-track without beam; default is 1000.
     post_LS2
         Activates pre-LS2 scenario (False) or post-LS2 scenario (True); default
         is True.
@@ -1044,13 +1036,12 @@ class SPSCavityFeedback:
         cavities in the post-LS2 scenario and 4/9 for the 4-section cavities in
         the pre-LS2 scenario.
     df
-        Frequency difference between measured frequency and desired frequency;
-        same convention as G_ff; default is 0.
+        Frequency difference [Hz] between measured frequency and desired
+        frequency; same convention as G_ff; default is 0.
     commissioning
-        A SPSCavityLoopCommissioning type class; default is None. If this parameter is None, a new
-        SPSCavityLoopCommissioning is used.
-    harmonic_index
-        Index of the harmonic the feedback should be working on.
+        SPSCavityFeedbackCommissioning object, or a list of two of them for
+        the two cavity types; default is None. If this parameter is None, a
+        default SPSCavityFeedbackCommissioning is used for both.
     """
 
     def __init__(
@@ -1065,7 +1056,6 @@ class SPSCavityFeedback:
         v_part: float | None = None,
         df: list[float] = 0,
         commissioning: list | SPSCavityFeedbackCommissioning | None = None,
-        harmonic_index: int = 0,
     ):
         # Options for commissioning the feedback
         self.alpha_sum: NumpyArray | None = None
@@ -1114,7 +1104,6 @@ class SPSCavityFeedback:
                 df=float(df_1),
                 n_pretrack=0,
                 commissioning=commissioning_1,
-                harmonic_index=harmonic_index,
             )
             self.OTFB_2 = SPSOneTurnFeedback(
                 profile=profile,
@@ -1128,7 +1117,6 @@ class SPSCavityFeedback:
                 df=float(df_2),
                 n_pretrack=0,
                 commissioning=commissioning_2,
-                harmonic_index=harmonic_index,
             )
         else:
             if not a_comb:
@@ -1148,7 +1136,6 @@ class SPSCavityFeedback:
                 df=float(df_1),
                 n_pretrack=0,
                 commissioning=commissioning_1,
-                harmonic_index=harmonic_index,
             )
             self.OTFB_2 = SPSOneTurnFeedback(
                 profile=profile,
@@ -1162,11 +1149,10 @@ class SPSCavityFeedback:
                 df=float(df_2),
                 n_pretrack=0,
                 commissioning=commissioning_2,
-                harmonic_index=harmonic_index,
             )
 
         # Set up logging
-        self.logger = logging.getLogger(__class__.__name__)
+        self.logger = logging.getLogger(__name__)
 
         # Initialise OTFB without beam
         self.n_pretrack = int(n_pretrack)
@@ -1217,8 +1203,57 @@ class SPSCavityFeedback:
             )
         self.track_init()
 
+    @property
+    def coarse_beam_current(self) -> NumpyArray:
+        """
+        RF beam current [A] of the present turn on the coarse grid.
+
+        Both cavity types see the same beam profile on the same coarse
+        grid, so the beam current of the first cavity type is returned.
+
+        Returns
+        -------
+        coarse_beam_current
+            Copy of the coarse-grid RF beam current of the present turn.
+        """
+        return self.OTFB_1.coarse_beam_current
+
+    @property
+    def coarse_cavity_voltage(self) -> NumpyArray:
+        """
+        Total antenna voltage [V] of both cavity types on the coarse grid.
+
+        Returns
+        -------
+        coarse_cavity_voltage
+            Antenna voltage of the present turn, summed over all cavities
+            of both types.
+        """
+        return (
+            self.OTFB_1.coarse_cavity_voltage
+            + self.OTFB_2.coarse_cavity_voltage
+        )
+
+    @property
+    def coarse_setpoint_voltage(self) -> NumpyArray:
+        """
+        Total setpoint voltage [V] of both cavity types on the coarse grid.
+
+        Returns
+        -------
+        coarse_setpoint_voltage
+            Setpoint voltage of the present turn, summed over all cavities
+            of both types.
+        """
+        return (
+            self.OTFB_1.coarse_setpoint_voltage
+            + self.OTFB_2.coarse_setpoint_voltage
+        )
+
     def set_parent_rf_station(
-        self, rf_station: SingleHarmonicRFStation | MultiHarmonicRFStation
+        self,
+        rf_station: SingleHarmonicRFStation | MultiHarmonicRFStation,
+        harmonic_index: int = 0,
     ):
         """
         Set the parent rf station for the SPSCavityFeedback.
@@ -1227,9 +1262,40 @@ class SPSCavityFeedback:
         ----------
         rf_station
             Simulation `SingleHarmonicRFStation` or `MultiHarmonicRFStation` object.
+        harmonic_index
+            Index of the harmonic of the parent rf station both cavity
+            types act on.
         """
-        self.OTFB_1.set_parent_rf_station(rf_station)
-        self.OTFB_2.set_parent_rf_station(rf_station)
+        self.OTFB_1.set_parent_rf_station(
+            rf_station, harmonic_index=harmonic_index
+        )
+        self.OTFB_2.set_parent_rf_station(
+            rf_station, harmonic_index=harmonic_index
+        )
+
+    def info_string(self, prefix: str = "") -> str:
+        """
+        Describe the state of both cavity types.
+
+        Called by the parent RF station's ``info_string``.
+
+        Parameters
+        ----------
+        prefix
+            Added to the start of every line.
+
+        Returns
+        -------
+        info_string
+            One line for the wrapper, followed by the description of each
+            cavity type.
+        """
+        lines = [f"{prefix}{type(self).__name__}"]
+        lines += [
+            otfb.info_string(prefix=prefix + " ↓ ")
+            for otfb in (self.OTFB_1, self.OTFB_2)
+        ]
+        return "\n".join(lines)
 
     def track(self, beam: BeamBaseClass):
         """
@@ -1258,22 +1324,20 @@ class SPSCavityFeedback:
 
         # Calculate OTFB correction w.r.t. RF voltage and phase in RFStation
         self.relative_amplitude_correction /= (
-            self.OTFB_1._parent_rf_station.voltage[self.OTFB_1.harmonic_index]
+            self.OTFB_1.get_voltage_from_parent_rf_station()
         )
         self.phase_correction = self.alpha_sum - np.angle(
             np.mean(self.OTFB_1.buffers_coarse.v_setpoint.curr)
         )
 
-        cav_sum = (
-            self.OTFB_1.buffers_coarse.v_ant.curr
-            + self.OTFB_2.buffers_coarse.v_ant.curr
+        self.relative_amplitude_correction = backend.array(
+            self.relative_amplitude_correction
         )
-        cav_sum_ref = (
-            self.OTFB_1.buffers_coarse.v_setpoint.curr
-            + self.OTFB_2.buffers_coarse.v_setpoint.curr
-        )
+        self.phase_correction = backend.array(self.phase_correction)
 
-        self.gap_voltage_phase = np.angle(cav_sum / cav_sum_ref)
+        self.gap_voltage_phase = np.angle(
+            self.coarse_cavity_voltage / self.coarse_setpoint_voltage
+        )
 
     def track_init(self):
         """Tracking of the SPSCavityFeedback without beam."""
@@ -1301,14 +1365,10 @@ class SPSCavityFeedback:
 
         # Calculate OTFB correction w.r.t. RF voltage and phase in RFStation
         self.relative_amplitude_correction /= (
-            self.OTFB_1._parent_rf_station.voltage[self.OTFB_1.harmonic_index]
+            self.OTFB_1.get_voltage_from_parent_rf_station()
         )
         self.phase_correction = self.alpha_sum - np.angle(
-            np.interp(
-                profile_hist_x,
-                self.OTFB_1.rf_centers,
-                self.OTFB_1.buffers_coarse.v_setpoint.curr,
-            )
+            np.mean(self.OTFB_1.buffers_coarse.v_setpoint.curr)
         )
 
         self.relative_amplitude_correction = backend.array(
