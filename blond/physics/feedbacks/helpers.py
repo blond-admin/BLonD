@@ -216,18 +216,13 @@ def rf_beam_current(
         T_s = float(downsample["Ts"])
         n_points = int(downsample["points"])
 
-        # Map each fine bin onto its coarse bucket. The coarse grid is
-        # `k * T_s + pi / omega_c + dT` (see
-        # `IQCavityFeedback.update_rf_variables`), so inverting it
-        # *subtracts* `dT`; adding it shifted the beam-loading current by
-        # `round(2 * dT / T_s)` buckets.
+        # Inverts the coarse grid `k * T_s + pi / omega_c + dT`
+        # (see `IQCavityFeedback.update_rf_variables`)
         ind_fine = (prof_time - dT - np.pi / omega_c) / T_s
         ind_fine = np.round(ind_fine).astype(int)
 
-        # Scatter-add per bin, instead of walking contiguous runs: runs
-        # broke on gapped filling patterns, were summed over an off-by-one
-        # window, and dropped the last run. Modulo wraps charge straddling
-        # the end of the turn; `np.bincount` has no complex weights.
+        # Scatter each fine bin into its bucket; modulo wraps the end of
+        # the turn. `np.bincount` takes no complex weights.
         bucket = ind_fine % n_points
         charges_coarse = np.bincount(
             bucket, weights=charges_fine.real, minlength=n_points

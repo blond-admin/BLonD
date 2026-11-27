@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -45,6 +46,20 @@ class TestLowPass(BLonDTestCase):
             0.0230316365,
             places=10,
         )
+
+
+def _fine_grid_profile(hist_x, hist_y):
+    """Stand-in profile carrying only what `rf_beam_current` reads.
+
+    The downsampling tests need hand-placed, possibly non-uniform bins,
+    which a `StaticProfile` cannot represent.
+    """
+    hist_x = np.asarray(hist_x, dtype=backend.float)
+    return SimpleNamespace(
+        hist_x=hist_x,
+        hist_y=np.asarray(hist_y, dtype=backend.float),
+        hist_step=float(np.min(np.diff(hist_x))),
+    )
 
 
 class TestRFBeamCurrent(BLonDTestCase):
@@ -789,8 +804,9 @@ class TestRFBeamCurrent(BLonDTestCase):
                 density[:] = 0.0
             hist_y.append(density)
 
-        self.profile._hist_x = np.concatenate(hist_x)
-        self.profile._hist_y = np.concatenate(hist_y)
+        self.profile = _fine_grid_profile(
+            np.concatenate(hist_x), np.concatenate(hist_y)
+        )
 
         _, charges_coarse = rf_beam_current(
             self.beam,
@@ -859,8 +875,7 @@ class TestRFBeamCurrent(BLonDTestCase):
         hist_y = np.zeros(2 * bins_per_bucket)
         hist_y[bins_per_bucket] = 1.0  # first bin of the final bucket
 
-        self.profile._hist_x = hist_x
-        self.profile._hist_y = hist_y
+        self.profile = _fine_grid_profile(hist_x, hist_y)
 
         charges_fine, charges_coarse = rf_beam_current(
             self.beam,
@@ -896,8 +911,7 @@ class TestRFBeamCurrent(BLonDTestCase):
         hist_y = np.zeros(2 * bins_per_bucket)
         hist_y[bins_per_bucket - 1] = 1.0  # closing bin of the first bucket
 
-        self.profile._hist_x = hist_x
-        self.profile._hist_y = hist_y
+        self.profile = _fine_grid_profile(hist_x, hist_y)
 
         charges_fine, charges_coarse = rf_beam_current(
             self.beam,
@@ -949,8 +963,7 @@ class TestRFBeamCurrent(BLonDTestCase):
             hist_y[base + 1] = rng.uniform(0.5, 1.5)
             hist_y[base + 3] = rng.uniform(0.5, 1.5)
 
-        self.profile._hist_x = hist_x
-        self.profile._hist_y = hist_y
+        self.profile = _fine_grid_profile(hist_x, hist_y)
 
         charges_fine, charges_coarse = rf_beam_current(
             self.beam,
@@ -979,6 +992,64 @@ class TestRFBeamCurrent(BLonDTestCase):
             atol=1e-12 * scale,
             err_msg="coarse buckets do not match the per-bin reference",
         )
+
+    @pytest.mark.backend_mutation
+    def test_shifted_reference_frame_is_invariant(self):
+        """Shifting beam and coarse grid together by `dT` changes nothing.
+
+        The coarse grid moves by `+dT`, and the external-reference phase
+        `exp(1j * omega_c * dT)` undoes the carrier phase the shifted beam
+        picks up. So a beam shifted by `dT`, passed with that `dT`, must
+        give the same fine *and* coarse charges as the unshifted beam at
+        `dT = 0`. Needs no oracle, and covers `dT` beyond one bucket.
+        """
+        bins_per_bucket = 8
+        n_points = 12
+        occupied = (2, 3, 7)
+        T_s = 2 * np.pi / self.omega_rf
+        frac = (np.arange(bins_per_bucket) + 0.5) / bins_per_bucket
+        hist_x = np.concatenate([(k + frac) * T_s for k in occupied])
+        # Sparse fill, so no bucket sums its phasor towards zero
+        rng = np.random.default_rng(42)
+        hist_y = np.zeros_like(hist_x)
+        hist_y[1::4] = rng.uniform(0.5, 1.5, hist_y[1::4].size)
+
+        def downsample(dT):
+            return rf_beam_current(
+                self.beam,
+                _fine_grid_profile(hist_x + dT, hist_y),
+                self.omega_rf,
+                use_lowpass_filter=False,
+                downsample={"Ts": T_s, "points": n_points},
+                dT=dT,
+            )
+
+        fine_ref, coarse_ref = downsample(0.0)
+        scale = float(np.max(np.abs(fine_ref)))
+        self.assertGreater(
+            float(np.min(np.abs(coarse_ref[list(occupied)]))),
+            0.1 * scale,
+            msg="reference cancelled; the test would be vacuous",
+        )
+        # Not multiples of `T_s`; 0.3 and -0.7 only differ from a flipped
+        # sign after rounding `2 * dT / T_s`, 1.5 spans whole buckets.
+        for shift in (0.3, -0.7, 1.5):
+            with self.subTest(dT_over_T_s=shift):
+                charges_fine, charges_coarse = downsample(shift * T_s)
+                np.testing.assert_allclose(
+                    charges_fine,
+                    fine_ref,
+                    rtol=1e-9,
+                    atol=1e-9 * scale,
+                    err_msg="fine charges depend on the reference frame",
+                )
+                np.testing.assert_allclose(
+                    charges_coarse,
+                    coarse_ref,
+                    rtol=1e-9,
+                    atol=1e-9 * scale,
+                    err_msg="coarse charges depend on the reference frame",
+                )
 
     @pytest.mark.backend_mutation
     def test_5(self):
