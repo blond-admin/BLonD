@@ -1097,7 +1097,7 @@ class SemiEmpiricMatcher(MatchingRoutine):
         )
         # averaged like `avg_pot_well`, to which it down-samples
 
-        if not hasattr(self, "_last_potential_well_oversampled"):
+        if not is_filled(lambda: self._last_potential_well_oversampled):
             avg_pot_well_oversampled = potential_well_oversampled
         else:
             avg_pot_well_oversampled = (
