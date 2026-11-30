@@ -77,6 +77,56 @@ class TestAddedCellsHaveIds(BLonDTestCase):
         self.assert_valid_cell_ids(exported)
 
 
+def _code_cell(hide_code: bool, outputs: list) -> dict:
+    return {
+        "cell_type": "code",
+        "execution_count": None,
+        "id": "Abcd",
+        "metadata": {"marimo": {"config": {"hide_code": hide_code}}},
+        "outputs": outputs,
+        "source": 'mo.md(f"""| a | {b} |""")',
+    }
+
+
+def _display(data: dict) -> dict:
+    return {"data": data, "metadata": {}, "output_type": "display_data"}
+
+
+class TestInlineHiddenMarkdownCells(BLonDTestCase):
+    """nbsphinx ignores hide_code, so hidden mo.md cells must lose code."""
+
+    def inline(self, cell: dict) -> dict:
+        exported = {"cells": [cell]}
+        update_notebook_outputs.inline_hidden_markdown_cells(exported)
+        return exported["cells"][0]
+
+    def test_hidden_markdown_cell_becomes_markdown(self):
+        markdown = ["| a | 1 |\n", "With $x = 1$."]
+        cell = self.inline(
+            _code_cell(True, [_display({"text/markdown": markdown})])
+        )
+        self.assertEqual(cell["cell_type"], "markdown")
+        self.assertEqual(cell["source"], markdown)
+        self.assertEqual(cell["id"], "Abcd")
+        self.assertNotIn("outputs", cell)
+        self.assertNotIn("execution_count", cell)
+
+    def test_visible_markdown_cell_is_kept(self):
+        original = _code_cell(False, [_display({"text/markdown": "x"})])
+        self.assertEqual(self.inline(json.loads(json.dumps(original))),
+                         original)  # fmt: skip
+
+    def test_hidden_cell_with_other_output_is_kept(self):
+        original = _code_cell(True, [_display({"image/png": "abc"})])
+        self.assertEqual(self.inline(json.loads(json.dumps(original))),
+                         original)  # fmt: skip
+
+    def test_hidden_cell_without_output_is_kept(self):
+        original = _code_cell(True, [])
+        self.assertEqual(self.inline(json.loads(json.dumps(original))),
+                         original)  # fmt: skip
+
+
 class TestSourceHash(BLonDTestCase):
     def test_ignores_line_endings(self):
         """A CRLF checkout (git autocrlf) must not look like a new source."""
@@ -112,6 +162,18 @@ class TestCachedNotebooks(BLonDTestCase):
                 ids = [cell.get("id") for cell in notebook["cells"]]
                 self.assertNotIn(None, ids)
                 self.assertEqual(len(ids), len(set(ids)))
+
+    def test_no_hidden_markdown_cell_shows_its_code(self):
+        for name in update_notebook_outputs.NOTEBOOKS:
+            cached = update_notebook_outputs.cache_path(_REPO_ROOT / name)
+            notebook = json.loads(cached.read_text(encoding="utf-8"))
+            with self.subTest(notebook=name):
+                self.assertFalse(
+                    any(
+                        update_notebook_outputs.is_hidden_markdown_cell(cell)
+                        for cell in notebook["cells"]
+                    )
+                )
 
 
 if __name__ == "__main__":

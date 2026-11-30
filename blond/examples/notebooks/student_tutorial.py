@@ -295,13 +295,15 @@ def _(
     mo,
     rf_station,
 ):
+    # "3.173e-04" would render as a product with a variable e in LaTeX
+    _eta_mantissa, _eta_exponent = f"{eta:.3e}".split("e")
     mo.md(f"""
     | | BLonD | formula |
     |---|---|---|
     | `dE` after one turn [MeV] | {dE_after_one_turn / 1e6:.6f} | {dE_kick_formula / 1e6:.6f} |
     | `dt` after one turn [ns] | {dt_after_one_turn * 1e9:.6f} | {dt_drift_formula * 1e9:.6f} |
 
-    With $\\eta = {eta:.3e}$ and
+    With $\\eta = {_eta_mantissa} \\times 10^{{{int(_eta_exponent)}}}$ and
     $f_\\mathrm{{rf}} = \\omega_\\mathrm{{rf}} / 2\\pi =
     {rf_station.omega_rf / 2 / 3.141592653589793 / 1e6:.3f}$ MHz.
     That is all BLonD does on every turn: kick, drift, repeat.

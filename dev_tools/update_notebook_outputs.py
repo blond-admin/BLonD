@@ -177,6 +177,66 @@ def add_rerun_hint(exported: dict, notebook: Path) -> None:
     )
 
 
+def is_hidden_markdown_cell(cell: dict) -> bool:
+    """
+    Return whether a cell is a ``hide_code`` marimo cell showing markdown.
+
+    marimo exports a static ``mo.md`` cell as a markdown cell, but one
+    that depends on other cells (e.g. an f-string) as a code cell whose
+    only output is the rendered markdown.
+
+    Parameters
+    ----------
+    cell
+        Cell of a parsed ``.ipynb``.
+
+    Returns
+    -------
+    is_hidden_markdown
+        True for a code cell marked ``hide_code`` whose outputs are all
+        ``text/markdown`` only.
+    """
+    marimo_config = cell["metadata"].get("marimo", {}).get("config", {})
+    outputs = cell.get("outputs", [])
+    return (
+        cell["cell_type"] == "code"
+        and marimo_config.get("hide_code", False)
+        and len(outputs) > 0
+        and all(set(output.get("data", {})) == {"text/markdown"}
+                for output in outputs)
+    )  # fmt: skip
+
+
+def inline_hidden_markdown_cells(exported: dict) -> None:
+    """
+    Turn hidden marimo markdown cells into plain markdown cells.
+
+    nbsphinx ignores marimo's ``hide_code`` (and the ``source_hidden`` /
+    ``remove-input`` markers marimo exports with it), so the docs page
+    would show the ``mo.md(f"...")`` code next to its output. Such a cell
+    is replaced by a markdown cell holding its rendered output, the same
+    form marimo already uses for static ``mo.md`` cells.
+
+    Parameters
+    ----------
+    exported
+        Parsed ``.ipynb``, modified in place.
+    """
+    for index, cell in enumerate(exported["cells"]):
+        if not is_hidden_markdown_cell(cell):
+            continue
+        source = []
+        for output in cell["outputs"]:
+            markdown = output["data"]["text/markdown"]
+            source += [markdown] if isinstance(markdown, str) else markdown
+        exported["cells"][index] = {
+            "cell_type": "markdown",
+            "id": cell["id"],
+            "metadata": cell["metadata"],
+            "source": source,
+        }
+
+
 def add_hide_code_style(exported: dict) -> None:
     """
     Insert CSS that hides the code cells of the notebook's docs page.
@@ -223,6 +283,7 @@ def export_notebook(notebook: Path, hide_code: bool) -> None:
     text = convert_marimo_math(target.read_text(encoding="utf-8"), target)
     exported = json.loads(text)
     exported["metadata"][SOURCE_HASH_KEY] = source_hash(notebook)
+    inline_hidden_markdown_cells(exported)
     if hide_code:
         add_hide_code_style(exported)
     add_rerun_hint(exported, notebook)
