@@ -59,6 +59,11 @@ HIDE_CODE_STYLE = (
     "div.nboutput.container div.prompt { display: none; }</style>"
 )
 
+# Ids of the cells this script inserts. nbformat >= 4.5 requires an id on
+# every cell; marimo's own ids are four letters, so these cannot collide.
+RERUN_HINT_CELL_ID = "blond-rerun-hint"
+HIDE_CODE_CELL_ID = "blond-hide-code"
+
 
 def cache_path(notebook: Path) -> Path:
     """
@@ -81,6 +86,9 @@ def source_hash(notebook: Path) -> str:
     """
     Return the SHA-256 hex digest of a notebook source.
 
+    Line endings are normalised to LF first, so a Windows checkout with
+    ``core.autocrlf`` hashes the same as the LF content stored in git.
+
     Parameters
     ----------
     notebook
@@ -91,7 +99,8 @@ def source_hash(notebook: Path) -> str:
     digest
         Hex digest of the file contents.
     """
-    return hashlib.sha256(notebook.read_bytes()).hexdigest()
+    content = notebook.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(content).hexdigest()
 
 
 def convert_marimo_math(text: str, target: Path) -> str:
@@ -158,11 +167,35 @@ def add_rerun_hint(exported: dict, notebook: Path) -> None:
         0,
         {
             "cell_type": "raw",
+            "id": RERUN_HINT_CELL_ID,
             "metadata": {
                 "raw_mimetype": "text/plain",
                 "blond_rerun_hint": True,
             },
             "source": hint,
+        },
+    )
+
+
+def add_hide_code_style(exported: dict) -> None:
+    """
+    Insert CSS that hides the code cells of the notebook's docs page.
+
+    nbsphinx can only hide whole cells (output included), so the code is
+    hidden with page-local CSS instead.
+
+    Parameters
+    ----------
+    exported
+        Parsed ``.ipynb``, modified in place.
+    """
+    exported["cells"].insert(
+        0,
+        {
+            "cell_type": "raw",
+            "id": HIDE_CODE_CELL_ID,
+            "metadata": {"raw_mimetype": "text/html"},
+            "source": HIDE_CODE_STYLE,
         },
     )
 
@@ -191,16 +224,7 @@ def export_notebook(notebook: Path, hide_code: bool) -> None:
     exported = json.loads(text)
     exported["metadata"][SOURCE_HASH_KEY] = source_hash(notebook)
     if hide_code:
-        # nbsphinx can only hide whole cells (output included), so the
-        # code is hidden with page-local CSS instead
-        exported["cells"].insert(
-            0,
-            {
-                "cell_type": "raw",
-                "metadata": {"raw_mimetype": "text/html"},
-                "source": HIDE_CODE_STYLE,
-            },
-        )
+        add_hide_code_style(exported)
     add_rerun_hint(exported, notebook)
     target.write_text(
         json.dumps(exported, indent=1, ensure_ascii=False) + "\n",
