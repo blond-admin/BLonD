@@ -61,6 +61,40 @@ class TestStudentTutorial(BLonDTestCase):
             0.9 * self.defs["Q_s_measured"],
         )
 
+    def test_single_harmonic_stable_fixed_point_is_phi_s(self):
+        stable, unstable = self.defs["fixed_points_single_harmonic"]
+        self.assertEqual(len(stable), 1)
+        self.assertEqual(len(unstable), 1)
+        rf_station = self.defs["rf_station"]
+        energy_gain = self.defs["energy_gain_per_turn"]
+        voltage = self.defs["RF_VOLTAGE"]
+        # above transition: phi_s = pi - arcsin(dE / qV)
+        phi_s = np.pi - np.arcsin(energy_gain / voltage)
+        phase = rf_station.omega_rf * stable[0] + rf_station.phi_rf
+        self.assertAlmostEqual(
+            np.angle(np.exp(1j * (phase - phi_s))), 0.0, places=3
+        )
+
+    def test_double_harmonic_has_two_stable_fixed_points(self):
+        stable, unstable = self.defs["fixed_points_double_harmonic"]
+        self.assertEqual(len(stable), 2)
+        self.assertEqual(len(unstable), 2)
+
+    def test_stable_and_unstable_exchange_at_transition(self):
+        find_fixed_points = self.defs["find_fixed_points"]
+        dt = self.defs["dt_one_rf_period"]
+        energy_kick = self.defs["energy_kick_double_harmonic"]
+        energy_gain = self.defs["energy_gain_per_turn"]
+        eta = self.defs["eta"]
+        stable_above, unstable_above = find_fixed_points(
+            dt, energy_kick, energy_gain, eta
+        )
+        stable_below, unstable_below = find_fixed_points(
+            dt, energy_kick, energy_gain, -eta
+        )
+        np.testing.assert_array_equal(stable_below, unstable_above)
+        np.testing.assert_array_equal(unstable_below, stable_above)
+
     def test_phi_rf_design_moves_the_bucket(self):
         t_rf = self.defs["t_rf"]
         for measured, expected in self.defs["bucket_centres"]:

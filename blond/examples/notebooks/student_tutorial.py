@@ -624,11 +624,194 @@ def _(mo):
     - `phi_rf` is the phase the RF station **actually uses**:
       `phi_rf_design` plus any correction from a feedback. Without feedbacks,
       as in this tutorial, both are equal.
-    - $\phi_s$ is the RF phase the **synchronous particle sees**. You do not
-      set it: BLonD computes it from the energy the RF must provide each turn
-      and from which side of transition the beam is on.
+    - $\phi_s$, the **synchronous phase**, is the RF phase at which a
+      particle with `dE = 0` gains exactly the energy the reference gains.
+      You do not set it: BLonD computes it from the energy the RF must
+      provide each turn and from which side of transition the beam is on.
+      $\phi_s$ is a **single-harmonic** concept, as the next section
+      explains.
 
-    The synchronous particle arrives when the RF phase equals $\phi_s$:
+    ### Fixed points: where the RF matches the magnets
+
+    The magnetic cycle fixes the reference energy on every turn, so the
+    magnets set an energy gain per turn $\Delta E_\mathrm{ref}$. A particle
+    with `dE = 0` keeps `dE = 0` only if the RF gives it exactly this
+    energy. It then also keeps its `dt`, because the drift only shifts
+    particles with `dE ≠ 0`. Such a point in phase space is a
+    **fixed point**:
+
+    $$q V(dt_\mathrm{fp}) = \Delta E_\mathrm{ref},
+    \qquad dE_\mathrm{fp} = 0,$$
+
+    where $V(dt)$ is the **total** RF voltage, the sum over all harmonics.
+    To find all fixed points, draw $qV(dt)$ over one RF period together with
+    the horizontal line $\Delta E_\mathrm{ref}$; every intersection is one.
+    If the line lies above the maximum of $qV$, there is no fixed point: the
+    RF cannot keep up with the magnets and no particle is accelerated.
+
+    Whether a fixed point is **stable** depends on the slope of the voltage
+    there. Close to the fixed point, the kick and the drift from Step 1
+    become
+
+    $$\Delta(dE) \approx q V'(dt_\mathrm{fp})\,(dt - dt_\mathrm{fp}),
+    \qquad
+    \Delta(dt) = T\, \frac{\eta}{\beta^2 E}\, dE.$$
+
+    A particle that arrives late must lose energy above transition
+    ($\eta > 0$) to arrive earlier on the next turns, and gain energy below
+    transition ($\eta < 0$). So a fixed point is stable if
+    $\eta\, V'(dt_\mathrm{fp}) < 0$, and unstable otherwise. Particles
+    oscillate around the stable fixed points; the separatrices that bound
+    the buckets run through the unstable ones.
+
+    With one harmonic, $qV = qV_0 \sin(\omega_\mathrm{rf}\, dt +
+    \phi_\mathrm{rf})$ crosses the line twice per RF period: one stable and
+    one unstable fixed point. The stable one is at the synchronous phase,
+    $\sin\phi_s = \Delta E_\mathrm{ref} / (qV_0)$, on the falling slope
+    above transition and on the rising slope below. With more harmonics,
+    there can be **several** stable fixed points per period, and none of
+    them needs to be at $\phi_s$. Let us draw an illustrative energy gain
+    of 1 MeV per turn for one harmonic, and for the same harmonic plus a
+    second harmonic ($2h$) of equal voltage:
+    """)
+    return
+
+
+@app.cell
+def _(RF_VOLTAGE, eta, np, plt, proton, rf_station):
+    def find_fixed_points(dt, energy_kick, energy_gain_per_turn, eta):
+        """
+        Arrival times where the RF gives the reference's energy gain.
+
+        Parameters
+        ----------
+        dt
+            Increasing arrival times, in [s].
+        energy_kick
+            RF energy kick q V(dt) at these arrival times, in [eV].
+        energy_gain_per_turn
+            Energy the reference gains per turn, set by the magnets,
+            in [eV].
+        eta
+            Phase slip factor; its sign decides which fixed points are
+            stable.
+
+        Returns
+        -------
+        stable
+            Arrival times of the stable fixed points, in [s].
+        unstable
+            Arrival times of the unstable fixed points, in [s].
+        """
+        _net_kick = energy_kick - energy_gain_per_turn
+        _left = np.nonzero(np.sign(_net_kick[:-1]) != np.sign(_net_kick[1:]))[
+            0
+        ]
+        _right = _left + 1
+        _slope = (_net_kick[_right] - _net_kick[_left]) / (
+            dt[_right] - dt[_left]
+        )
+        _dt_crossing = dt[_left] - _net_kick[_left] / _slope
+        _is_stable = eta * _slope < 0
+        return _dt_crossing[_is_stable], _dt_crossing[~_is_stable]
+
+    energy_gain_per_turn = 1e6  # [eV], illustrative
+    _omega_rf = rf_station.omega_rf
+    dt_one_rf_period = np.linspace(0, 2 * np.pi / _omega_rf, 2001)
+    energy_kick_single_harmonic = (
+        proton.charge
+        * RF_VOLTAGE
+        * np.sin(_omega_rf * dt_one_rf_period + rf_station.phi_rf)
+    )
+    energy_kick_double_harmonic = energy_kick_single_harmonic + (
+        proton.charge
+        * RF_VOLTAGE
+        * np.sin(2 * _omega_rf * dt_one_rf_period + np.pi)
+    )
+    fixed_points_single_harmonic = find_fixed_points(
+        dt_one_rf_period,
+        energy_kick_single_harmonic,
+        energy_gain_per_turn,
+        eta,
+    )
+    fixed_points_double_harmonic = find_fixed_points(
+        dt_one_rf_period,
+        energy_kick_double_harmonic,
+        energy_gain_per_turn,
+        eta,
+    )
+
+    _fig, _axes = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
+    for _ax, _title, _energy_kick, (_stable, _unstable) in (
+        (
+            _axes[0],
+            "one harmonic",
+            energy_kick_single_harmonic,
+            fixed_points_single_harmonic,
+        ),
+        (
+            _axes[1],
+            "two harmonics ($h$ and $2h$)",
+            energy_kick_double_harmonic,
+            fixed_points_double_harmonic,
+        ),
+    ):
+        _ax.plot(dt_one_rf_period * 1e9, _energy_kick / 1e6, label="$qV(dt)$")
+        _ax.axhline(
+            energy_gain_per_turn / 1e6,
+            color="gray",
+            linestyle="--",
+            label=r"$\Delta E_\mathrm{ref}$ from the magnets",
+        )
+        _ax.plot(
+            _stable * 1e9,
+            np.full(len(_stable), energy_gain_per_turn / 1e6),
+            "o",
+            color="tab:green",
+            label="stable fixed point",
+        )
+        _ax.plot(
+            _unstable * 1e9,
+            np.full(len(_unstable), energy_gain_per_turn / 1e6),
+            "x",
+            color="tab:red",
+            markersize=9,
+            markeredgewidth=2,
+            label="unstable fixed point",
+        )
+        _ax.set_title(f"{_title}, above transition")
+        _ax.set_xlabel("dt [ns]")
+    _axes[0].set_ylabel("energy kick per turn [MeV]")
+    _axes[1].legend(loc="lower left", fontsize="small")
+    plt.tight_layout()
+    plt.gca()
+    return (
+        dt_one_rf_period,
+        energy_gain_per_turn,
+        energy_kick_double_harmonic,
+        find_fixed_points,
+        fixed_points_double_harmonic,
+        fixed_points_single_harmonic,
+    )
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    The second harmonic turns one bucket per RF period into two, each with
+    its own stable fixed point. A single number $\phi_s$ cannot describe
+    this. The same happens during RF manipulations such as bunch splitting,
+    where the voltages of several harmonics change over many turns: fixed
+    points appear and disappear in pairs, one stable and one unstable, when
+    the line touches a maximum or minimum of $qV$. So for more than one
+    harmonic, speak of the **stable fixed points**, not of $\phi_s$.
+    (`calc_phi_s_main_harmonic` exists, but it only uses the main harmonic
+    and ignores the others.)
+
+    ### Where the bucket sits
+
+    For the single-harmonic station of this tutorial, the stable fixed point
+    is where the RF phase equals $\phi_s$:
 
     $$\omega_\mathrm{rf}\, dt_s + \phi_\mathrm{rf} = \phi_s
     \quad\Rightarrow\quad
@@ -709,9 +892,15 @@ def _(mo):
     the transition energy $\gamma = \gamma_t$. Below transition ($\eta < 0$),
     a particle with more energy goes around faster and arrives earlier; above
     transition ($\eta > 0$), it arrives later, because its longer orbit
-    outweighs its higher speed. To stay stable, the synchronous particle must
-    sit on the opposite slope of the RF wave. Without acceleration,
-    $\phi_s = 0$ below transition and $\phi_s = \pi$ above it.
+    outweighs its higher speed. The stability condition
+    $\eta\, V'(dt_\mathrm{fp}) < 0$ from above therefore flips: **at
+    transition, the stable and unstable fixed points exchange roles.** The
+    intersections in the figure stay where they are, but every green dot
+    becomes a red cross and vice versa. A beam that crosses transition must
+    have its RF phase moved quickly (a *phase jump*) onto the opposite slope,
+    or it ends up sitting at unstable fixed points. For a single harmonic
+    without acceleration, the stable fixed point is at $\phi_s = 0$ below
+    transition and at $\phi_s = \pi$ above it.
 
     **Change it and see:** the LHC at a total energy of 40 GeV
     ($\gamma \approx 43 < \gamma_t \approx 56$) is below transition.
