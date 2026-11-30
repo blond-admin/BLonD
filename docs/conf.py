@@ -353,6 +353,9 @@ nitpick_ignore_regex = [
     (r"py:.*", r"cupy\..*"),
     # numpy's private typing internals leak through generic type aliases.
     (r"py:.*", r"numpy\._typing.*"),
+    # numpy.typing.NDArray is a type alias, listed as ``py:data`` in numpy's
+    # inventory, but type hints request it as ``py:class``.
+    (r"py:class", r"numpy\.typing\.NDArray.*"),
     # numpy scalar types are not exposed as cross-reference targets.
     (r"py:.*", r"numpy\.(float|complex|int|uint)\d+"),
     # matplotlib's canonical (private) class paths are not in its inventory;
