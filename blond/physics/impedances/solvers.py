@@ -75,12 +75,6 @@ class InductiveImpedanceSolver(WakeFieldSolver):
     _turn_counter: InitialisedInternally[DynamicParameter] = (
         InitialisedInternally(SetBy.SIMULATION)
     )
-    _parent_wakefield: InitialisedInternally[WakeField] = (
-        InitialisedInternally(SetBy.SIMULATION)
-    )
-    _simulation: InitialisedInternally[Simulation] = InitialisedInternally(
-        SetBy.SIMULATION
-    )
 
     def __init__(self):
         super().__init__()
@@ -97,11 +91,23 @@ class InductiveImpedanceSolver(WakeFieldSolver):
             `Simulation` context manager.
         parent_wakefield
             Wakefield that this solver affiliated to.
+
+        Raises
+        ------
+        TypeError
+            If a source is no `InductiveImpedance`.
         """
         self._parent_wakefield = parent_wakefield
-        assert all(
-            isinstance(o, InductiveImpedance) for o in parent_wakefield.sources
-        )
+        others = [
+            type(source).__name__
+            for source in parent_wakefield.sources
+            if not isinstance(source, InductiveImpedance)
+        ]
+        if others:
+            raise TypeError(
+                "`InductiveImpedanceSolver` only accepts `InductiveImpedance`"
+                f" sources, but got {others}."
+            )
         impedances: tuple[InductiveImpedance, ...] = parent_wakefield.sources
         self._Z_over_n = float(sum(o.Z_over_n for o in impedances))
         self._turn_counter = simulation.turn_counter
@@ -174,9 +180,6 @@ class PeriodicFreqSolver(WakeFieldSolver):
     around the synchrotron takes ( long profiles).
     """
 
-    _parent_wakefield: InitialisedInternally[WakeField] = (
-        InitialisedInternally(SetBy.SIMULATION)
-    )
     _n_time: InitialisedInternally[int] = InitialisedInternally(
         SetBy.SIMULATION
     )
@@ -185,9 +188,6 @@ class PeriodicFreqSolver(WakeFieldSolver):
     )
     _freq_y: InitialisedInternally[NumpyArray] = InitialisedInternally(
         SetBy.RUN_SIMULATION
-    )
-    _simulation: InitialisedInternally[Simulation] = InitialisedInternally(
-        SetBy.SIMULATION
     )
 
     def __init__(
@@ -369,8 +369,9 @@ class PeriodicFreqSolver(WakeFieldSolver):
                 self._freq_y += backend.array(freq_y, dtype=backend.complex)
                 # potentially on gpu
             else:
-                raise Exception(
-                    "Can only accept impedance that support `FreqDomain`"
+                raise TypeError(
+                    "Can only accept impedance that support `FreqDomain`,"
+                    f" but got {type(source).__name__}."
                 )
         # Factor relating Fourier transform and DFT
         self._freq_y /= self._parent_wakefield.profile.hist_step
@@ -468,14 +469,8 @@ class TimeDomainFftSolver(WakeFieldSolver):
     the synchrotron revolution time (short profiles).
     """
 
-    _parent_wakefield: InitialisedInternally[WakeField] = (
-        InitialisedInternally(SetBy.SIMULATION)
-    )
     _impedance_from_wake_y: InitialisedInternally[NumpyArray] = (
         InitialisedInternally(SetBy.RUN_SIMULATION)
-    )
-    _simulation: InitialisedInternally[Simulation] = InitialisedInternally(
-        SetBy.SIMULATION
     )
 
     def __init__(
@@ -589,8 +584,9 @@ class TimeDomainFftSolver(WakeFieldSolver):
                     dtype=backend.complex,
                 )
             else:
-                raise Exception(
-                    "Can only accept impedance that support `TimeDomain`"
+                raise TypeError(
+                    "Can only accept impedance that support `TimeDomain`,"
+                    f" but got {type(source).__name__}."
                 )
 
         self._impedance_from_wake_y_needs_update = False
@@ -655,12 +651,6 @@ class SingleTurnResonatorConvolutionSolver(WakeFieldSolver):
         InitialisedInternally(SetBy.SIMULATION)
     )
     _wake_function_time: InitialisedInternally[NumpyArray] = (
-        InitialisedInternally(SetBy.SIMULATION)
-    )
-    _simulation: InitialisedInternally[Simulation] = InitialisedInternally(
-        SetBy.SIMULATION
-    )
-    _parent_wakefield: InitialisedInternally[WakeField] = (
         InitialisedInternally(SetBy.SIMULATION)
     )
 
@@ -815,12 +805,6 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         SetBy.SIMULATION
     )
     _maximum_storage_time: InitialisedInternally[float] = (
-        InitialisedInternally(SetBy.SIMULATION)
-    )
-    _simulation: InitialisedInternally[Simulation] = InitialisedInternally(
-        SetBy.SIMULATION
-    )
-    _parent_wakefield: InitialisedInternally[WakeField] = (
         InitialisedInternally(SetBy.SIMULATION)
     )
 
@@ -1149,14 +1133,8 @@ class ContinuousMultiTurnTimeDomainSolver(WakeFieldSolver):
     representation of the last turn.
     """
 
-    _parent_wakefield: InitialisedInternally[WakeField] = (
-        InitialisedInternally(SetBy.SIMULATION)
-    )
     _wake_kernel: InitialisedInternally[NumpyArray | CupyArray] = (
         InitialisedInternally(SetBy.SIMULATION)
-    )
-    _simulation: InitialisedInternally[Simulation] = InitialisedInternally(
-        SetBy.SIMULATION
     )
 
     def __init__(self, n_turns: int) -> None:
@@ -1173,7 +1151,7 @@ class ContinuousMultiTurnTimeDomainSolver(WakeFieldSolver):
         for source in self._parent_wakefield.sources:
             source: TimeDomain  # type hint what what we expect
             if not hasattr(source, "get_wake"):
-                raise AttributeError(
+                raise TypeError(
                     f"The {source=} should implement `TimeDomain.get_wake`."
                 )
 
@@ -1309,6 +1287,12 @@ class MultiPoleSparseSolve(WakeFieldSolver):
     """
     Solver that uses a vector-fitted pole-residue model to calculate the induced voltage.
 
+    Attributes
+    ----------
+    last_reference_time
+        Reference time of the beam at the previous call, in [s]. The pole
+        states are advanced by the time passed since then.
+
     See Also
     --------
     blond.physics.impedances.base.SupportsVectorFittedModel : Interface for wakefield sources that can provide the poles and residues this solver consumes.
@@ -1323,9 +1307,6 @@ class MultiPoleSparseSolve(WakeFieldSolver):
     _profile: InitialisedInternally[
         EquidistantMultiProfile | StaticProfile
     ] = InitialisedInternally(SetBy.SIMULATION)
-    _parent_wakefield: InitialisedInternally[WakeField] = (
-        InitialisedInternally(SetBy.SIMULATION)
-    )
     _voltage: InitialisedInternally[NumpyArray | CupyArray] = (
         InitialisedInternally(SetBy.RUN_SIMULATION)
     )

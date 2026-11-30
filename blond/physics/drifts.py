@@ -28,8 +28,8 @@ from blond.core.base import (
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
 from blond.generals.late_init import (
     AssignedDuringTracking,
+    LateUserInput,
     SetBy,
-    ToBeDefined,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -178,6 +178,12 @@ class DriftSimple(DriftBaseClass, Schedulable, HasSymbolicHamiltonian):
         Additional keyword arguments for method
         resolution order of inheriting elements.
 
+    Attributes
+    ----------
+    momentum_compaction_factor
+        Momentum compaction factor of this drift section. Can be
+        scheduled.
+
     See Also
     --------
     DriftExact : Full slip and exact delta (most complete, slowest).
@@ -189,7 +195,7 @@ class DriftSimple(DriftBaseClass, Schedulable, HasSymbolicHamiltonian):
     _last_eta_0: AssignedDuringTracking[float] = AssignedDuringTracking(
         SetBy.RUN_SIMULATION
     )
-    momentum_compaction_factor: ToBeDefined[float] = ToBeDefined(
+    momentum_compaction_factor: LateUserInput[float] = LateUserInput(
         SetBy.ARGUMENT_OR_SCHEDULE
     )
 

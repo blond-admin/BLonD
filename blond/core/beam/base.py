@@ -16,14 +16,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from blond.core.backends.flags import BeamFlags
 from blond.core.backends.mpi_distributed import distributed_array
 from blond.core.backends.mpi_distributed import helpers as dist_help
 from blond.core.base import Preparable
-from blond.core.beam.flags import BeamFlags
 from blond.core.helpers import int_from_float_with_warning
 from blond.core.ordering import requires
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
-from blond.generals.late_init import SetBy, ToBeDefined, check_filled
+from blond.generals.late_init import LateUserInput, SetBy, check_filled
 
 if TYPE_CHECKING:  # pragma: no cover
     from typing import Any, Literal, Self
@@ -55,10 +55,10 @@ class BeamBaseClass(Preparable, ABC):
         Developer option to allow distributed computing.
     """
 
-    _dE: ToBeDefined[DistributedArray] = ToBeDefined(SetBy.SETUP_BEAM)
-    _dt: ToBeDefined[DistributedArray] = ToBeDefined(SetBy.SETUP_BEAM)
-    _flags: ToBeDefined[DistributedArray] = ToBeDefined(SetBy.SETUP_BEAM)
-    _ids: ToBeDefined[DistributedArray] = ToBeDefined(SetBy.SETUP_BEAM)
+    _dE: LateUserInput[DistributedArray] = LateUserInput(SetBy.SETUP_BEAM)
+    _dt: LateUserInput[DistributedArray] = LateUserInput(SetBy.SETUP_BEAM)
+    _flags: LateUserInput[DistributedArray] = LateUserInput(SetBy.SETUP_BEAM)
+    _ids: LateUserInput[DistributedArray] = LateUserInput(SetBy.SETUP_BEAM)
 
     def __init__(
         self,
@@ -138,10 +138,10 @@ class BeamBaseClass(Preparable, ABC):
                 f"{self.is_distributed=}, {other.is_distributed=}"
             )
 
-        if self.ratio != other.ratio:
+        if self._ratio != other._ratio:
             raise ValueError(
                 "Beams can only be added if they have the same ratio."
-                f"{self.ratio=}, {other.ratio=}"
+                f"{self._ratio=}, {other._ratio=}"
             )
 
         if self.particle_type != other.particle_type:
@@ -226,7 +226,7 @@ class BeamBaseClass(Preparable, ABC):
         new_ids
             The new particle ids.
         """
-        ratio = self.ratio
+        ratio = self._ratio
 
         self._dt = distributed_array.concatenate(self._dt, new_dt)
         self._dE = distributed_array.concatenate(self._dE, new_dE)
@@ -300,7 +300,7 @@ class BeamBaseClass(Preparable, ABC):
 
         See Also
         --------
-        blond.core.beam.flags.BeamFlags: The available flags.
+        blond.core.backends.flags.BeamFlags: The available flags.
         """
         return self._flags
 
@@ -393,6 +393,20 @@ class BeamBaseClass(Preparable, ABC):
     def ratio(self) -> float:
         """Ratio of the intensity vs. the sum of weights."""
         pass
+
+    @property
+    def _ratio(self) -> float:
+        """
+        Real particles per macro-particle, for internal use.
+
+        Returns
+        -------
+        ratio
+            Intensity divided by the number of macro-particles.
+        """
+        # Without weights every macro-particle has weight 1, so the sum
+        # of weights is `common_array_size`.
+        return self.intensity / self.common_array_size
 
     @property
     def particle_type(self) -> ParticleType:

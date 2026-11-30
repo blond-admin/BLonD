@@ -122,8 +122,8 @@ class Simulation(Preparable):
     _magnetic_cycle
         The energy evolution program (read-only property).
     execution_model
-        Strategy driving the per-turn main loop.  Selected from the
-        beams passed to `run_simulation`; assign one to override
+        Strategy driving the per-turn main loop. Selected from the beams
+        passed to `run_simulation`; assign one to override
         that choice.
 
     See Also
@@ -143,6 +143,9 @@ class Simulation(Preparable):
     >>> drift1 = DriftSimple(orbit_length=26658.883)
     >>> sim = Simulation.from_locals(locals())
     """
+
+    # Deprecated alias; reading it in the object walk would warn.
+    skip_find_instances_attributes = ["turn_i"]
 
     execution_model: InitialisedInternally[ExecutionModel] = (
         InitialisedInternally(SetBy.RUN_SIMULATION)
@@ -180,7 +183,7 @@ class Simulation(Preparable):
         warnings.warn(
             "`turn_i` will be removed in future, use `turn_counter` instead!",
             DeprecationWarning,
-            stacklevel=1,
+            stacklevel=2,
         )
         return self.turn_counter
 
@@ -189,7 +192,7 @@ class Simulation(Preparable):
         warnings.warn(
             "`turn_i` will be removed in future, use `turn_counter` instead!",
             DeprecationWarning,
-            stacklevel=1,
+            stacklevel=2,
         )
         self.turn_counter = value
 

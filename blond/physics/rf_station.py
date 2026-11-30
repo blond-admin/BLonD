@@ -34,6 +34,7 @@ from blond.core.base import (
     Schedulable,
 )
 from blond.core.beam.beams import ProbeBeam
+from blond.core.offenders import WeakBackReference, hold_strongly
 from blond.core.ordering import requires
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
 from blond.experimental.physics.kick_pooling import (
@@ -43,8 +44,8 @@ from blond.experimental.physics.kick_pooling import (
 from blond.generals.late_init import (
     AssignedDuringTracking,
     InitialisedInternally,
+    LateUserInput,
     SetBy,
-    ToBeDefined,
 )
 from blond.physics.feedbacks.base import LocalFeedback
 from blond.physics.profiles_sparse import EquidistantMultiProfile
@@ -68,6 +69,21 @@ if TYPE_CHECKING:  # pragma: no cover
     from blond.physics.impedances.base import WakeField
 
 TWOPI_C0 = 2.0 * np.pi * c0
+
+
+class _HeadlessRing:
+    """
+    Stand-in for the `Ring` of an RF station used without simulation.
+
+    Parameters
+    ----------
+    circumference
+        Ring circumference, in [m].
+    """
+
+    def __init__(self, circumference: float) -> None:
+        self.circumference = circumference
+        self.section_lengths = np.array([circumference])
 
 
 class RFManipulationBaseClass(BeamPhysicsRelevant, Schedulable, ABC):
@@ -275,13 +291,13 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
     omega_rf_design: InitialisedInternally[NumpyArray | float] = (
         InitialisedInternally(SetBy.SIMULATION)
     )
-    voltage: ToBeDefined[NumpyArray | float] = ToBeDefined(
+    voltage: LateUserInput[NumpyArray | float] = LateUserInput(
         SetBy.ARGUMENT_OR_SCHEDULE
     )
-    phi_rf_design: ToBeDefined[NumpyArray | float] = ToBeDefined(
+    phi_rf_design: LateUserInput[NumpyArray | float] = LateUserInput(
         SetBy.ARGUMENT_OR_SCHEDULE
     )
-    harmonic: ToBeDefined[NumpyArray | float] = ToBeDefined(
+    harmonic: LateUserInput[NumpyArray | float] = LateUserInput(
         SetBy.ARGUMENT_OR_SCHEDULE
     )
     # Reference-energy change from the most recent ``_track`` call,
@@ -289,6 +305,11 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
     _last_reference_energy_change: AssignedDuringTracking[float] = (
         AssignedDuringTracking(SetBy.RUN_SIMULATION)
     )
+
+    # The ring owns this RF station and the beam feedback, which refers
+    # back to its RF stations; strong references would form cycles
+    _ring = WeakBackReference()
+    _beam_feedback = WeakBackReference()
 
     def __init__(
         self,
@@ -1132,9 +1153,9 @@ class SingleHarmonicRFStation(
 
     # Narrow the inherited descriptors: one harmonic, so scalars. No
     # value, so the base's descriptor still serves the read.
-    voltage: ToBeDefined[float]
-    phi_rf_design: ToBeDefined[float]
-    harmonic: ToBeDefined[float]
+    voltage: LateUserInput[float]
+    phi_rf_design: LateUserInput[float]
+    harmonic: LateUserInput[float]
 
     def __init__(
         self,
@@ -1499,13 +1520,12 @@ class SingleHarmonicRFStation(
             delayed_kick_time_axis=delayed_kick_time_axis,
         )
 
+        # Without a simulation, nothing else owns the stand-in ring
+        hold_strongly(single_harmonic_rf_station, "_ring")
         single_harmonic_rf_station.configure(
             turn_counter=turn_counter,
             magnetic_cycle=magnetic_cycle,
-            ring=SimpleNamespace(
-                circumference=circumference,
-                section_lengths=np.array([circumference]),
-            ),
+            ring=_HeadlessRing(circumference),
         )
 
         single_harmonic_rf_station.configure_run(
@@ -1644,9 +1664,9 @@ class MultiHarmonicRFStation(
 
     # Narrow the inherited descriptors: one entry per harmonic, so
     # arrays. No value, so the base's descriptor still serves the read.
-    voltage: ToBeDefined[NumpyArray]
-    phi_rf_design: ToBeDefined[NumpyArray]
-    harmonic: ToBeDefined[NumpyArray]
+    voltage: LateUserInput[NumpyArray]
+    phi_rf_design: LateUserInput[NumpyArray]
+    harmonic: LateUserInput[NumpyArray]
 
     def __init__(
         self,
@@ -2060,13 +2080,13 @@ class MultiHarmonicRFStation(
             delayed_kick_time_axis=delayed_kick_time_axis,
         )
 
+        # Without a simulation, nothing else owns the stand-in ring and the
+        # beam feedback
+        hold_strongly(multi_harmonic_rf_station, "_ring", "_beam_feedback")
         multi_harmonic_rf_station.configure(
             turn_counter=turn_counter,
             magnetic_cycle=magnetic_cycle,
-            ring=SimpleNamespace(
-                circumference=circumference,
-                section_lengths=np.array([circumference]),
-            ),
+            ring=_HeadlessRing(circumference),
         )
         multi_harmonic_rf_station.configure_run(
             beam=SimpleNamespace(
