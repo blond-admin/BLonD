@@ -240,8 +240,8 @@ def _(mo):
 
     The RF station gives each particle the energy kick
 
-    $$\Delta E_\mathrm{kick} = q V \sin(\omega_\mathrm{rf}\, dt + \phi_\mathrm{rf})
-    - \Delta E_\mathrm{ref},$$
+    $$\Delta E_\mathrm{kick} = q V \sin(\omega_\mathrm{rf}\, dt + \phi_\mathrm{rf}) -
+    \Delta E_\mathrm{ref},$$
 
     where $q$ is the charge in units of $e$ (so $qV$ is in eV), and
     $\Delta E_\mathrm{ref}$ is the energy the reference gains on this turn

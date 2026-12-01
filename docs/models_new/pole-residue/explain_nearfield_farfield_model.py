@@ -649,18 +649,18 @@ def _(mo):
 
     $$(g \ast \mathrm{box})(\tau)
     = \frac{1}{\Delta t}\int_{\tau - \Delta t/2}^{\tau + \Delta t/2} g
-    = \frac{G\!\left(\tau + \tfrac{\Delta t}{2}\right)
-          - G\!\left(\tau - \tfrac{\Delta t}{2}\right)}{\Delta t},
+    = \frac{G\!\left(\tau + \tfrac{\Delta t}{2}\right) -
+          G\!\left(\tau - \tfrac{\Delta t}{2}\right)}{\Delta t},
     \qquad G' = g ,$$
 
     so three box averages are the **third symmetric difference of a third
     antiderivative** $A_3$ (any function with $A_3''' = W$):
 
     $$\overline W(\tau) = \frac{
-          A_3\!\left(\tau + \tfrac32\Delta t\right)
-    - 3\, A_3\!\left(\tau + \tfrac12\Delta t\right)
-    + 3\, A_3\!\left(\tau - \tfrac12\Delta t\right)
-    -     A_3\!\left(\tau - \tfrac32\Delta t\right)}{\Delta t^3} . \tag{4.1}$$
+          A_3\!\left(\tau + \tfrac32\Delta t\right) -
+    3\, A_3\!\left(\tau + \tfrac12\Delta t\right) +
+    3\, A_3\!\left(\tau - \tfrac12\Delta t\right) -
+    A_3\!\left(\tau - \tfrac32\Delta t\right)}{\Delta t^3} . \tag{4.1}$$
 
     The third difference annihilates any globally added polynomial of degree
     two or less, so integration constants are never the obstacle. What
@@ -929,8 +929,8 @@ def _(mo):
     \underbrace{\sum_{j \le i-2} q_j\, \overline W\big((i-j)\Delta t\big)}
     _{\text{far field: geometric}}
     \;+\;
-    \underbrace{q_{i-1}\,\overline W(\Delta t) + q_i\,\overline W(0)
-              + q_{i+1}\,\overline W(-\Delta t)}
+    \underbrace{q_{i-1}\,\overline W(\Delta t) + q_i\,\overline W(0) +
+              q_{i+1}\,\overline W(-\Delta t)}
     _{\text{near field: three taps}} . \tag{5.1}$$
 
     **What is to be solved.** The far-field term is a sum over the entire
