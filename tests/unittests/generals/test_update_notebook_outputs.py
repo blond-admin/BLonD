@@ -152,7 +152,93 @@ class TestSourceHash(BLonDTestCase):
             )
 
 
+_MARK = "​﻿"
+
+
+class TestGitlabSafeInlineMath(BLonDTestCase):
+    """GitLab renders inline $ math only right after a whitespace."""
+
+    def convert(self, markdown: str) -> str:
+        return update_notebook_outputs.gitlab_safe_inline_math(markdown)
+
+    def test_math_after_parenthesis_is_marked(self):
+        self.assertEqual(
+            self.convert(r"above transition ($\eta > 0$) to"),
+            rf"above transition ({_MARK}$\eta > 0$) to",
+        )
+
+    def test_math_after_hyphen_is_marked(self):
+        self.assertEqual(self.convert("low-$Q$ wake"),
+                         f"low-{_MARK}$Q$ wake")  # fmt: skip
+
+    def test_math_starting_a_paragraph_is_marked(self):
+        self.assertEqual(self.convert("Intro.\n\n$x$ is"),
+                         f"Intro.\n\n{_MARK}$x$ is")  # fmt: skip
+
+    def test_math_starting_a_list_item_is_marked(self):
+        self.assertEqual(
+            self.convert("- $\\phi_s$, the phase\n  1. $y$ too"),
+            f"- {_MARK}$\\phi_s$, the phase\n  1. {_MARK}$y$ too",
+        )
+
+    def test_math_after_a_space_is_kept(self):
+        text = r"the phase $\phi_s$ and $x$, $y$."
+        self.assertEqual(self.convert(text), text)
+
+    def test_math_spanning_lines_is_one_formula(self):
+        text = "where $a +\nb$ holds"
+        self.assertEqual(self.convert(text), text)
+
+    def test_display_math_is_kept(self):
+        text = "Text\n\n$$a = b$$\n\nmore"
+        self.assertEqual(self.convert(text), text)
+
+    def test_code_is_kept(self):
+        text = "Run `a=$x$` or\n\n```\nb=$y$\n```\n"
+        self.assertEqual(self.convert(text), text)
+
+    def test_escaped_dollar_is_kept(self):
+        text = r"costs \$5 and (\$6)"
+        self.assertEqual(self.convert(text), text)
+
+    def test_converting_twice_changes_nothing(self):
+        once = self.convert("($x$) and\n- $y$")
+        self.assertEqual(self.convert(once), once)
+
+    def test_applied_to_markdown_cells_only(self):
+        exported = {
+            "cells": [
+                {"cell_type": "markdown", "source": ["($x$)\n", "($y$)"]},
+                {"cell_type": "code", "source": "z = '($x$)'"},
+            ]
+        }
+        update_notebook_outputs.make_markdown_gitlab_safe(exported)
+        # kept as a list of lines, so the cached .ipynb stays diffable
+        self.assertEqual(
+            exported["cells"][0]["source"],
+            [f"({_MARK}$x$)\n", f"({_MARK}$y$)"],
+        )
+        self.assertEqual(exported["cells"][1]["source"], "z = '($x$)'")
+
+
 class TestCachedNotebooks(BLonDTestCase):
+    def test_inline_math_is_gitlab_safe(self):
+        """The committed caches were made with gitlab_safe_inline_math."""
+        for name in update_notebook_outputs.NOTEBOOKS:
+            cached = update_notebook_outputs.cache_path(_REPO_ROOT / name)
+            notebook = json.loads(cached.read_text(encoding="utf-8"))
+            for cell in notebook["cells"]:
+                if cell["cell_type"] != "markdown":
+                    continue
+                source = "".join(cell["source"])
+                with self.subTest(notebook=name, cell=cell["id"]):
+                    self.assertEqual(
+                        update_notebook_outputs.gitlab_safe_inline_math(
+                            source
+                        ),
+                        source,
+                    )
+
     def test_every_cell_has_a_unique_id(self):
         """The committed caches validate without MissingIDFieldWarning."""
         for name in update_notebook_outputs.NOTEBOOKS:

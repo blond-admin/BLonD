@@ -1191,7 +1191,7 @@ def _(Eqn, I_p, eq50, n, step):
 @app.cell
 def _(mo):
     mo.md(r"""
-    ### Far field: $n \ge 2$
+    ### Far field: n ≥ 2
     """)
     return
 

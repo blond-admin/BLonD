@@ -381,7 +381,7 @@ def _(mo):
 
     #### Step 1 — Clip to the Separatrix
 
-    Cells with $\mathcal{H} > \mathcal{H}_\text{sep} \cdot f_\text{cut}$ (outside or near the bucket edge) are replaced by the separatrix value. This hard-clips the density to the stable region. The fraction `hamilton_max` (e.g. 90\% of the separatrix value) controls how close to the edge the distribution is allowed to reach.
+    Cells with $\mathcal H > \mathcal H_\text{sep} \cdot f_\text{cut}$ (outside or near the bucket edge) are replaced by the separatrix value. This hard-clips the density to the stable region. The fraction `hamilton_max` (e.g. 90\% of the separatrix value) controls how close to the edge the distribution is allowed to reach.
     """)
     return
 

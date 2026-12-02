@@ -169,8 +169,8 @@ def _(mo):
     {s^2 + \frac{\omega_r}{Q}\, s + \omega_r^2}\right|_{s = 2\pi i f} .$$
 
     The denominator factorises over a complex-conjugate pole pair,
-    $s^2 + \tfrac{\omega_r}{Q} s + \omega_r^2 = (s - p)(s - p^*)$, partial
-    fractions give $Z(s) = \frac{\rho}{s - p} + \frac{\rho^*}{s - p^*}$, and
+    $s^2 + \tfrac{\omega_r}{Q} s + \omega_r^2 = (s - p)(s - p^{\ast})$, partial
+    fractions give $Z(s) = \frac{\rho}{s - p} + \frac{\rho^{\ast}}{s - p^{\ast}}$, and
     each simple pole transforms back to a causal exponential:
 
     > **Recipe 1 — resonator $\to$ pole, residue, wake**
@@ -188,7 +188,7 @@ def _(mo):
 
     $$W(\tau) \;=\; \frac{\omega_r R_s}{Q}\, e^{-\alpha\tau}
     \left(\cos\bar\omega\tau - \frac{\alpha}{\bar\omega}\sin\bar\omega\tau\right)
-    \Theta(\tau) . \tag{1.1}$$
+    \Theta(\tau) . \qquad (1.1)$$
 
     Three remarks that carry through the rest:
 
@@ -313,7 +313,7 @@ def _(mo):
     \overline W = W \ast B_2, \qquad
     B_2 \;=\;
     \underbrace{\mathrm{box} \ast \mathrm{box}}_{\text{tent: source}}
-    \ast \underbrace{\mathrm{box}}_{\text{readout}} . \tag{2.1}$$
+    \ast \underbrace{\mathrm{box}}_{\text{readout}} . \qquad (2.1)$$
 
     $B_2$ is the quadratic B-spline. The index is its polynomial *degree*,
     not the number of boxes: $B_n = \mathrm{box}^{\ast(n+1)}$ — $B_0$ is the
@@ -327,7 +327,7 @@ def _(mo):
     \tfrac34 - v^2, & |v| \le \tfrac12,\\[3pt]
     \tfrac12\left(\tfrac32 - |v|\right)^{2}, & \tfrac12 < |v| \le \tfrac32,\\[3pt]
     0, & \text{otherwise.}
-    \end{cases} \tag{2.2}$$
+    \end{cases} \qquad (2.2)$$
 
     Three remarks to keep the picture straight:
 
@@ -420,7 +420,7 @@ def _(mo):
     \;=\; \Delta t \sum_{n} \overline W(n\Delta t)\, e^{-2\pi i f n \Delta t}
     \;\overset{\text{Poisson}}{=}\;
     \sum_{\ell=-\infty}^{\infty} Z\!\left(f + \tfrac{\ell}{\Delta t}\right)
-    \operatorname{sinc}^{k}\!\left(f\Delta t + \ell\right) , \tag{3.1}$$
+    \operatorname{sinc}^{k}\!\left(f\Delta t + \ell\right) , \qquad (3.1)$$
 
     in the sense that the model output obeys
     $\widetilde V(f) = Z_\mathrm{eff}(f)\,\tilde q(f)$ with
@@ -660,7 +660,7 @@ def _(mo):
           A_3\!\left(\tau + \tfrac32\Delta t\right) -
     3\, A_3\!\left(\tau + \tfrac12\Delta t\right) +
     3\, A_3\!\left(\tau - \tfrac12\Delta t\right) -
-    A_3\!\left(\tau - \tfrac32\Delta t\right)}{\Delta t^3} . \tag{4.1}$$
+    A_3\!\left(\tau - \tfrac32\Delta t\right)}{\Delta t^3} . \qquad (4.1)$$
 
     The third difference annihilates any globally added polynomial of degree
     two or less, so integration constants are never the obstacle. What
@@ -675,7 +675,7 @@ def _(mo):
     0, & \tau \le 0,
     \end{cases}
     \qquad A_3(\tau) = 2\operatorname{Re}\!\left[\rho\,\varphi_3(\tau)\right] :
-    \tag{4.2}$$
+    \qquad (4.2)$$
 
     the subtracted quadratic is exactly what makes
     $\varphi_3(0) = \varphi_3'(0) = \varphi_3''(0) = 0$, while
@@ -689,7 +689,7 @@ def _(mo):
     $$\overline W(\tau)\Big|_{\tau > \frac32\Delta t}
     = 2\operatorname{Re}\!\left[\rho
     \left(\frac{e^{p\Delta t} - 1}{p\Delta t}\right)^{\!3}
-    e^{\,p\left(\tau - \frac32\Delta t\right)}\right] . \tag{4.3}$$
+    e^{\,p\left(\tau - \frac32\Delta t\right)}\right] . \qquad (4.3)$$
 
     This is forced, not fortunate: once the whole averaging window
     $\left(\tau - \tfrac32\Delta t,\ \tau + \tfrac32\Delta t\right)$ lies in
@@ -931,7 +931,7 @@ def _(mo):
     \;+\;
     \underbrace{q_{i-1}\,\overline W(\Delta t) + q_i\,\overline W(0) +
               q_{i+1}\,\overline W(-\Delta t)}
-    _{\text{near field: three taps}} . \tag{5.1}$$
+    _{\text{near field: three taps}} . \qquad (5.1)$$
 
     **What is to be solved.** The far-field term is a sum over the entire
     history: evaluated directly, $\mathcal O(N)$ multiplications per bin and
