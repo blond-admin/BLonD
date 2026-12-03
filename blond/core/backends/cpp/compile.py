@@ -87,6 +87,17 @@ cpp_files = [
 ]
 cpp_files = [os.path.join(_basepath, f) for f in cpp_files]
 
+#: Flags only the OpenMP library (``libblond_double``) is built with.
+PARALLEL_CFLAGS = ["-fopenmp", "-DPARALLEL", "-D_GLIBCXX_PARALLEL"]
+
+#: Flags only the single-core library (``libblond_double_noOMP``) is built
+#: with. Without ``-fopenmp`` GCC and Clang drop every ``#pragma omp`` line,
+#: ``simd`` included; ``-fopenmp-simd`` honours the ``simd`` pragmas alone,
+#: needs no OpenMP runtime and leaves ``_OPENMP`` undefined. Without it the
+#: pole-residue kernel ran 1.75x slower than the OpenMP library on one
+#: thread.
+SINGLE_CORE_CFLAGS = ["-fopenmp-simd"]
+
 
 def run_compile(command: list[str], libname: str) -> int:
     """
@@ -188,35 +199,11 @@ def compile_cpp_library(  # NOQA:  PLR0915 PLR0912
         "with_fftw_header": with_fftw_header,
         "boost": boost,
     }
-    # EXAMPLE FLAGS: -Ofast -std=c++11 -fopt-info-vec -march=native
-    #                -mfma4 -fopenmp -ftree-vectorizer-verbose=1 '-ffast-math'
-
     libname, compiled_dir, folder = _get_libname(libname, build_options)
 
-    source_cflags = [
-        "-O3",
-        "-std=c++11",
-        "-shared",
-        "-funroll-loops",  # Aggressive loop unrolling
-        "-ftree-vectorize",
-    ]
-    if optimize_for_local_cpu:
-        # CPU-specific; --no-optimize-for-local-cpu keeps the binary portable
-        source_cflags += ["-march=native"]
-    # Some additional warning reporting related flags
-    source_cflags += [
-        "-Wall",
-        "-Wno-unknown-pragmas",
-        # Necessary on windows, as here the M_PI etc.
-        # are not defined by mingw without the flag.
-        "-D_USE_MATH_DEFINES",
-    ]
-
-    # Get boost path
     boost_path = None
     if boost is not None:
         boost_path = os.path.abspath(boost) if boost else ""
-        source_cflags += ["-I", boost_path, "-DBOOST"]
 
     with_fftw = any(
         [
@@ -229,15 +216,6 @@ def compile_cpp_library(  # NOQA:  PLR0915 PLR0912
     )
 
     libs_ = libs.split() if libs else []
-
-    split_flags = flags.split() if flags else []
-
-    loop_flags = {
-        "parallel": source_cflags
-        + ["-fopenmp", "-DPARALLEL", "-D_GLIBCXX_PARALLEL"]
-        + split_flags,
-        "single core": source_cflags + split_flags,
-    }
 
     for parallel, style in zip(
         (False, True), ("single core", "parallel"), strict=True
@@ -255,12 +233,14 @@ def compile_cpp_library(  # NOQA:  PLR0915 PLR0912
             with_fftw_threads=with_fftw_threads,
         )
 
-        cflags, libname_double = _prepare_cflags(
-            cflags=loop_flags[style],
-            compiler=compiler,
-            libname=libname,
-            optimize_for_local_cpu=optimize_for_local_cpu,
+        cflags = get_cflags(
             parallel=parallel,
+            optimize_for_local_cpu=optimize_for_local_cpu,
+            flags=flags,
+            boost=boost,
+        )
+        libname_double = _prepare_libname_double(
+            libname=libname, parallel=parallel
         )
 
         # Report the compilation options
@@ -358,68 +338,107 @@ def _get_libname(
     return libname, compiled_dir, folder
 
 
-def _prepare_cflags(
-    cflags: list[str],
-    compiler: str,
-    libname: str,
-    optimize_for_local_cpu: bool,
+def get_cflags(
     parallel: bool,
-) -> tuple[list[str], str]:
+    optimize_for_local_cpu: bool = True,
+    flags: str = "",
+    boost: str | None = None,
+) -> list[str]:
     """
-    Prepare compiler flags and library names.
+    Return the compiler flags one of the two C++ libraries is built with.
+
+    This is the single source of the flag list: `compile_cpp_library`
+    builds with it, and the performance tools in
+    ``dev_tools/performance_blond3`` compile with it, so an analysis
+    always sees the flags of the real build. FFTW flags, the source
+    files and the output name are not included.
 
     Parameters
     ----------
-    cflags
-        List of compiler flags.
-    compiler
-        The C++ compiler to use.
-    libname
-        Base name of the output library.
-    optimize_for_local_cpu
-        If True, add `-ffast-math` and CPU-specific vectorization flags.
     parallel
-        Whether or not to use parallel compiler.
+        True for the OpenMP library (``libblond_double``), False for the
+        single-core one (``libblond_double_noOMP``).
+    optimize_for_local_cpu
+        If True, add ``-march=native`` and ``-ffast-math``.
+    flags
+        Additional compiler flags as a space-separated string, appended
+        after the built-in ones.
+    boost
+        Path to the Boost library, an empty string for the system
+        default, or None to build without Boost.
 
     Returns
     -------
     cflags
-        Updated compiler flags.
-    libname_double
-        Path to double-precision library.
-    """  # TODO undocumented port from BLOND2
-    parallel_suffix = "" if parallel else "_noOMP"
+        The compiler flags, in the order they are passed.
+    """
+    cflags = [
+        "-O3",
+        "-std=c++11",
+        "-shared",
+        "-funroll-loops",  # Aggressive loop unrolling
+        "-ftree-vectorize",
+    ]
+    if optimize_for_local_cpu:
+        # CPU-specific; --no-optimize-for-local-cpu keeps the binary portable
+        cflags += ["-march=native"]
+    # Some additional warning reporting related flags
+    cflags += [
+        "-Wall",
+        "-Wno-unknown-pragmas",
+        # Necessary on windows, as here the M_PI etc.
+        # are not defined by mingw without the flag.
+        "-D_USE_MATH_DEFINES",
+    ]
+    if boost is not None:
+        boost_path = os.path.abspath(boost) if boost else ""
+        cflags += ["-I", boost_path, "-DBOOST"]
+
+    cflags += PARALLEL_CFLAGS if parallel else SINGLE_CORE_CFLAGS
+    cflags += flags.split() if flags else []
+
     if "posix" in os.name:
         cflags += ["-fPIC"]
-        if optimize_for_local_cpu and "-ffast-math" not in cflags:
-            cflags += ["-ffast-math"]
+    if optimize_for_local_cpu and "-ffast-math" not in cflags:
+        cflags += ["-ffast-math"]
+    return cflags
 
-        root, ext = os.path.splitext(libname)
-        if not ext:
-            ext = ".so"
-        libname_double = os.path.abspath(
-            root + "_double" + parallel_suffix + ext
-        )
 
+def _prepare_libname_double(libname: str, parallel: bool) -> str:
+    """
+    Return the path of the double-precision library to build.
+
+    On Windows, the directory is also put on the DLL search path.
+
+    Parameters
+    ----------
+    libname
+        Base name of the output library, optionally with an extension.
+    parallel
+        Whether this is the OpenMP library.
+
+    Returns
+    -------
+    libname_double
+        Absolute path of the double-precision library.
+    """
+    parallel_suffix = "" if parallel else "_noOMP"
+    if "posix" in os.name:
+        default_ext = ".so"
     elif "win" in sys.platform:
-        # Add optimize-for-local-cpu flags for Windows (same as POSIX)
-        if optimize_for_local_cpu and "-ffast-math" not in cflags:
-            cflags += ["-ffast-math"]
-
-        root, ext = os.path.splitext(libname)
-        if not ext:
-            ext = ".dll"
-
-        libname_double = os.path.abspath(
-            root + "_double" + parallel_suffix + ext
-        )
-
-        directory, _ = os.path.split(libname_double)
-        add_dll_directory_once(directory)
-
+        default_ext = ".dll"
     else:
         raise NameError(f"Unknown operating system: {sys.platform=}")
-    return cflags, str(libname_double)
+
+    root, ext = os.path.splitext(libname)
+    if not ext:
+        ext = default_ext
+    libname_double = os.path.abspath(root + "_double" + parallel_suffix + ext)
+
+    if default_ext == ".dll":
+        directory, _ = os.path.split(libname_double)
+        add_dll_directory_once(directory)
+    return str(libname_double)
 
 
 def _prepare_fftw(

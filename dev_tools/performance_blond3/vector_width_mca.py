@@ -40,6 +40,8 @@ import subprocess
 import sys
 import tempfile
 
+from blond.core.backends.cpp.compile import get_cflags
+
 CPP_DIR = os.path.join(
     os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,21 +52,8 @@ CPP_DIR = os.path.join(
     "cpp",
 )
 
-#: Flags the real build uses, minus the output options.
-BUILD_FLAGS = [
-    "-O3",
-    "-std=c++11",
-    "-funroll-loops",
-    "-ftree-vectorize",
-    "-march=native",
-    "-ffast-math",
-    "-fopenmp",
-    "-DPARALLEL",
-    "-D_GLIBCXX_PARALLEL",
-    "-Wno-unknown-pragmas",
-    "-D_USE_MATH_DEFINES",
-    "-fPIC",
-]
+#: Flags the real OpenMP build uses, minus the output options.
+BUILD_FLAGS = [flag for flag in get_cflags(parallel=True) if flag != "-shared"]
 
 #: Bytes each vector register holds, as doubles.
 ELEMENTS_PER_REGISTER = {"zmm": 8, "ymm": 4, "xmm": 2}

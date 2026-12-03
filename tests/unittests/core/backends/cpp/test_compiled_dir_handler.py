@@ -222,3 +222,42 @@ class TestBuildOptionsValid(BLonDTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBuiltInFlagsChangeCompiledDir(BLonDTestCase):
+    """
+    A change of the built-in compiler flags must select a new directory.
+
+    The built-in flags live in ``compile.py`` (`compile.get_cflags`), not
+    in the build options, so only hashing that file's content makes an
+    existing library stale when they change. Otherwise a user would keep
+    loading a library built with the old flags.
+    """
+
+    def test_single_core_flag_change_changes_dir(self):
+        """Editing the single-core flag list changes the directory."""
+        source_folder = os.path.dirname(os.path.abspath(lc.__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            folders = []
+            for name, flags in (("old", "[]"), ("new", '["-fopenmp-simd"]')):
+                folder = os.path.join(tmp, name)
+                shutil.copytree(
+                    source_folder,
+                    folder,
+                    ignore=shutil.ignore_patterns("compiled", "__pycache__"),
+                )
+                compile_py = os.path.join(folder, "compile.py")
+                with open(compile_py, encoding="utf-8") as file:
+                    source = file.read()
+                source = source.replace(
+                    'SINGLE_CORE_CFLAGS = ["-fopenmp-simd"]',
+                    f"SINGLE_CORE_CFLAGS = {flags}",
+                )
+                with open(compile_py, "w", encoding="utf-8") as file:
+                    file.write(source)
+                folders.append(folder)
+            old_dir, new_dir = (
+                os.path.basename(lc.cpp_compiled_dir(folder))
+                for folder in folders
+            )
+        self.assertNotEqual(old_dir, new_dir)
