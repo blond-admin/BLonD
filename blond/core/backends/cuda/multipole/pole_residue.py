@@ -118,18 +118,23 @@ def wake_from_pole_residue_in_chunks(
     voltage.fill(0)
     # The poles' wake within a tile, summed over all poles, at lags below
     # a tile: Re sum_p rho_p pair_p d_p^lag (the counter-rotation flips of
-    # injection and read-out cancel). Contiguous: `.real` of a complex
-    # array is a strided view, and the kernel reads the raw buffer.
-    pair_factors = cp.where(poles.imag == 0, 1.0, 2.0)
-    lags = cp.arange(_POLE_TILE, dtype=FLOAT)
-    wake = cp.ascontiguousarray(
-        (
-            (residues * pair_factors)[None, :]
-            * cp.exp(lags[:, None] * (poles * bin_dt)[None, :])
+    # injection and read-out cancel). With one block of poles, the kernel
+    # takes it from that block's powers instead (None): that saves these
+    # launches, which dominate a call on a short profile. Contiguous:
+    # `.real` of a complex array is a strided view, and the kernel reads
+    # the raw buffer.
+    wake = None
+    if n_poles > _POLE_BLOCK:
+        pair_factors = cp.where(poles.imag == 0, 1.0, 2.0)
+        lags = cp.arange(_POLE_TILE, dtype=FLOAT)
+        wake = cp.ascontiguousarray(
+            (
+                (residues * pair_factors)[None, :]
+                * cp.exp(lags[:, None] * (poles * bin_dt)[None, :])
+            )
+            .sum(axis=1)
+            .real
         )
-        .sum(axis=1)
-        .real
-    )
     # From CuPy's memory pool, so no allocation after the first call.
     chunk_maps = cp.empty(max(n_chunks - 1, 1) * n_poles * 4, dtype=FLOAT)
 

@@ -146,10 +146,16 @@ class TestChunkedPoleKernel(BLonDTestCase):
                 )
 
     def test_single_pass_matches_python_reference(self) -> None:
+        """More poles than a block holds, and fewer: the kernel then takes
+        the wake within a tile from the block's own powers."""
+        for n_poles in (21, 5):
+            with self.subTest(n_poles=n_poles):
+                self._check_single_pass_against_python(n_poles)
+
+    def _check_single_pass_against_python(self, n_poles: int) -> None:
         from blond.core.backends.python.callables import PythonSpecials
 
         rng = np.random.default_rng(4)
-        n_poles = 21
         poles = -rng.uniform(5e6, 2e9, n_poles) + 1j * rng.uniform(
             1e8, 3e9, n_poles
         )

@@ -11,12 +11,12 @@ Time the tiled CUDA pole-residue kernels against an earlier revision.
 
 Builds ``pole_residue.cuh`` of a baseline revision (``git show``) and of
 the working tree into two standalone cubins, with the flags of
-``blond/core/backends/cuda/compile.py``, and launches both through the
-working tree's wrapper, `wake_from_pole_residue_in_chunks`, so only the
-kernels differ (their arguments must match). The calls alternate,
-baseline then current, and the script prints the median time per call,
-the spread (min-max) and the speedup, plus the largest voltage difference
-between the two, relative to the largest voltage.
+``blond/core/backends/cuda/compile.py``, and launches each through its
+own revision's wrapper, `wake_from_pole_residue_in_chunks` of
+``pole_residue.py``, with the same number of time chunks. The calls
+alternate, baseline then current, and the script prints the median time
+per call, the spread (min-max) and the speedup, plus the largest voltage
+difference between the two, relative to the largest voltage.
 
 The grid is the paper's benchmark grid: 32 bins per bunch, a bunch every
 800 bins, ``bin_dt = 25e-9 / 800``. Every pole count is forced through the
@@ -31,6 +31,7 @@ tiled_pole_kernel_vs_baseline.py --poles 1 4 16 19
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import subprocess
 import tempfile
@@ -45,6 +46,7 @@ REPOSITORY = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..")
 )
 HEADER = "blond/core/backends/cuda/multipole/pole_residue.cuh"
+WRAPPER = "blond/core/backends/cuda/multipole/pole_residue.py"
 DEFAULT_BASELINE = "origin/blonder_feature/pole_residue-direct_inductive_term"
 # compile.py's flags; the arch is added per device
 NVCC_FLAGS = ["--cubin", "-O3", "--use_fast_math", "-maxrregcount", "32"]
@@ -56,8 +58,16 @@ BUNCH_SPACING = 800  # in bins
 BIN_DT = 25e-9 / BUNCH_SPACING  # [s]
 
 
-def build_kernels(header_source: str, folder: str, name: str) -> tuple:
-    """Compile `header_source` alone into a cubin; load its two kernels."""
+def build_launcher(
+    header_source: str, wrapper_source: str, folder: str, name: str
+) -> callable:
+    """
+    Build one revision's kernels and load its wrapper on them.
+
+    Compiles `header_source` alone into a cubin, and loads
+    `wrapper_source` (a ``pole_residue.py``) on it. Returns its
+    `wake_from_pole_residue_in_chunks`.
+    """
     source = os.path.join(folder, f"{name}.cu")
     with open(os.path.join(folder, f"{name}.cuh"), "w") as handle:
         handle.write(header_source)
@@ -71,14 +81,21 @@ def build_kernels(header_source: str, folder: str, name: str) -> tuple:
         + ["-o", cubin, source],
         check=True,
     )
-    module = cp.RawModule(path=cubin)
-    kernels = tuple(
-        module.get_function(kernel)
-        for kernel in ("pole_residue_chunk_maps", "wake_from_pole_residue")
-    )
-    for kernel in kernels:  # loads the cubin now, before it is removed
-        _ = kernel.attributes
-    return kernels
+    # the wrapper takes its kernels from `gpu_module` when it is loaded
+    owner = importlib.import_module("blond.core.backends.cuda.gpu_module")
+    installed = owner.gpu_module
+    owner.gpu_module = cp.RawModule(path=cubin)
+    namespace = {"__name__": f"pole_residue_{name}"}
+    try:
+        exec(
+            compile(wrapper_source, f"{name}/pole_residue.py", "exec"),
+            namespace,
+        )
+    finally:
+        owner.gpu_module = installed
+    for kernel in ("_pole_residue_chunk_maps", "_wake_from_pole_residue"):
+        _ = namespace[kernel].attributes  # loads the cubin before it goes
+    return namespace["wake_from_pole_residue_in_chunks"]
 
 
 def git_show(revision: str, path: str) -> str:
@@ -91,8 +108,14 @@ def git_show(revision: str, path: str) -> str:
     ).stdout
 
 
-def make_inputs(n_bunches: int, n_poles: int, seed: int = 1) -> dict:
-    """Inputs of `wake_from_pole_residue_in_chunks` on the paper grid."""
+def make_inputs(
+    n_bunches: int, n_poles: int, n_chunks: int = 0, seed: int = 1
+) -> dict:
+    """
+    Inputs of `wake_from_pole_residue_in_chunks` on the paper grid.
+
+    `n_chunks` 0 takes the wrapper's choice, `pole_chunk_count`.
+    """
     rng = np.random.default_rng(seed)
     first_bins = BUNCH_SPACING * np.arange(n_bunches)
     offsets = (first_bins[:, None] + np.arange(BINS_PER_BUNCH)).ravel()
@@ -118,53 +141,48 @@ def make_inputs(n_bunches: int, n_poles: int, seed: int = 1) -> dict:
         "bin_dt": BIN_DT,
         "states": cp.zeros(n_poles, dtype=np.complex128),
         "voltage": cp.zeros(n_bins),
-        "n_chunks": pole_residue.pole_chunk_count(n_bins, n_poles),
+        "n_chunks": n_chunks or pole_residue.pole_chunk_count(n_bins, n_poles),
     }
 
 
-def use_kernels(kernels: tuple) -> None:
-    """Point the wrapper at `kernels`, from `build_kernels`."""
-    (
-        pole_residue._pole_residue_chunk_maps,
-        pole_residue._wake_from_pole_residue,
-    ) = kernels
-
-
-def time_calls(inputs: dict, n_calls: int) -> float:
+def time_calls(launcher: callable, inputs: dict, n_calls: int) -> float:
     """Mean time of one call over `n_calls` calls, in seconds."""
     start, stop = cp.cuda.Event(), cp.cuda.Event()
     start.record()
     for _ in range(n_calls):
         inputs["states"].fill(0)
-        pole_residue.wake_from_pole_residue_in_chunks(**inputs)
+        launcher(**inputs)
     stop.record()
     stop.synchronize()
     return cp.cuda.get_elapsed_time(start, stop) * 1e-3 / n_calls
 
 
 def compare(
-    modules: dict, n_bunches: int, n_poles: int, budget: float, repeats: int
+    launchers: dict,
+    n_bunches: int,
+    n_poles: int,
+    n_chunks: int,
+    budget: float,
+    repeats: int,
 ) -> None:
-    """Time the kernel sets alternately on one grid and print one line."""
-    inputs = make_inputs(n_bunches, n_poles)
+    """Time the launchers alternately on one grid and print one line."""
+    inputs = make_inputs(n_bunches, n_poles, n_chunks)
     voltages = {}
-    for name, kernels in modules.items():  # warm up, and the results
-        use_kernels(kernels)
-        time_calls(inputs, 1)
+    for name, launcher in launchers.items():  # warm up, and the results
+        time_calls(launcher, inputs, 1)
         voltages[name] = cp.asnumpy(inputs["voltage"])
-    use_kernels(modules["baseline"])
-    n_calls = max(1, int(budget / max(time_calls(inputs, 1), 1e-6)))
-    times = {name: [] for name in modules}
+    once = time_calls(launchers["baseline"], inputs, 1)
+    n_calls = max(1, int(budget / max(once, 1e-6)))
+    times = {name: [] for name in launchers}
     for _ in range(repeats):  # ABAB...
-        for name, kernels in modules.items():
-            use_kernels(kernels)
-            times[name].append(time_calls(inputs, n_calls))
+        for name, launcher in launchers.items():
+            times[name].append(time_calls(launcher, inputs, n_calls))
     scale = float(np.max(np.abs(voltages["baseline"]))) or 1.0
     difference = (
         float(np.max(np.abs(voltages["current"] - voltages["baseline"])))
         / scale
     )
-    base, current = (np.array(times[name]) for name in modules)
+    base, current = (np.array(times[name]) for name in launchers)
     print(
         f"{n_poles:5d} {n_bunches:7d} {len(inputs['profile']):9d} "
         f"{inputs['n_chunks']:5d} "
@@ -202,16 +220,29 @@ def main() -> None:
         "--budget", type=float, default=0.05, help="seconds per sample"
     )
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument(
+        "--warmup",
+        type=float,
+        default=1.0,
+        help="seconds of calls first, to raise the GPU clocks",
+    )
+    parser.add_argument(
+        "--n-chunks",
+        type=int,
+        default=0,
+        help="time chunks; 0 (default) takes the wrapper's choice",
+    )
     args = parser.parse_args()
 
+    sources = {"baseline": {}, "current": {}}
+    for path in (HEADER, WRAPPER):
+        sources["baseline"][path] = git_show(args.baseline, path)
+        with open(os.path.join(REPOSITORY, path)) as handle:
+            sources["current"][path] = handle.read()
     with tempfile.TemporaryDirectory() as folder:
-        with open(os.path.join(REPOSITORY, HEADER)) as handle:
-            current = handle.read()
-        modules = {
-            "baseline": build_kernels(
-                git_show(args.baseline, HEADER), folder, "baseline"
-            ),
-            "current": build_kernels(current, folder, "current"),
+        launchers = {
+            name: build_launcher(source[HEADER], source[WRAPPER], folder, name)
+            for name, source in sources.items()
         }
     print(f"device: {cp.cuda.runtime.getDeviceProperties(0)['name']}")
     print(f"baseline: {args.baseline}; current: working tree")
@@ -220,12 +251,24 @@ def main() -> None:
         "    current [ms] (min-max)  speedup  max|dV|/max|V|"
     )
     wall = time.perf_counter()
+    warmup = make_inputs(4096, 1)
+    while time.perf_counter() - wall < args.warmup:
+        for launcher in launchers.values():
+            time_calls(launcher, warmup, 10)
+    del warmup
     for n_poles in args.poles:
         for n_bunches in args.bunches:
             n_bins = n_bunches * BINS_PER_BUNCH
             if n_poles * n_bins > args.max_pole_bins:
                 continue
-            compare(modules, n_bunches, n_poles, args.budget, args.repeats)
+            compare(
+                launchers,
+                n_bunches,
+                n_poles,
+                args.n_chunks,
+                args.budget,
+                args.repeats,
+            )
     print(f"wall time: {time.perf_counter() - wall:.1f} s")
 
 
