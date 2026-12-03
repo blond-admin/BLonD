@@ -919,10 +919,10 @@ class TestWakeFromPoleResidue(BLonDTestCase):
     def test_wake_from_pole_residue_pole_counts_around_blocks(self) -> None:
         """Every pole count gives the reference result, full blocks or not.
 
-        Backends process poles in blocks of vector lanes (2, 4, 8, ...
-        poles per vector, up to 64 per block) and pad the last one; counts
-        just below, at and above each size must leave every pole its own
-        recursion and the padding out of the voltage and the states.
+        The C++ backend processes poles in blocks of vector lanes (1, 2 or
+        4 poles per vector, up to 32 per block) and pads the last one;
+        counts just below, at and above each size must leave every pole its
+        own recursion and the padding out of the voltage and the states.
         """
         bin_dt = 1e-9
         n_bunches, bins_per_bunch, spacing = 4, 6, 19
