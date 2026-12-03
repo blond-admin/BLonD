@@ -34,7 +34,6 @@
 #include <vector>
 
 #include "blond_common.h"
-#include "mca_markers.h"
 #include "openmp.h"
 
 // BLOND_OPAQUE(x) hides how `x` was computed from the optimizer, so
@@ -79,14 +78,10 @@ namespace {
 // two 256-bit ones) 4 lanes x 32 poles ran 1-9% faster than 8 x 32 from
 // 16 to 1000 poles, and 8 x 64 won only at 1000 poles (4%). With AVX2,
 // blocks of 16 poles beat 8 and 32 (measured with -march=haswell on the
-// same CPU). Both can be set from the command line, e.g.
-//     blond-compile-cpp --flags="-DBLOND_POLE_LANES=8 -DBLOND_POLE_BLOCK=64"
-// for 512-bit vectors, where two 512-bit FMA ports may make them pay.
-// Compilers without GCC's vector extensions get plain scalars.
+// same CPU). On a CPU with two 512-bit FMA ports, 8 lanes x 64 poles may
+// pay. Compilers without GCC's vector extensions get plain scalars.
 #if defined(__GNUC__)
-#if defined(BLOND_POLE_LANES)
-const int kLanes = BLOND_POLE_LANES;
-#elif defined(__AVX__)
+#if defined(__AVX__)
 const int kLanes = 32 / static_cast<int>(sizeof(real_t));
 #else
 const int kLanes = 16 / static_cast<int>(sizeof(real_t));
@@ -95,9 +90,7 @@ const int kLanes = 16 / static_cast<int>(sizeof(real_t));
 const int kLanes = 1;
 #endif
 
-#if defined(BLOND_POLE_BLOCK)
-const int kBlockPoles = BLOND_POLE_BLOCK;
-#elif defined(__AVX512F__)
+#if defined(__AVX512F__)
 const int kBlockPoles = 32;
 #else
 const int kBlockPoles = 16;
@@ -106,9 +99,9 @@ const int kBlockPoles = 16;
 // Vectors per full block.
 const int kBlockVectors = kBlockPoles / kLanes;
 static_assert(kBlockPoles % kLanes == 0 && kBlockVectors > 0,
-              "BLOND_POLE_BLOCK must be a multiple of BLOND_POLE_LANES");
+              "kBlockPoles must be a multiple of kLanes");
 static_assert((kBlockVectors & (kBlockVectors - 1)) == 0,
-              "BLOND_POLE_BLOCK / BLOND_POLE_LANES must be a power of 2");
+              "kBlockPoles / kLanes must be a power of 2");
 
 // `W` reals in one vector register (GCC and Clang vector extension).
 template <int W> struct LaneVector {
@@ -879,14 +872,11 @@ real_t *run_steps(PoleBlock<V, W> &block, const real_t *kind_steps,
   const Step *step = first;
   while (step != last) {
     for (; step != last && BLOND_LIKELY(step->kind == kOneBin); ++step) {
-      // one bin of one block, as llvm-mca sees it
-      BLOND_MCA_BEGIN_LANES(pole_block_bin, V * W);
       registers.one_bin(step->charge);
       if (kRead && BLOND_LIKELY(step->read)) {
         deposit<kAdd>(vt, registers.read());
         vt++;
       }
-      BLOND_MCA_END_LANES(pole_block_bin, V * W);
     }
     if (step == last) {
       break;
@@ -1711,13 +1701,13 @@ extern "C" void wake_from_pole_residue(
 }
 
 /**
- * Force how `wake_from_pole_residue` splits its calls, for tests and
- * measurements: `n_threads` threads (at most), `n_time_chunks` time
- * chunks (fewer if the time axis has fewer places a chunk can start) and
- * `n_pole_groups` pole groups (at most one per vector of poles and per
- * row of `voltage_threaded`). A zero leaves that choice to the kernel;
- * all zeros restore the automatic split. Not thread-safe: set it while no
- * call runs.
+ * Force how `wake_from_pole_residue` splits its calls, for tests:
+ * `n_threads` threads (at most), `n_time_chunks` time chunks (fewer if
+ * the time axis has fewer places a chunk can start) and `n_pole_groups`
+ * pole groups (at most one per vector of poles and per row of
+ * `voltage_threaded`). A zero leaves that choice to the kernel; all zeros
+ * restore the automatic split. Not thread-safe: set it while no call
+ * runs.
  */
 extern "C" void blond_pole_residue_force_split(const int n_threads,
                                                const int n_time_chunks,

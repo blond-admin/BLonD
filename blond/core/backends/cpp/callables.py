@@ -1036,7 +1036,7 @@ def reload_cpp_backend(  # NOQA: PLR0915
             """
             Force how `wake_from_pole_residue` splits its work.
 
-            For tests and measurements; not part of `Specials`. The kernel
+            For tests; not part of `Specials`. The kernel
             normally chooses per call between time chunks (contiguous
             ranges of bins) and pole groups (contiguous ranges of poles),
             see ``poles.cpp``. Not thread-safe: set it while no kernel
