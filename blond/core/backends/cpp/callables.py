@@ -1104,6 +1104,40 @@ def reload_cpp_backend(  # NOQA: PLR0915
             )
 
         @staticmethod
+        def force_pole_residue_split(
+            n_threads: int = 0,
+            n_time_chunks: int = 0,
+            n_pole_groups: int = 0,
+        ) -> None:
+            """
+            Force how `wake_from_pole_residue` splits its work.
+
+            For tests and measurements; not part of `Specials`. The kernel
+            normally chooses per call between time chunks (contiguous
+            ranges of bins) and pole groups (contiguous ranges of poles),
+            see ``poles.cpp``. Not thread-safe: set it while no kernel
+            runs.
+
+            Parameters
+            ----------
+            n_threads
+                Most threads a call may use; 0 for OpenMP's maximum.
+            n_time_chunks
+                Time chunks; fewer if the time axis offers fewer places
+                for a chunk to start. 0 leaves the split to the kernel,
+                unless `n_pole_groups` is set.
+            n_pole_groups
+                Pole groups, at most one per vector of poles and per row
+                of ``voltage_threaded``. 0 leaves the split to the
+                kernel, unless `n_time_chunks` is set.
+            """
+            _LIBBLOND.blond_pole_residue_force_split(
+                ct.c_int(n_threads),
+                ct.c_int(n_time_chunks),
+                ct.c_int(n_pole_groups),
+            )
+
+        @staticmethod
         def music_track(  # NOQA: D102 inherited from `Specials.music_track`
             beam_dt: NumpyArray,
             beam_dE: NumpyArray,

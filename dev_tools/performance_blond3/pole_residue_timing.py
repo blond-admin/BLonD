@@ -24,6 +24,13 @@ single-core library (``libblond_double_noOMP``, what ``cpp_single_core``
 loads); ``parallel`` uses the OpenMP library with ``--threads`` threads
 (default: OpenMP's default, all of them).
 
+OpenMP reads its environment once, when the library loads, so the wait
+policy and the thread binding are options here: ``--wait-policy``
+defaults to ``passive``, which importing ``blond`` sets unless the user
+chose otherwise, so a call pays for waking the team as it does in a
+simulation; ``--bind close`` pins the threads (``OMP_PROC_BIND=close``,
+``OMP_PLACES=threads``).
+
 The table gives the median time per pole per bin of each variant, its
 spread over the rounds ((max - min) / median), and the speedup, the
 median over rounds of baseline time / candidate time. A call's fixed
@@ -50,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import os
 import statistics
 import sys
 import time
@@ -304,7 +312,20 @@ def main() -> None:
         help="OpenMP threads in the parallel mode. Default: all.",
     )
     parser.add_argument(
-        "--poles", type=int, nargs="+", default=[1, 16, 100, 1000]
+        "--wait-policy",
+        default="passive",
+        choices=["passive", "active", "unset"],
+        help="OMP_WAIT_POLICY; 'unset' leaves libgomp's default. Default: "
+        "passive, as importing blond sets it.",
+    )
+    parser.add_argument(
+        "--bind",
+        default="unset",
+        choices=["unset", "close", "spread"],
+        help="OMP_PROC_BIND, with OMP_PLACES=threads. Default: unset.",
+    )
+    parser.add_argument(
+        "--poles", type=int, nargs="+", default=[1, 4, 16, 100, 1000]
     )
     parser.add_argument(
         "--bunches", type=int, nargs="+", default=[1, 10, 100, 1000, 3000]
@@ -320,6 +341,12 @@ def main() -> None:
     parser.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD_DIR)
     parser.add_argument("--compiler", default="g++")
     args = parser.parse_args()
+    # read by libgomp once, when it loads: before any library is loaded
+    if args.wait_policy != "unset":
+        os.environ["OMP_WAIT_POLICY"] = args.wait_policy
+    if args.bind != "unset":
+        os.environ["OMP_PROC_BIND"] = args.bind
+        os.environ["OMP_PLACES"] = "threads"
 
     baseline_revision = args.baseline or default_baseline_revision()
     variants = (
@@ -346,6 +373,10 @@ def main() -> None:
         threads_in_effect = _set_threads(args.threads)
     for variant in variants:
         print(variant.describe())
+    print(
+        f"OMP_WAIT_POLICY={os.environ.get('OMP_WAIT_POLICY', 'unset')} "
+        f"OMP_PROC_BIND={os.environ.get('OMP_PROC_BIND', 'unset')}"
+    )
     print(
         f"{'mode':11} {'poles':>5} {'bunches':>7} {'bins':>7} "
         f"{'baseline ns':>11} {'spread':>6} {'candidate ns':>12} "

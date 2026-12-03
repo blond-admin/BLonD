@@ -800,6 +800,43 @@ class TestWakeFromPoleResidue(BLonDTestCase):
         signs = np.where(np.arange(n_poles) % 3 == 0, -1.0, 1.0)
         return poles_np, residues_np, states_in, signs
 
+    def _run_cases(self, cases):
+        """Run the active backend on every case; voltages and states."""
+        results = []
+        for case in cases:
+            states = backend.array(case[-1], dtype=backend.complex)
+            voltage = self._run_pole_kernel(*case[:-1], states)
+            results.append((voltage, copy_to_cpu(states)))
+        return results
+
+    def _assert_case_matches(self, case, result, expected, tolerance, msg):
+        """One case's voltage and states agree with the expected ones.
+
+        The states agree relative to the largest state, the voltage
+        relative to the sum of its terms' magnitudes (a voltage summed
+        over many poles can cancel to far below them).
+        """
+        voltage, states = result
+        exp_v, exp_s = expected
+        residues, states_in = case[7], case[-1]
+        terms = 2.0 * np.sum(
+            np.abs(residues) * np.maximum(np.abs(states_in), np.abs(exp_s))
+        )
+        np.testing.assert_allclose(
+            voltage,
+            exp_v,
+            rtol=0,
+            atol=tolerance * max(terms, float(np.max(np.abs(exp_v)))),
+            err_msg=msg,
+        )
+        np.testing.assert_allclose(
+            states,
+            exp_s,
+            rtol=0,
+            atol=tolerance * float(np.max(np.abs(exp_s))),
+            err_msg=f"states {msg}",
+        )
+
     def _assert_backends_match_python(
         self, cases, tolerances, skip=()
     ) -> None:
@@ -811,24 +848,13 @@ class TestWakeFromPoleResidue(BLonDTestCase):
             One tuple of `_run_pole_kernel` arguments per case, with the
             incoming states as a host array.
         tolerances
-            Per case, the largest difference allowed: for the states
-            relative to the largest state, for the voltage relative to the
-            sum of its terms' magnitudes (a voltage summed over many
-            poles can cancel to far below them).
+            Per case, the largest difference allowed; see
+            `_assert_case_matches`.
         skip
             Backends that are not run.
         """
-
-        def run_all():
-            results = []
-            for case in cases:
-                states = backend.array(case[-1], dtype=backend.complex)
-                voltage = self._run_pole_kernel(*case[:-1], states)
-                results.append((voltage, copy_to_cpu(states)))
-            return results
-
         self._setUp(dtype=np.float64, special_mode="python")
-        expected = run_all()
+        expected = self._run_cases(cases)
         for special in self.special_modes:
             if special == "python" or special in skip:
                 continue
@@ -837,35 +863,57 @@ class TestWakeFromPoleResidue(BLonDTestCase):
             except (FileNotFoundError, OSError):
                 print(f"Could not perform `{special}` test")
                 continue
-            results = run_all()
-            for case_i, (
-                case,
-                (voltage, states),
-                (exp_v, exp_s),
-                tolerance,
-            ) in enumerate(
+            results = self._run_cases(cases)
+            for case_i, (case, result, exp, tolerance) in enumerate(
                 zip(cases, results, expected, tolerances, strict=True)
             ):
-                msg = f"{special=} {case_i=}"
-                residues, states_in = case[7], case[-1]
-                terms = 2.0 * np.sum(
-                    np.abs(residues)
-                    * np.maximum(np.abs(states_in), np.abs(exp_s))
+                self._assert_case_matches(
+                    case, result, exp, tolerance, f"{special=} {case_i=}"
                 )
-                np.testing.assert_allclose(
-                    voltage,
-                    exp_v,
-                    rtol=0,
-                    atol=tolerance * max(terms, float(np.max(np.abs(exp_v)))),
-                    err_msg=msg,
-                )
-                np.testing.assert_allclose(
-                    states,
-                    exp_s,
-                    rtol=0,
-                    atol=tolerance * float(np.max(np.abs(exp_s))),
-                    err_msg=f"states {msg}",
-                )
+
+    def _assert_cpp_splits_match_python(
+        self, cases, splits, tolerance=1e-12
+    ) -> None:
+        """The C++ kernels give the python reference's result, split.
+
+        The C++ kernel splits a call into time chunks and pole groups;
+        every split of `splits` is forced in turn, also on the single-core
+        library, which runs the pieces one after the other.
+
+        Parameters
+        ----------
+        cases
+            As for `_assert_backends_match_python`.
+        splits
+            ``(n_threads, n_time_chunks, n_pole_groups)`` to force, see
+            `CppSpecials.force_pole_residue_split`.
+        tolerance
+            Largest difference allowed; see `_assert_case_matches`.
+        """
+        self._setUp(dtype=np.float64, special_mode="python")
+        expected = self._run_cases(cases)
+        for special in ("cpp", "cpp_single_core"):
+            try:
+                self._setUp(dtype=np.float64, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test")
+                continue
+            for split in splits:
+                backend.specials.force_pole_residue_split(*split)
+                try:
+                    results = self._run_cases(cases)
+                finally:
+                    backend.specials.force_pole_residue_split()
+                for case_i, (case, result, exp) in enumerate(
+                    zip(cases, results, expected, strict=True)
+                ):
+                    self._assert_case_matches(
+                        case,
+                        result,
+                        exp,
+                        tolerance,
+                        f"{special=} {split=} {case_i=}",
+                    )
 
     @pytest.mark.backend_mutation
     def test_wake_from_pole_residue_pole_counts_around_blocks(self) -> None:
@@ -1453,3 +1501,254 @@ class TestWakeFromPoleResidue(BLonDTestCase):
                     "a flip in the injecting call only must leave a trace "
                     f"in the persisted state ({special=} {gap_bins=})",
                 )
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_time_chunk_at_every_bin(self) -> None:
+        """A time chunk may start at any bin: inside a gap, right after
+        the first bin, right before the hand-over.
+
+        A chunk per bin puts a chunk boundary everywhere the time axis
+        allows one, here on an axis of bunches with gaps, a cluster of
+        bins closer than a bin and the bins after it, with the carried
+        charge older and newer than the clock, both counter-rotation
+        flags and one or two pole groups per chunk. The axis lies a
+        turn of 20 ms from zero, where its times are rounded to ~4e-18 s,
+        so a chunk that decays by the difference of its rounded clocks
+        rather than by its steps of one bin is off by ~1e-8 rad per chunk.
+        """
+        bin_dt = 1e-9
+        bunches = (np.arange(4)[:, None] * 11 + np.arange(5)[None, :]).ravel()
+        cluster = 1e-3 * np.arange(9)
+        axis = np.concatenate(
+            (bunches, bunches[-1] + 7.0 + cluster, bunches[-1] + 13 + [0, 1])
+        )
+        profile_time = 2.0e-2 + bin_dt * axis
+        profile = 1.0 + np.sin(np.arange(len(axis)) / 3.0) ** 2
+        rng = np.random.default_rng(29)
+        poles_np, residues_np, states_in, signs = self._random_poles(rng, 13)
+        cases = []
+        for carried_lag_bins in (1.3, 2.5):
+            for is_cr in (False, True):
+                cases.append(
+                    (
+                        profile_time,
+                        profile,
+                        2.3,
+                        not is_cr,
+                        0.4 * bin_dt,
+                        carried_lag_bins * bin_dt,
+                        poles_np,
+                        residues_np,
+                        is_cr,
+                        signs,
+                        1.7,
+                        bin_dt,
+                        states_in,
+                    )
+                )
+        every_bin = len(axis)
+        self._assert_cpp_splits_match_python(
+            cases, [(0, every_bin, 1), (0, every_bin, 2), (5, every_bin, 3)]
+        )
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_time_chunks_and_pole_groups(self) -> None:
+        """Every mix of time chunks and pole groups gives the reference.
+
+        Pole groups alone, time chunks alone and both, with more pieces
+        than threads and the other way round, on a sparse grid of bunches
+        and for pole counts of one vector, a block and more.
+        """
+        bin_dt = 1e-9
+        n_bunches, bins_per_bunch, spacing = 9, 6, 23
+        bunch = np.arange(n_bunches)[:, None] * spacing
+        profile_time = 2.0e-5 + bin_dt * (
+            bunch + np.arange(bins_per_bunch)[None, :]
+        ).ravel().astype(float)
+        profile = 1.0 + np.cos(np.arange(len(profile_time)) / 4.0) ** 2
+        rng = np.random.default_rng(31)
+        cases = []
+        for n_poles in (1, 7, 40):
+            poles_np, residues_np, states_in, signs = self._random_poles(
+                rng, n_poles
+            )
+            cases.append(
+                (
+                    profile_time,
+                    profile,
+                    0.9,
+                    True,
+                    0.0,
+                    1.0 * bin_dt,
+                    poles_np,
+                    residues_np,
+                    False,
+                    signs,
+                    1.3,
+                    bin_dt,
+                    states_in,
+                )
+            )
+        splits = [
+            (0, 1, 3),
+            (0, 2, 1),
+            (0, 7, 1),
+            (3, 7, 1),
+            (0, 4, 3),
+            (2, 3, 2),
+            (1, 5, 2),
+        ]
+        self._assert_cpp_splits_match_python(cases, splits)
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_split_one_two_and_three_bins(
+        self,
+    ) -> None:
+        """More threads and time chunks than bins: one, two, three bins.
+
+        With two or three bins a chunk boundary falls right after the
+        first bin and right before the hand-over; with one bin there is
+        none, and the call must still read out and hand over.
+        """
+        bin_dt = 1e-9
+        rng = np.random.default_rng(37)
+        poles_np, residues_np, states_in, signs = self._random_poles(rng, 9)
+        axes = (
+            np.array([0.0]),
+            np.array([0.0, 1.0]),
+            np.array([0.0, 5.0]),
+            np.array([0.0, 1.0, 2.0]),
+            np.array([0.0, 1.0, 9.0]),
+        )
+        cases = []
+        for axis in axes:
+            for carried_lag_bins in (1.3, 2.5):
+                cases.append(
+                    (
+                        2.0e-5 + bin_dt * axis,
+                        np.linspace(0.5, 1.5, len(axis)),
+                        2.3,
+                        False,
+                        (carried_lag_bins - 1.0) * bin_dt,
+                        carried_lag_bins * bin_dt,
+                        poles_np,
+                        residues_np,
+                        True,
+                        signs,
+                        1.7,
+                        bin_dt,
+                        states_in,
+                    )
+                )
+        self._assert_cpp_splits_match_python(
+            cases, [(8, 8, 1), (8, 3, 2), (8, 1, 8)]
+        )
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_time_chunks_with_gap_kinds(self) -> None:
+        """Time chunks keep every kind of decay exact.
+
+        More distinct gaps than a backend tabulates, and gaps that differ
+        by a few 1e-8 bins with a pole that turns by thousands of radians
+        per bin, split into a few time chunks and into one per bin: a
+        chunk tabulates its own kinds and decays its span exactly.
+        """
+        bin_dt = 1e-9
+        rng = np.random.default_rng(43)
+        cases = []
+        tolerances = []
+        # 121 gaps of different lengths, over 32 in each of three chunks:
+        # the middle one decays its span by steps decayed one by one
+        gaps = 4.0 + np.arange(121)
+        starts = np.concatenate(([0.0], np.cumsum(gaps[:-1])))
+        starts += np.arange(121) * 3
+        distinct = (
+            1.0e-6 + bin_dt * (starts[:, None] + np.arange(3)[None, :]).ravel()
+        )
+        # gaps that differ by rounding
+        gaps = 9.0 + 3e-8 * (np.arange(12) % 4)
+        starts = np.concatenate(([0.0], np.cumsum(gaps[:-1])))
+        starts += np.arange(12) * 4
+        nearly_equal = (
+            bin_dt * (starts[:, None] + np.arange(4)[None, :]).ravel()
+        )
+        # slowly decaying, so a chunk's start state still counts at its end
+        poles_np, residues_np, states_in, signs = self._random_poles(
+            rng, 9, decay_range=(1e4, 1e6)
+        )
+        fast_turning = poles_np.copy()
+        fast_turning[2] = -1e8 + 1j * 2e4 / bin_dt
+        for profile_time, poles_case in (
+            (distinct, poles_np),
+            (nearly_equal, poles_np),
+            (nearly_equal, fast_turning),
+        ):
+            cases.append(
+                (
+                    profile_time,
+                    np.linspace(0.5, 1.5, len(profile_time)),
+                    0.7,
+                    False,
+                    0.0,
+                    bin_dt,
+                    poles_case,
+                    residues_np,
+                    False,
+                    signs,
+                    1.0,
+                    bin_dt,
+                    states_in,
+                )
+            )
+            span = profile_time[-1] - profile_time[0]
+            # a phase of x rad is only known to ~eps * x
+            tolerances.append(
+                max(1e-12, 1e-15 * float(np.max(np.abs(poles_case))) * span)
+            )
+        for case, tolerance in zip(cases, tolerances, strict=True):
+            self._assert_cpp_splits_match_python(
+                [case],
+                [(0, 3, 1), (0, 5, 1), (0, 4, 2), (0, len(case[0]), 1)],
+                tolerance=tolerance,
+            )
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_split_chosen_per_call(self) -> None:
+        """The split the kernel chooses itself gives the reference.
+
+        Calls large enough to be split, on one thread, two, six and all
+        of them: few poles on a long axis, many on a shorter one. Two
+        threads split 64 poles into pole groups, six into time chunks.
+        """
+        bin_dt = 1e-9
+        rng = np.random.default_rng(41)
+        cases = []
+        for n_poles, n_bunches in ((2, 400), (64, 40)):
+            bunch = np.arange(n_bunches)[:, None] * 50
+            profile_time = 1.0e-6 + bin_dt * (
+                bunch + np.arange(30)[None, :]
+            ).ravel().astype(float)
+            profile = 1.0 + np.sin(np.arange(len(profile_time)) / 6.0) ** 2
+            poles_np, residues_np, states_in, signs = self._random_poles(
+                rng, n_poles
+            )
+            cases.append(
+                (
+                    profile_time,
+                    profile,
+                    1.1,
+                    False,
+                    0.2 * bin_dt,
+                    1.0 * bin_dt,
+                    poles_np,
+                    residues_np,
+                    True,
+                    signs,
+                    0.8,
+                    bin_dt,
+                    states_in,
+                )
+            )
+        self._assert_cpp_splits_match_python(
+            cases, [(1, 0, 0), (2, 0, 0), (6, 0, 0), (0, 0, 0)]
+        )
