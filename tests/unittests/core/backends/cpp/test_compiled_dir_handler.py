@@ -220,10 +220,6 @@ class TestBuildOptionsValid(BLonDTestCase):
         self.assertEqual(flags_without_optimize_for_local_cpu, ["-Wall"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestBuiltInFlagsChangeCompiledDir(BLonDTestCase):
     """
     A change of the built-in compiler flags must select a new directory.
@@ -261,3 +257,7 @@ class TestBuiltInFlagsChangeCompiledDir(BLonDTestCase):
                 for folder in folders
             )
         self.assertNotEqual(old_dir, new_dir)
+
+
+if __name__ == "__main__":
+    unittest.main()
