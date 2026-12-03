@@ -72,6 +72,19 @@ __device__ static inline void pole_cexp(const real_t re, const real_t im,
   out_im = e * sin(im);
 }
 
+// The powers d^m, m = 0..POLE_TILE, of the block's first `live_poles`
+// poles, spread over all threads.
+__device__ static inline void pole_tile_powers(PoleTileShared &sh,
+                                               const int live_poles) {
+  for (int i = threadIdx.x; i < (POLE_TILE + 1) * live_poles; i += blockDim.x) {
+    const int m = i / live_poles, j = i % live_poles;
+    real_t e_re, e_im;
+    pole_cexp(sh.pole_re[j] * m, sh.pole_im[j] * m, e_re, e_im);
+    sh.power_re[m][j] = e_re;
+    sh.power_im[m][j] = e_im;
+  }
+}
+
 // Load the block's poles: powers, read-out weights, injection, carried
 // charge (decayed to -1) and, if `with_state`, the incoming state at -2.
 __device__ static void pole_tile_load(
@@ -121,13 +134,17 @@ __device__ static void pole_tile_load(
         r_re * sh.carried_im[tid] + r_im * sh.carried_re[tid];
   }
   __syncthreads();
-  // powers d^m, m = 0..POLE_TILE
-  for (int i = tid; i < (POLE_TILE + 1) * POLE_BLOCK; i += blockDim.x) {
-    const int m = i / POLE_BLOCK, j = i % POLE_BLOCK;
-    real_t e_re, e_im;
-    pole_cexp(sh.pole_re[j] * m, sh.pole_im[j] * m, e_re, e_im);
-    sh.power_re[m][j] = e_re;
-    sh.power_im[m][j] = e_im;
+  const int live_poles = min(POLE_BLOCK, n_poles - first_pole);
+  if (live_poles == POLE_BLOCK) {
+    pole_tile_powers(sh, POLE_BLOCK); // a constant divisor
+  } else {
+    pole_tile_powers(sh, live_poles);
+    const int idle_poles = POLE_BLOCK - live_poles; // zeros
+    for (int i = tid; i < (POLE_TILE + 1) * idle_poles; i += blockDim.x) {
+      const int m = i / idle_poles, j = live_poles + i % idle_poles;
+      sh.power_re[m][j] = 0;
+      sh.power_im[m][j] = 0;
+    }
   }
   __syncthreads();
 }
