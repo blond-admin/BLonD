@@ -27,18 +27,22 @@
 //   Z_p = sum_{s < L} inj_p d_p^(L - 1 - s) h[s].
 // To the next tile at a' (gap g = a' - a - L >= 0):
 //   Y' = d^(a' - a) Y + d^g Z (+ inj d^(g - 1) h[L] if g >= 1).
-// Every exponent is >= 0. A block holds POLE_BLOCK poles and walks one
-// time chunk of bins; the poles' powers d^0..d^POLE_TILE live in shared
-// memory, the states in shared memory, and each read-out is summed over
-// the block's poles before one atomicAdd per bin and block. Chunks run in
-// parallel: pass 1 (`pole_residue_chunk_maps`) stores each chunk's state from zero,
-// L_c, and its decay P_c = d^(span); pass 2 (`wake_from_pole_residue`) folds
+// Every exponent is >= 0. The gap's decay d^(g - 1) is kept per pole and
+// only recomputed when g changes, as fills repeat their gaps. A block
+// holds POLE_BLOCK poles and walks one time chunk of bins; the poles'
+// powers d^0..d^POLE_TILE live in shared memory, the states in shared
+// memory, and each read-out is summed over the block's poles before one
+// atomicAdd per bin and block. Chunks run in parallel: pass 1
+// (`pole_residue_chunk_maps`) stores each chunk's state from zero, L_c,
+// and its decay P_c = d^(span); pass 2 (`wake_from_pole_residue`) folds
 // them, Y_c = P_{c-1} Y_{c-1} + L_{c-1}, and reads out. Memory: the maps,
 // [n_chunks][n_poles][4] values, besides the output.
 // ---------------------------------------------------------------------------
 #define POLE_TILE 64
 #define POLE_BLOCK 16
 #define POLE_THREADS 64 // == POLE_TILE: one thread per read-out of a tile
+static_assert(POLE_THREADS == POLE_TILE && POLE_THREADS % 32 == 0,
+              "a thread per bin of a tile, in whole warps");
 
 struct PoleTileShared {
   real_t pole_re[POLE_BLOCK], pole_im[POLE_BLOCK]; // pole * bin_dt
@@ -52,7 +56,13 @@ struct PoleTileShared {
   real_t own_re[POLE_BLOCK], own_im[POLE_BLOCK];                   // Z
   real_t carried_re[POLE_BLOCK], carried_im[POLE_BLOCK];           // at -1
   real_t charges[POLE_TILE + 1];                                   // h
+  real_t wake[POLE_TILE]; // w, by lag; pass 2's first pole block only
   int tile_length;
+  int tile_end[POLE_THREADS / 32]; // per warp, the first tile end or 64
+  index_t position, next_position; // of the tile and of the bin after it
+  // the last gap's d^(gap - 1), per pole: fills repeat their gap
+  real_t gap_decay_re[POLE_BLOCK], gap_decay_im[POLE_BLOCK];
+  index_t decay_gap[POLE_BLOCK]; // its gap; 0 for none yet
 };
 
 __device__ static inline void pole_cexp(const real_t re, const real_t im,
@@ -60,6 +70,19 @@ __device__ static inline void pole_cexp(const real_t re, const real_t im,
   const real_t e = exp(re);
   out_re = e * cos(im);
   out_im = e * sin(im);
+}
+
+// The powers d^m, m = 0..POLE_TILE, of the block's first `live_poles`
+// poles, spread over all threads.
+__device__ static inline void pole_tile_powers(PoleTileShared &sh,
+                                               const int live_poles) {
+  for (int i = threadIdx.x; i < (POLE_TILE + 1) * live_poles; i += blockDim.x) {
+    const int m = i / live_poles, j = i % live_poles;
+    real_t e_re, e_im;
+    pole_cexp(sh.pole_re[j] * m, sh.pole_im[j] * m, e_re, e_im);
+    sh.power_re[m][j] = e_re;
+    sh.power_im[m][j] = e_im;
+  }
 }
 
 // Load the block's poles: powers, read-out weights, injection, carried
@@ -100,6 +123,7 @@ __device__ static void pole_tile_load(
     }
     sh.state_re[tid] = s_re;
     sh.state_im[tid] = s_im;
+    sh.decay_gap[tid] = 0;
     const real_t r_re = live ? flip * residues[2 * p] : real_t(0);
     const real_t r_im = live ? flip * residues[2 * p + 1] : real_t(0);
     sh.readout_re[tid] = r_re;
@@ -110,15 +134,49 @@ __device__ static void pole_tile_load(
         r_re * sh.carried_im[tid] + r_im * sh.carried_re[tid];
   }
   __syncthreads();
-  // powers d^m, m = 0..POLE_TILE
-  for (int i = tid; i < (POLE_TILE + 1) * POLE_BLOCK; i += blockDim.x) {
-    const int m = i / POLE_BLOCK, j = i % POLE_BLOCK;
-    real_t e_re, e_im;
-    pole_cexp(sh.pole_re[j] * m, sh.pole_im[j] * m, e_re, e_im);
-    sh.power_re[m][j] = e_re;
-    sh.power_im[m][j] = e_im;
+  const int live_poles = min(POLE_BLOCK, n_poles - first_pole);
+  if (live_poles == POLE_BLOCK) {
+    pole_tile_powers(sh, POLE_BLOCK); // a constant divisor
+  } else {
+    pole_tile_powers(sh, live_poles);
+    const int idle_poles = POLE_BLOCK - live_poles; // zeros
+    for (int i = tid; i < (POLE_TILE + 1) * idle_poles; i += blockDim.x) {
+      const int m = i / idle_poles, j = live_poles + i % idle_poles;
+      sh.power_re[m][j] = 0;
+      sh.power_im[m][j] = 0;
+    }
   }
   __syncthreads();
+}
+
+// The poles' wake within a tile, summed over all `n_poles` poles, at the
+// lags below a tile, into sh.wake: w[lag] = Re sum_p pair_p rho_p d_p^lag
+// (the counter-rotation flips of injection and read-out cancel). Taken
+// from `wake` if given; else the first block sums its own poles from its
+// powers and the rest, which should be few, with an exp each.
+__device__ static void pole_tile_wake(PoleTileShared &sh,
+                                      const real_t *__restrict__ wake,
+                                      const real_t *__restrict__ poles,
+                                      const real_t *__restrict__ residues,
+                                      const real_t bin_dt, const int n_poles) {
+  const int lag = threadIdx.x; // POLE_THREADS == POLE_TILE
+  real_t w = 0;
+  if (wake != nullptr) {
+    w = wake[lag];
+  } else {
+    // injection times read-out is pair rho; 0 on idle lanes
+    for (int j = 0; j < POLE_BLOCK; ++j)
+      w += sh.injection[j] * (sh.readout_re[j] * sh.power_re[lag][j] -
+                              sh.readout_im[j] * sh.power_im[lag][j]);
+    for (int p = POLE_BLOCK; p < n_poles; ++p) {
+      const real_t pr = poles[2 * p], pi = poles[2 * p + 1];
+      real_t e_re, e_im;
+      pole_cexp(pr * bin_dt * lag, pi * bin_dt * lag, e_re, e_im);
+      const real_t pair = (pi == real_t(0)) ? real_t(1) : real_t(2);
+      w += pair * (residues[2 * p] * e_re - residues[2 * p + 1] * e_im);
+    }
+  }
+  sh.wake[lag] = w;
 }
 
 // r Y of the block's poles, for the read-outs of the next tile.
@@ -132,48 +190,80 @@ __device__ static inline void pole_tile_read_state(PoleTileShared &sh) {
   }
 }
 
-// The tile starting at bin `first`: its length (into sh.tile_length) and
-// charges (into sh.charges). Every block computes the same tiles.
+// What one thread loads of the tile starting at bin `first`: its bin
+// first + tid and the position of the bin after it, and, on thread 0, the
+// bin before the tile (the halo h[0]). Zeros past `stop` or the last bin.
+struct PoleTileBins {
+  index_t position, following, before;
+  real_t charge, before_charge;
+};
+
+// Issue the loads of the tile starting at bin `first`, all in flight
+// together.
+__device__ static inline PoleTileBins
+pole_tile_bins(const index_t *__restrict__ offsets,
+               const real_t *__restrict__ profile, const int first,
+               const int stop, const int n_bins) {
+  const int tid = threadIdx.x;
+  const int bin = first + tid; // the tile's bin tid, if it gets that long
+  PoleTileBins bins = {0, 0, 0, 0, 0};
+  if (bin < stop) {
+    bins.position = offsets[bin];
+    bins.charge = profile[bin];
+  }
+  if (bin + 1 < n_bins)
+    bins.following = offsets[bin + 1];
+  if (tid == 0 && first > 0) {
+    bins.before = offsets[first - 1];
+    bins.before_charge = profile[first - 1];
+  }
+  return bins;
+}
+
+// The tile starting at bin `first`, from its `bins`: its length (into
+// sh.tile_length), charges (into sh.charges) and the positions of its
+// first bin and of the bin after it (into sh.position, sh.next_position).
+// Every block computes the same tiles. Two barriers.
 __device__ static void pole_tile_fetch(PoleTileShared &sh,
-                                       const index_t *__restrict__ offsets,
-                                       const real_t *__restrict__ profile,
+                                       const PoleTileBins &bins,
                                        const real_t factor, const int first,
                                        const int stop) {
   const int tid = threadIdx.x;
-  // the tile ends at the first bin k that is past `stop` or not adjacent to
-  // its predecessor; every thread checks one bin
-  if (tid == 0)
-    sh.tile_length = POLE_TILE;
+  // the tile ends after bin tid if the next bin is past `stop` or not
+  // adjacent: each warp finds its first such bin
+  const unsigned ends =
+      __ballot_sync(0xffffffffu, first + tid + 1 >= stop ||
+                                     bins.following != bins.position + 1);
+  if (tid % 32 == 0)
+    sh.tile_end[tid / 32] = ends ? tid + __ffs(ends) : POLE_TILE;
   __syncthreads();
-  if (tid >= 1 && tid < POLE_TILE &&
-      (first + tid >= stop ||
-       offsets[first + tid] != offsets[first + tid - 1] + 1))
-    atomicMin(&sh.tile_length, tid);
-  __syncthreads();
-  const int length = sh.tile_length;
+  int length = POLE_TILE;
+  for (int warp = 0; warp < POLE_THREADS / 32; ++warp)
+    length = min(length, sh.tile_end[warp]);
   // h[0]: the previous bin if adjacent; h[s], s = 1..length: the tile's
   // bins (h[length] is the last one, not part of the tile's own sum)
-  for (int s = tid; s <= POLE_TILE; s += blockDim.x) {
-    real_t h = 0;
-    if (s == 0) {
-      if (first > 0 && offsets[first - 1] + 1 == offsets[first])
-        h = factor * profile[first - 1];
-    } else if (s <= length) {
-      h = factor * profile[first + s - 1];
-    }
-    sh.charges[s] = h;
+  sh.charges[tid + 1] = tid < length ? factor * bins.charge : real_t(0);
+  if (tid == 0) {
+    sh.charges[0] = (first > 0 && bins.before + 1 == bins.position)
+                        ? factor * bins.before_charge
+                        : real_t(0);
+    sh.tile_length = length;
+    sh.position = bins.position;
   }
+  if (tid == length - 1)
+    sh.next_position = bins.following;
   __syncthreads();
 }
 
-// The tile's own sum Z, one pole per POLE_THREADS / POLE_BLOCK threads.
-__device__ static void pole_tile_own(PoleTileShared &sh) {
+// The tile's own sum Z, one pole per POLE_THREADS / POLE_BLOCK threads;
+// only the block's `live_poles` poles.
+__device__ static void pole_tile_own(PoleTileShared &sh, const int live_poles) {
   const int tid = threadIdx.x;
   const int lanes = POLE_THREADS / POLE_BLOCK; // threads per pole
   const int j = tid / lanes, part = tid % lanes;
   const int length = sh.tile_length;
   real_t z_re = 0, z_im = 0;
-  for (int s = part; s < length; s += lanes) {
+  for (int s = part; j < live_poles && s < length; s += lanes) {
     const real_t h = sh.charges[s];
     z_re += h * sh.power_re[length - 1 - s][j];
     z_im += h * sh.power_im[length - 1 - s][j];
@@ -188,9 +278,9 @@ __device__ static void pole_tile_own(PoleTileShared &sh) {
   }
 }
 
-// The tile's read-outs, one per thread, added to `voltage`.
-__device__ static void pole_tile_read(PoleTileShared &sh,
-                                      const real_t *__restrict__ wake,
+// The tile's read-outs, one per thread, added to `voltage`; the block's
+// first `live_poles` poles.
+__device__ static void pole_tile_read(PoleTileShared &sh, const int live_poles,
                                       const bool add_wake,
                                       const bool add_carried, const int first,
                                       real_t *__restrict__ voltage) {
@@ -198,16 +288,26 @@ __device__ static void pole_tile_read(PoleTileShared &sh,
   if (k >= sh.tile_length)
     return;
   real_t v = 0;
-  for (int j = 0; j < POLE_BLOCK; ++j)
+  for (int j = 0; j < live_poles; ++j)
     v += sh.power_re[k][j] * sh.read_state_re[j] -
          sh.power_im[k][j] * sh.read_state_im[j];
   if (add_carried && k >= 1) // the carried charge sits at -1
-    for (int j = 0; j < POLE_BLOCK; ++j)
+    for (int j = 0; j < live_poles; ++j)
       v += sh.power_re[k - 1][j] * sh.read_carried_re[j] -
            sh.power_im[k - 1][j] * sh.read_carried_im[j];
-  if (add_wake) // the poles' wake within the tile, summed over all poles
-    for (int s = 0; s < k; ++s)
-      v += wake[k - s - 1] * sh.charges[s];
+  if (add_wake) { // the poles' wake within the tile, summed over all poles
+    real_t w0 = 0, w1 = 0, w2 = 0, w3 = 0; // four chains, not one
+    int s = 0;
+    for (; s + 3 < k; s += 4) {
+      w0 += sh.wake[k - s - 1] * sh.charges[s];
+      w1 += sh.wake[k - s - 2] * sh.charges[s + 1];
+      w2 += sh.wake[k - s - 3] * sh.charges[s + 2];
+      w3 += sh.wake[k - s - 4] * sh.charges[s + 3];
+    }
+    for (; s < k; ++s)
+      w0 += sh.wake[k - s - 1] * sh.charges[s];
+    v += (w0 + w1) + (w2 + w3);
+  }
   atomicAdd(&voltage[first + k], v);
 }
 
@@ -226,8 +326,12 @@ __device__ static void pole_tile_step(PoleTileShared &sh,
   // decays: over the tile and the gap, and over the gap alone
   real_t step_re = sh.power_re[length][j], step_im = sh.power_im[length][j];
   if (gap > 0) {
-    real_t g_re, g_im; // d^(gap - 1)
-    pole_cexp(sh.pole_re[j] * (gap - 1), sh.pole_im[j] * (gap - 1), g_re, g_im);
+    if (gap != sh.decay_gap[j]) { // d^(gap - 1), once per new gap
+      pole_cexp(sh.pole_re[j] * (gap - 1), sh.pole_im[j] * (gap - 1),
+                sh.gap_decay_re[j], sh.gap_decay_im[j]);
+      sh.decay_gap[j] = gap;
+    }
+    const real_t g_re = sh.gap_decay_re[j], g_im = sh.gap_decay_im[j];
     // Z d^gap + inj h_last d^(gap - 1) = d^(gap - 1) (Z d + inj h_last)
     const real_t d_re = sh.power_re[1][j], d_im = sh.power_im[1][j];
     const real_t a_re =
@@ -266,6 +370,8 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
         const int n_chunks, real_t *__restrict__ chunk_maps) {
   __shared__ PoleTileShared sh;
   const int first_pole = blockIdx.x * POLE_BLOCK;
+  // the block's live poles: the last block may have fewer than POLE_BLOCK
+  const int live_poles = min(POLE_BLOCK, n_poles - first_pole);
   const int chunk = blockIdx.y;
   if (chunk >= n_chunks - 1)
     return;
@@ -276,12 +382,13 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
   const int stop = start + chunk_length; // < n_bins: not the last chunk
   int first = start;
   while (first < stop) {
-    pole_tile_fetch(sh, offsets, profile, factor, first, stop);
-    pole_tile_own(sh);
+    pole_tile_fetch(sh, pole_tile_bins(offsets, profile, first, stop, n_bins),
+                    factor, first, stop);
+    pole_tile_own(sh, live_poles);
     __syncthreads();
     const int next = first + sh.tile_length;
-    pole_tile_step(sh, offsets[first], offsets[next], first == 0);
-    __syncthreads();
+    pole_tile_step(sh, sh.position, sh.next_position, first == 0);
+    // no barrier: the next fetch writes only sh.tile_end before its first
     first = next;
   }
   const int j = threadIdx.x;
@@ -311,6 +418,8 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
         real_t *__restrict__ states, real_t *__restrict__ voltage) {
   __shared__ PoleTileShared sh;
   const int first_pole = blockIdx.x * POLE_BLOCK;
+  // the block's live poles: the last block may have fewer than POLE_BLOCK
+  const int live_poles = min(POLE_BLOCK, n_poles - first_pole);
   const int chunk = blockIdx.y;
   pole_tile_load(sh, poles, residues, signs, states, is_cr, carried_cr,
                  carried_charge[0], carried_lag_dt, state_lag_dt, bin_dt,
@@ -329,17 +438,21 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
     sh.state_re[j] = y_re;
     sh.state_im[j] = y_im;
   }
+  // the first pole block adds the wake within the tiles, of all poles
+  const bool add_wake = blockIdx.x == 0;
+  if (add_wake)
+    pole_tile_wake(sh, wake, poles, residues, bin_dt, n_poles);
   __syncthreads();
   pole_tile_read_state(sh);
   __syncthreads();
-  const bool add_wake = blockIdx.x == 0;
   const int start = chunk * chunk_length;
   const int stop = min(start + chunk_length, n_bins);
   int first = start;
   while (first < stop) {
-    pole_tile_fetch(sh, offsets, profile, factor, first, stop);
-    pole_tile_own(sh);
-    pole_tile_read(sh, wake, add_wake, first == 0, first, voltage);
+    pole_tile_fetch(sh, pole_tile_bins(offsets, profile, first, stop, n_bins),
+                    factor, first, stop);
+    pole_tile_own(sh, live_poles);
+    pole_tile_read(sh, live_poles, add_wake, first == 0, first, voltage);
     __syncthreads();
     const int next = first + sh.tile_length;
     if (next == n_bins) { // hand over: one bin before the last bin
@@ -362,10 +475,10 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
         states[2 * (first_pole + j) + 1] = h_im;
       }
     } else if (next < stop) {
-      pole_tile_step(sh, offsets[first], offsets[next], first == 0);
+      pole_tile_step(sh, sh.position, sh.next_position, first == 0);
       pole_tile_read_state(sh); // same thread as the step: no barrier
     }
-    __syncthreads();
+    // no barrier: the next fetch writes only sh.tile_end before its first
     first = next;
   }
 }

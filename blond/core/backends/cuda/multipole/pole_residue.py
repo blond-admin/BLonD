@@ -30,6 +30,9 @@ _wake_from_pole_residue = gpu_module.get_function("wake_from_pole_residue")
 _POLE_TILE = 64  # bins per tile, at most
 _POLE_BLOCK = 16  # poles per block
 _POLE_THREADS = 64  # threads per block
+# Most poles whose wake within a tile the kernel builds itself: the first
+# block's from its powers, the others' with an exp each, per thread.
+_MAX_KERNEL_WAKE_POLES = 2 * _POLE_BLOCK
 # Blocks per multiprocessor the pole kernels aim for (tuned on a T400).
 _POLE_BLOCKS_PER_MULTIPROCESSOR = 16
 # Fewest tiles per time chunk.
@@ -118,18 +121,22 @@ def wake_from_pole_residue_in_chunks(
     voltage.fill(0)
     # The poles' wake within a tile, summed over all poles, at lags below
     # a tile: Re sum_p rho_p pair_p d_p^lag (the counter-rotation flips of
-    # injection and read-out cancel). Contiguous: `.real` of a complex
-    # array is a strided view, and the kernel reads the raw buffer.
-    pair_factors = cp.where(poles.imag == 0, 1.0, 2.0)
-    lags = cp.arange(_POLE_TILE, dtype=FLOAT)
-    wake = cp.ascontiguousarray(
-        (
-            (residues * pair_factors)[None, :]
-            * cp.exp(lags[:, None] * (poles * bin_dt)[None, :])
+    # injection and read-out cancel). For few poles the kernel builds it
+    # itself (None): that saves these launches, which dominate a call on
+    # a short profile. Contiguous: `.real` of a complex array is a strided
+    # view, and the kernel reads the raw buffer.
+    wake = None
+    if n_poles > _MAX_KERNEL_WAKE_POLES:
+        pair_factors = cp.where(poles.imag == 0, 1.0, 2.0)
+        lags = cp.arange(_POLE_TILE, dtype=FLOAT)
+        wake = cp.ascontiguousarray(
+            (
+                (residues * pair_factors)[None, :]
+                * cp.exp(lags[:, None] * (poles * bin_dt)[None, :])
+            )
+            .sum(axis=1)
+            .real
         )
-        .sum(axis=1)
-        .real
-    )
     # From CuPy's memory pool, so no allocation after the first call.
     chunk_maps = cp.empty(max(n_chunks - 1, 1) * n_poles * 4, dtype=FLOAT)
 

@@ -44,6 +44,9 @@ class TestPoleChunkCount(BLonDTestCase):
         self.assertEqual(self.chunk_count(1, 1, 6), 1)
 
 
+GRIDS = ("bunches", "dense", "single bins", "mixed gaps")
+
+
 @pytest.mark.cupy
 class TestChunkedPoleKernel(BLonDTestCase):
     """The chunked launch reproduces the unchunked one."""
@@ -65,6 +68,13 @@ class TestChunkedPoleKernel(BLonDTestCase):
             return index + 5 * (index // 40)
         if name == "dense":  # one run, tiles of 64 and a partial last one
             return index
+        if name == "mixed gaps":  # gaps that repeat, then change
+            run_lengths = np.resize([40, 100, 7, 64, 1, 30, 40], 60)
+            gaps = np.resize([3, 3, 17, 250, 1, 17, 17, 600, 3], 60)
+            steps = np.ones(1000, dtype=int)
+            run_ends = np.cumsum(run_lengths)
+            steps[run_ends[run_ends < 1000]] += gaps[run_ends < 1000]
+            return np.cumsum(steps) - 1
         # single-bin runs and gaps of one empty bin, between short runs
         steps = np.where(index[1:] % 7 == 0, 2, 1)
         steps[::11] = 1
@@ -112,7 +122,7 @@ class TestChunkedPoleKernel(BLonDTestCase):
         states_in = rng.normal(size=n_poles) + 1j * rng.normal(size=n_poles)
         states_in[is_real] = states_in[is_real].real
         signs = np.where(np.arange(n_poles) % 3 == 0, -1.0, 1.0)
-        for grid in ("bunches", "dense", "single bins"):
+        for grid in GRIDS:
             expected_voltage, expected_states = self._run(
                 1, states_in, poles, residues, signs, grid
             )
@@ -136,10 +146,17 @@ class TestChunkedPoleKernel(BLonDTestCase):
                 )
 
     def test_single_pass_matches_python_reference(self) -> None:
+        """The wake within a tile from the wrapper (37 poles), and built by
+        the kernel, from one block's powers and an exp per further pole
+        (21) or from the powers alone (5)."""
+        for n_poles in (37, 21, 5):
+            with self.subTest(n_poles=n_poles):
+                self._check_single_pass_against_python(n_poles)
+
+    def _check_single_pass_against_python(self, n_poles: int) -> None:
         from blond.core.backends.python.callables import PythonSpecials
 
         rng = np.random.default_rng(4)
-        n_poles = 21
         poles = -rng.uniform(5e6, 2e9, n_poles) + 1j * rng.uniform(
             1e8, 3e9, n_poles
         )
@@ -152,7 +169,7 @@ class TestChunkedPoleKernel(BLonDTestCase):
         bin_dt = 1e-9
         index = np.arange(1000)
         profile = 1.0 + np.cos(index / 23.0) ** 2
-        for grid in ("bunches", "dense", "single bins"):
+        for grid in GRIDS:
             voltage, states = self._run(
                 1, states_in, poles, residues, signs, grid
             )
