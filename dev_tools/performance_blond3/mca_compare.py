@@ -20,9 +20,11 @@ below) and handed to ``llvm-mca`` for each ``--cpu`` (default: ``native``
 and ``znver4``). A region placed with ``BLOND_MCA_BEGIN_LANES(name, B)``
 is named ``name_x<B>``, one per template instantiation; the report gives
 cycles per region iteration, cycles per lane (divided by ``B``, the poles
-a ``PoleBlock<B>`` handles, so cycles per pole per bin), and the
-baseline/candidate ratio. When the compiler duplicates a region, the
-largest copy is analysed. Both revisions must contain the markers.
+a block handles, so cycles per pole per bin), and the
+baseline/candidate ratio. Regions of one variant only (block sizes the
+other does not have) are listed after the table. When the compiler
+duplicates a region, the largest copy is analysed. Both revisions must
+contain the markers.
 
 Examples, run from the repository root. The single-core build without
 and with ``-fopenmp-simd``::
@@ -30,10 +32,11 @@ and with ``-fopenmp-simd``::
     python dev_tools/performance_blond3/mca_compare.py \
         --baseline WORKTREE --baseline-flags=-fno-openmp-simd
 
-A committed revision against the working tree, OpenMP build flags::
+A committed revision against the working tree, OpenMP build flags, with
+the loop latch::
 
     python dev_tools/performance_blond3/mca_compare.py \
-        --baseline <rev> --parallel
+        --baseline <rev> --parallel --latch
 
 Branches in a region
 --------------------
@@ -47,32 +50,46 @@ the function's control flow and its cold blocks are dropped:
   between the markers, is what is analysed: after inlining the compiler
   places other code between the markers, and puts hot blocks of the
   region elsewhere (in ``poles.cpp``, the zero-step exit of ``advance``);
+* with ``--latch``, also every block on a path from the END marker to
+  the next BEGIN marker of the region, in this copy or another one (the
+  compiler may peel an iteration into a copy of its own): the loop's
+  increment and test, and the moves that carry registers to the next
+  iteration. Without them, llvm-mca sees a loop-carried register as
+  written by whatever last used it as a temporary, which invents a
+  dependency chain: the per-bin loop of ``poles.cpp`` after revision
+  ``028242594`` reuses state registers in its read-out, and without the
+  latch its 8-pole block reads 34 cycles instead of 11;
 * a block containing a ``call`` is cold (in ``poles.cpp`` the libm
   ``exp``/``sincos`` of an arbitrary step, once per bunch gap); so is a
   block all of whose successors in the region are cold (the spills
   before such a call), or all of whose predecessors are (the reloads
-  after it).
+  after it), except a block that jumps to a BEGIN marker of the region.
 
 The kept blocks are analysed once each, in text order. Their branch
 instructions stay in, so their dispatch cost is counted, but they are
 never taken, and each loop body is counted once however often it runs.
-For ``poles.cpp`` at this revision, the kept code of the 16-, 8- and
-4-pole blocks is one pass through the inner ``while`` (a one-bin decay
-and an injection), both exits of the ``advance`` after it (a one-bin
-decay and the zero-step exit) and the read-out. In a bunch a bin needs
-only the first decay, so the absolute cycles over-estimate a steady-state
-bin by about one decay. In the 1- and 2-pole blocks GCC unrolls the inner
-``while``, so their kept code counts the unrolled copies too and is not a
-per-bin cost. The baseline/candidate ratio of the larger blocks is the
-robust output; read the absolute numbers as an upper bound.
+For ``poles.cpp`` up to revision ``028242594`` (blocks of 16, 8, 4, 2
+and 1 poles), the kept code of the 16-, 8- and 4-pole blocks is one pass
+through the inner ``while`` (a one-bin decay and an injection), both
+exits of the ``advance`` after it (a one-bin decay and the zero-step
+exit) and the read-out. In a bunch a bin needs only the first decay, so
+the absolute cycles over-estimate a steady-state bin by about one decay.
+In the 1- and 2-pole blocks GCC unrolls the inner ``while``, so their
+kept code counts the unrolled copies too and is not a per-bin cost.
+After it, the region is one step of one bin of the shared step stream:
+one one-bin decay, the injection and the read-out of a block of
+``V * W`` poles (32 in a full block with AVX-512), exactly a
+steady-state bin; its block sizes are 32, 16, 8, 4, 2 and 1 poles. The
+baseline/candidate ratio of the larger blocks is the robust output;
+read the absolute baseline numbers as an upper bound.
 ``--show-blocks`` prints every block and whether it was kept.
 
 The model has all data in L1, no frequency changes and perfect branch
 prediction. It cannot see memory bandwidth, and it models the cpu named
 by ``-mcpu``, not the one the code was compiled for (``-march=native``).
 It is also optimistic about values that round-trip through memory from
-one bin to the next (the pole states, at this revision): measured, the
-candidate's 16-pole block takes about 1.1 ns per pole per bin, the
+one bin to the next (the pole states, up to revision ``028242594``):
+measured, that 16-pole block takes about 1.1 ns per pole per bin, the
 model's 2.9 cycles per pole per bin would be about 0.65 ns.
 
 Markers check
@@ -314,7 +331,48 @@ def _link(blocks: list[Block]) -> None:
             blocks[successor].predecessors.add(block.index)
 
 
-def region_blocks(blocks: list[Block], begin: Block) -> list[Block]:
+def _on_paths(
+    blocks: list[Block], sources: set[int], targets: set[int], name: str
+) -> set[int]:
+    """
+    Return the blocks on a path from `sources` to `targets`.
+
+    A path does not continue past a target or past a block, other than
+    a source, that closes region `name`, and enters no block that opens
+    region `name` unless it is a target.
+    """
+    forward = set(sources)
+    stack = list(sources)
+    while stack:
+        block = blocks[stack.pop()]
+        if block.index in targets or (
+            block.index not in sources and block.ends == name
+        ):
+            continue
+        for successor in block.successors:
+            if successor in forward or (
+                blocks[successor].begins == name and successor not in targets
+            ):
+                continue
+            forward.add(successor)
+            stack.append(successor)
+    reached = forward & targets
+    backward = set(reached)
+    stack = list(reached)
+    while stack:
+        index = stack.pop()
+        if index in sources:
+            continue
+        for predecessor in blocks[index].predecessors:
+            if predecessor in forward and predecessor not in backward:
+                backward.add(predecessor)
+                stack.append(predecessor)
+    return forward & backward
+
+
+def region_blocks(
+    blocks: list[Block], begin: Block, latch: bool = False
+) -> list[Block]:
     """
     Return the blocks on a path from `begin` to its END marker.
 
@@ -330,6 +388,14 @@ def region_blocks(blocks: list[Block], begin: Block) -> list[Block]:
         All blocks of the function.
     begin
         The block the BEGIN marker opens.
+    latch
+        Also include the blocks on a path from the END marker to the next
+        BEGIN marker of the region (of any copy: the compiler may peel
+        an iteration into a copy of its own): the loop's increment and
+        test, and the register moves the compiler puts there to carry
+        values to the next iteration. Without them llvm-mca sees a
+        loop-carried register as written by whatever last used it as a
+        temporary.
 
     Returns
     -------
@@ -337,31 +403,18 @@ def region_blocks(blocks: list[Block], begin: Block) -> list[Block]:
         The blocks of the region, in text order.
     """
     name = begin.begins
-    forward = {begin.index}
-    stack = [begin.index]
-    while stack:
-        block = blocks[stack.pop()]
-        if block.ends == name:
-            continue
-        for successor in block.successors:
-            if successor not in forward and blocks[successor].begins != name:
-                forward.add(successor)
-                stack.append(successor)
-    ends = [i for i in forward if blocks[i].ends == name]
-    backward = set(ends)
-    stack = list(ends)
-    while stack:
-        index = stack.pop()
-        if index == begin.index:
-            continue
-        for predecessor in blocks[index].predecessors:
-            if predecessor in forward and predecessor not in backward:
-                backward.add(predecessor)
-                stack.append(predecessor)
-    return [blocks[i] for i in sorted(forward & backward)]
+    ends = {block.index for block in blocks if block.ends == name}
+    members = _on_paths(blocks, {begin.index}, ends, name)
+    if latch:
+        closing = {i for i in members if blocks[i].ends == name}
+        opening = {block.index for block in blocks if block.begins == name}
+        members |= _on_paths(blocks, closing, opening, name) - (
+            opening - {begin.index}
+        )
+    return [blocks[i] for i in sorted(members)]
 
 
-def mark_cold(region: list[Block]) -> None:
+def mark_cold(region: list[Block], loop_back: frozenset = frozenset()) -> None:
     """
     Mark the blocks of a region that a typical iteration does not run.
 
@@ -369,12 +422,16 @@ def mark_cold(region: list[Block]) -> None:
     successors in the region are cold (the spills before a call), and
     a block all of whose predecessors in the region are cold (the
     reloads after one). The blocks of the markers themselves are never
-    cold.
+    cold, and neither, by its successors, is a block in `loop_back`.
 
     Parameters
     ----------
     region
         As returned by `region_blocks`; their ``cold`` flags are set.
+    loop_back
+        Indices of the blocks that jump to a BEGIN marker of the region:
+        their way on leads to the next iteration, which is hot even when
+        it runs in another copy of the region.
     """
     members = {block.index: block for block in region}
     for block in region:
@@ -391,14 +448,19 @@ def mark_cold(region: list[Block]) -> None:
             predecessors = [
                 members[i] for i in block.predecessors if i in members
             ]
-            if (successors and all(b.cold for b in successors)) or (
+            cold_after = (
+                block.index not in loop_back
+                and successors
+                and all(b.cold for b in successors)
+            )
+            if cold_after or (
                 predecessors and all(b.cold for b in predecessors)
             ):
                 block.cold = True
                 changed = True
 
 
-def find_regions(asm: str, name: str) -> list[Region]:
+def find_regions(asm: str, name: str, latch: bool = False) -> list[Region]:
     """
     Return every copy of region `name` in `asm`.
 
@@ -411,6 +473,8 @@ def find_regions(asm: str, name: str) -> list[Region]:
         Assembly text.
     name
         Region name given to the marker macros.
+    latch
+        See `region_blocks`.
 
     Returns
     -------
@@ -418,22 +482,30 @@ def find_regions(asm: str, name: str) -> list[Region]:
         The analysed regions, in assembly order.
     """
     full_name = re.compile(re.escape(name) + r"(?:_x(\d+))?")
-    found: list[tuple[str, str, int | None, list[Block]]] = []
+    found: list[tuple[str, str, int | None, list[Block], frozenset]] = []
     for symbol, lines in _functions(asm).items():
         blocks = function_blocks(lines)
         for block in blocks:
             match = full_name.fullmatch(block.begins or "")
             if not match:
                 continue
-            region = region_blocks(blocks, block)
+            region = region_blocks(blocks, block, latch)
+            loop_back = frozenset(
+                candidate.index
+                for candidate in blocks
+                if any(
+                    blocks[i].begins == block.begins
+                    for i in candidate.successors
+                )
+            )
             if not any(member.ends == block.begins for member in region):
                 sys.exit(f"{symbol}: {block.begins} never reaches its END")
             lanes = int(match.group(1)) if match.group(1) else None
-            found.append((symbol, block.begins, lanes, region))
+            found.append((symbol, block.begins, lanes, region, loop_back))
     demangled = _demangle([entry[0] for entry in found])
     regions = []
-    for symbol, region_name, named_lanes, region in found:
-        mark_cold(region)
+    for symbol, region_name, named_lanes, region, loop_back in found:
+        mark_cold(region, loop_back)
         function = demangled.get(symbol, symbol)
         lanes = named_lanes if named_lanes is not None else _lanes(function)
         regions.append(Region(region_name, function, lanes, region))
@@ -596,6 +668,13 @@ def main() -> None:
     )
     parser.add_argument("--compiler", default="g++")
     parser.add_argument(
+        "--latch",
+        action="store_true",
+        help="Also analyse the code from the END marker back to the BEGIN "
+        "marker (loop increment, test and loop-back moves); see "
+        "`region_blocks`.",
+    )
+    parser.add_argument(
         "--show-blocks",
         action="store_true",
         help="Print the basic blocks of every region and whether they "
@@ -616,7 +695,8 @@ def main() -> None:
         ),
     ]
     style = "OpenMP" if args.parallel else "single-core"
-    print(f"{args.source}, region {args.region}, {style} build flags")
+    extent = ", with the latch" if args.latch else ""
+    print(f"{args.source}, region {args.region}{extent}, {style} build flags")
 
     regions: dict[str, dict[str, Region]] = {}
     with tempfile.TemporaryDirectory() as work:
@@ -628,7 +708,7 @@ def main() -> None:
                 Path(work),
                 args.compiler,
             )
-            found = find_regions(marked, args.region)
+            found = find_regions(marked, args.region, args.latch)
             if not found:
                 sys.exit(
                     f"Region {args.region} not found in {variant.describe()}."
@@ -663,6 +743,30 @@ def main() -> None:
                 _print_blocks(region)
         print()
 
+    _print_table(regions, keys, cpus, mca)
+
+
+def _print_table(
+    regions: dict[str, dict[str, Region]],
+    keys: list[str],
+    cpus: list[str],
+    mca: str,
+) -> None:
+    """
+    Print the llvm-mca cycles of every region.
+
+    Parameters
+    ----------
+    regions
+        Per variant label, its regions by name.
+    keys
+        Names of the regions both variants have, compared side by side.
+        The others follow, each on its own.
+    cpus
+        Values for ``-mcpu``.
+    mca
+        Path of the ``llvm-mca`` binary.
+    """
     header = (
         f"{'cpu':8} {'region':22} {'lanes':>5} {'instr kept/all':>15} "
         f"{'cyc/iter':>17} {'cyc/lane':>15} {'speedup':>8}"
@@ -692,6 +796,21 @@ def main() -> None:
                 f"{per_lane[0]:6.2f} -> {per_lane[1]:6.2f} "
                 f"{per_lane[0] / per_lane[1]:7.2f}x"
             )
+    # Regions of one variant only (other block sizes), for comparison by
+    # cycles per lane.
+    for label, by_key in regions.items():
+        for key in sorted(set(by_key) - set(keys)):
+            region = by_key[key]
+            for cpu in cpus:
+                cycles = cycles_per_iteration(mca, region.kept, cpu)
+                if cycles is None:
+                    continue
+                print(
+                    f"{cpu:8} {key:22} {region.lanes:5d} "
+                    f"{label} only: {len(region.kept)}/"
+                    f"{region.n_instructions} instr, {cycles:.1f} cyc/iter, "
+                    f"{cycles / region.lanes:.2f} cyc/lane"
+                )
 
 
 if __name__ == "__main__":  # pragma: no cover

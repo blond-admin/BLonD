@@ -279,9 +279,11 @@ class TestWakeFromPoleResidue(BLonDTestCase):
             voltage=voltage,
         )
         # float64 knows the phase Im(p) lag only to ~eps of it, and the two
-        # split it into different products
+        # split it into different products; a gap in the axis is a lag too
+        longest_gap = float(np.max(np.diff(profile_time), initial=0.0))
         phase_limit = 1e-15 * float(
-            np.max(np.abs(np.imag(poles))) * max(state_lag_dt, carried_lag_dt)
+            np.max(np.abs(np.imag(poles)))
+            * max(state_lag_dt, carried_lag_dt, longest_gap)
         )
         expected = copy_to_cpu(kernel_voltage)
         np.testing.assert_allclose(
@@ -777,6 +779,345 @@ class TestWakeFromPoleResidue(BLonDTestCase):
                     atol=phase_tolerance * float(np.max(np.abs(exp_s))),
                     err_msg=f"states {msg}",
                 )
+
+    @staticmethod
+    def _random_poles(rng, n_poles, decay_range=(5e6, 5e8)):
+        """Poles, residues, states and signs of a mixed set of poles.
+
+        Every fourth pole is real; every third is flipped for a
+        counter-rotating beam.
+        """
+        is_real = np.arange(n_poles) % 4 == 1
+        poles_np = -rng.uniform(*decay_range, n_poles) + 1j * np.where(
+            is_real, 0.0, rng.uniform(1e8, 3e9, n_poles)
+        )
+        residues_np = rng.normal(size=n_poles) + 1j * np.where(
+            is_real, 0.0, rng.normal(size=n_poles)
+        )
+        states_in = rng.normal(size=n_poles) + 1j * np.where(
+            is_real, 0.0, rng.normal(size=n_poles)
+        )
+        signs = np.where(np.arange(n_poles) % 3 == 0, -1.0, 1.0)
+        return poles_np, residues_np, states_in, signs
+
+    def _assert_backends_match_python(
+        self, cases, tolerances, skip=()
+    ) -> None:
+        """Every backend gives the python reference's voltage and states.
+
+        Parameters
+        ----------
+        cases
+            One tuple of `_run_pole_kernel` arguments per case, with the
+            incoming states as a host array.
+        tolerances
+            Per case, the largest difference allowed: for the states
+            relative to the largest state, for the voltage relative to the
+            sum of its terms' magnitudes (a voltage summed over many
+            poles can cancel to far below them).
+        skip
+            Backends that are not run.
+        """
+
+        def run_all():
+            results = []
+            for case in cases:
+                states = backend.array(case[-1], dtype=backend.complex)
+                voltage = self._run_pole_kernel(*case[:-1], states)
+                results.append((voltage, copy_to_cpu(states)))
+            return results
+
+        self._setUp(dtype=np.float64, special_mode="python")
+        expected = run_all()
+        for special in self.special_modes:
+            if special == "python" or special in skip:
+                continue
+            try:
+                self._setUp(dtype=np.float64, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test")
+                continue
+            results = run_all()
+            for case_i, (
+                case,
+                (voltage, states),
+                (exp_v, exp_s),
+                tolerance,
+            ) in enumerate(
+                zip(cases, results, expected, tolerances, strict=True)
+            ):
+                msg = f"{special=} {case_i=}"
+                residues, states_in = case[7], case[-1]
+                terms = 2.0 * np.sum(
+                    np.abs(residues)
+                    * np.maximum(np.abs(states_in), np.abs(exp_s))
+                )
+                np.testing.assert_allclose(
+                    voltage,
+                    exp_v,
+                    rtol=0,
+                    atol=tolerance * max(terms, float(np.max(np.abs(exp_v)))),
+                    err_msg=msg,
+                )
+                np.testing.assert_allclose(
+                    states,
+                    exp_s,
+                    rtol=0,
+                    atol=tolerance * float(np.max(np.abs(exp_s))),
+                    err_msg=f"states {msg}",
+                )
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_pole_counts_around_blocks(self) -> None:
+        """Every pole count gives the reference result, full blocks or not.
+
+        Backends process poles in blocks of vector lanes (2, 4, 8, ...
+        poles per vector, up to 64 per block) and pad the last one; counts
+        just below, at and above each size must leave every pole its own
+        recursion and the padding out of the voltage and the states.
+        """
+        bin_dt = 1e-9
+        n_bunches, bins_per_bunch, spacing = 4, 6, 19
+        bunch = np.arange(n_bunches)[:, None] * spacing
+        profile_time = 3.0e-4 + bin_dt * (
+            bunch + np.arange(bins_per_bunch)[None, :]
+        ).ravel().astype(float)
+        profile = 1.0 + np.sin(np.arange(len(profile_time)) / 3.0) ** 2
+        rng = np.random.default_rng(11)
+        cases = []
+        for n_poles in (1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33):
+            for n_poles_ in (n_poles, n_poles + 32):
+                poles_np, residues_np, states_in, signs = self._random_poles(
+                    rng, n_poles_
+                )
+                cases.append(
+                    (
+                        profile_time,
+                        profile,
+                        2.3,
+                        True,
+                        0.3 * bin_dt,
+                        1.3 * bin_dt,
+                        poles_np,
+                        residues_np,
+                        True,
+                        signs,
+                        1.7,
+                        bin_dt,
+                        states_in,
+                    )
+                )
+        self._assert_backends_match_python(cases, [1e-10] * len(cases))
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_one_two_and_three_bins(self) -> None:
+        """Profiles of one, two and three bins give the reference result.
+
+        With so few bins the first read-out, the carried charge and the
+        hand-over come right after each other, and no bin or only the
+        first enters the state before the hand-over; both orders of the
+        carried charge and the clock (older and newer) are covered.
+        """
+        bin_dt = 1e-9
+        rng = np.random.default_rng(5)
+        poles_np, residues_np, states_in, signs = self._random_poles(rng, 37)
+        axes = (
+            np.array([0.0]),
+            np.array([0.0, 1.0]),
+            np.array([0.0, 5.0]),
+            np.array([0.0, 1.0, 2.0]),
+            np.array([0.0, 1.0, 9.0]),
+        )
+        cases = []
+        for axis in axes:
+            for carried_lag_bins in (1.3, 2.5):
+                cases.append(
+                    (
+                        2.0e-5 + bin_dt * axis,
+                        np.linspace(0.5, 1.5, len(axis)),
+                        2.3,
+                        False,
+                        (carried_lag_bins - 1.0) * bin_dt,
+                        carried_lag_bins * bin_dt,
+                        poles_np,
+                        residues_np,
+                        False,
+                        signs,
+                        1.7,
+                        bin_dt,
+                        states_in,
+                    )
+                )
+        self._assert_backends_match_python(cases, [1e-10] * len(cases))
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_many_distinct_gaps(self) -> None:
+        """An axis with more distinct gaps than a backend tabulates.
+
+        Backends may tabulate the decay over each distinct step length once
+        and decay steps beyond a few dozen lengths exactly, one by one; 60
+        gaps of different lengths need both.
+        """
+        bin_dt = 1e-9
+        n_bunches, bins_per_bunch = 61, 3
+        gaps = 4.0 + np.arange(n_bunches)
+        starts = np.concatenate(([0.0], np.cumsum(gaps[:-1])))
+        starts += np.arange(n_bunches) * bins_per_bunch
+        profile_time = (
+            1.0e-6
+            + bin_dt
+            * (starts[:, None] + np.arange(bins_per_bunch)[None, :]).ravel()
+        )
+        profile = 1.0 + np.cos(np.arange(len(profile_time)) / 5.0) ** 2
+        rng = np.random.default_rng(3)
+        cases = []
+        for n_poles in (5, 40):
+            poles_np, residues_np, states_in, signs = self._random_poles(
+                rng, n_poles
+            )
+            cases.append(
+                (
+                    profile_time,
+                    profile,
+                    2.3,
+                    True,
+                    0.0,
+                    bin_dt,
+                    poles_np,
+                    residues_np,
+                    True,
+                    signs,
+                    1.7,
+                    bin_dt,
+                    states_in,
+                )
+            )
+        self._assert_backends_match_python(cases, [1e-11] * len(cases))
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_nearly_equal_gaps(self) -> None:
+        """Gaps that differ by a few 1e-8 bins decay by their own length.
+
+        Rounding of the time axis makes equal gaps differ slightly. A
+        backend may decay such gaps by one tabulated length and correct
+        for the difference; the correction must be exact, also for a pole
+        that turns by thousands of radians per bin, which the correction
+        cannot serve and must decay exactly. The CUDA backend steps in
+        whole bins only (see `CudaSpecials.wake_from_pole_residue`), so it
+        is not run.
+        """
+        bin_dt = 1e-9
+        n_bunches, bins_per_bunch = 12, 4
+        gaps = 9.0 + 3e-8 * (np.arange(n_bunches) % 4)
+        starts = np.concatenate(([0.0], np.cumsum(gaps[:-1])))
+        starts += np.arange(n_bunches) * bins_per_bunch
+        profile_time = (
+            bin_dt
+            * (starts[:, None] + np.arange(bins_per_bunch)[None, :]).ravel()
+        )
+        profile = np.linspace(0.5, 1.5, len(profile_time))
+        rng = np.random.default_rng(17)
+        poles_np, residues_np, states_in, signs = self._random_poles(rng, 9)
+        fast_turning = poles_np.copy()
+        fast_turning[2] = -1e8 + 1j * 2e4 / bin_dt
+        span = profile_time[-1] - profile_time[0]
+        cases = []
+        tolerances = []
+        for poles_case in (poles_np, fast_turning):
+            cases.append(
+                (
+                    profile_time,
+                    profile,
+                    0.7,
+                    False,
+                    0.0,
+                    bin_dt,
+                    poles_case,
+                    residues_np,
+                    False,
+                    signs,
+                    1.0,
+                    bin_dt,
+                    states_in,
+                )
+            )
+            # a phase of x rad is only known to ~eps * x
+            tolerances.append(
+                max(1e-12, 1e-15 * float(np.max(np.abs(poles_case))) * span)
+            )
+        self._assert_backends_match_python(cases, tolerances, skip=("cuda",))
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_many_bins_enter_at_once(self) -> None:
+        """Hundreds of bins entering the state before one read-out.
+
+        700 bins a thousandth of a bin apart, then a gap: all of them
+        enter before the read-out of the bin after the gap. A backend
+        that writes the steps of the recursion in chunks of a few hundred
+        must cut such a bin and resume it. The CUDA backend steps in whole
+        bins only, so it is not run.
+        """
+        bin_dt = 1e-9
+        cluster = 1e-3 * np.arange(700)
+        after = cluster[-1] + 5.0 + np.arange(600)
+        profile_time = 5e-6 + bin_dt * np.concatenate((cluster, after))
+        profile = 1.0 + np.sin(np.arange(len(profile_time)) / 7.0) ** 2
+        rng = np.random.default_rng(23)
+        poles_np, residues_np, states_in, signs = self._random_poles(rng, 11)
+        case = (
+            profile_time,
+            profile,
+            2.3,
+            False,
+            0.4 * bin_dt,
+            1.5 * bin_dt,
+            poles_np,
+            residues_np,
+            False,
+            signs,
+            1.7,
+            bin_dt,
+            states_in,
+        )
+        self._assert_backends_match_python([case], [1e-10], skip=("cuda",))
+
+    @pytest.mark.backend_mutation
+    def test_wake_from_pole_residue_long_gaps_in_axis(self) -> None:
+        """Gaps of many RF periods inside one profile stay exact.
+
+        Bunches 10 ms apart: a slowly decaying GHz pole turns by ~3e8 rad
+        over each gap, beyond the accurate range of a fast sine. Two gaps
+        of the same nominal length may share a tabulated decay.
+        """
+        bin_dt = 2.5e-11
+        bins_per_bunch = 4
+        starts = np.array([0.0, 1e-2, 2e-2])
+        profile_time = (
+            starts[:, None] + bin_dt * np.arange(bins_per_bunch)[None, :]
+        ).ravel()
+        profile = np.linspace(0.5, 1.5, len(profile_time))
+        poles_np = np.array(
+            [-1.0 + 1j * (2 * np.pi * 5e9 + 0.123), -3.0 + 0.0j]
+        )
+        residues_np = np.array([1.0 + 0.3j, 0.5 + 0.0j])
+        states_in = np.array([1.0 + 0.5j, 0.2 + 0.0j])
+        case = (
+            profile_time,
+            profile,
+            0.7,
+            False,
+            0.0,
+            1.5 * bin_dt,
+            poles_np,
+            residues_np,
+            False,
+            np.ones(2),
+            1.0,
+            bin_dt,
+            states_in,
+        )
+        phase_tolerance = 1e-15 * abs(poles_np[0].imag) * profile_time[-1]
+        self._assert_backends_match_python([case], [phase_tolerance])
 
     @pytest.mark.backend_mutation
     def test_wake_from_pole_residue_accepts_extra_scratch_rows(self) -> None:
