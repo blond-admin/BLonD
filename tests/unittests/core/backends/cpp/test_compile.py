@@ -1,6 +1,8 @@
 """Tests for the C++ backend loading helpers."""
 
 import os
+import shutil
+import subprocess
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -8,7 +10,10 @@ import pytest
 
 from blond.core.backends.backend import Numpy64Bit, backend
 from blond.core.backends.cpp import compile as cpp_compile
-from blond.core.backends.cpp.compile import add_dll_directory_once
+from blond.core.backends.cpp.compile import (
+    add_dll_directory_once,
+    get_cflags,
+)
 from blond.testing.backend_testing import BLonDTestCase
 
 
@@ -63,3 +68,55 @@ class TestDllDirectoryIsAddedOnce(BLonDTestCase):
             return
         backend.change_backend(Numpy64Bit)
         backend.set_specials("cpp")
+
+
+# `#pragma omp simd` must be honoured, but the OpenMP runtime must stay out.
+_SIMD_PROBE_SOURCE = """
+#ifdef _OPENMP
+#error "the single-core library must not enable the OpenMP runtime"
+#endif
+void probe(double *values, int n_values) {
+#pragma omp simd
+  for (int i = 0; i < n_values; i++) {
+    values[i] *= 2.0;
+  }
+}
+"""
+
+
+@unittest.skipIf(shutil.which("g++") is None, "g++ is not available")
+class TestSingleCoreFlagsHonourOmpSimd(BLonDTestCase):
+    """
+    The single-core library must keep the ``#pragma omp simd`` hints.
+
+    Without ``-fopenmp`` GCC silently drops every ``#pragma omp`` line,
+    ``simd`` included, which made the single-core pole-residue kernel
+    1.75x slower than the OpenMP library run on one thread.
+    ``-fopenmp-simd`` honours the ``simd`` pragmas alone and needs no
+    OpenMP runtime.
+    """
+
+    def _compile_probe(self, parallel: bool) -> subprocess.CompletedProcess:
+        cflags = [
+            flag for flag in get_cflags(parallel=parallel) if flag != "-shared"
+        ]
+        return subprocess.run(
+            [
+                "g++",
+                *cflags,
+                # An ignored pragma becomes a hard error.
+                "-Werror=unknown-pragmas",
+                "-fsyntax-only",
+                "-xc++",
+                "-",
+            ],
+            input=_SIMD_PROBE_SOURCE,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_single_core_flags_honour_omp_simd(self):
+        """The single-core flags know ``omp simd`` and lack ``_OPENMP``."""
+        result = self._compile_probe(parallel=False)
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
