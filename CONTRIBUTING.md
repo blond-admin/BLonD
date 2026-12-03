@@ -390,6 +390,36 @@ python dev_tools/update_notebook_outputs.py            # all, no build
 python dev_tools/update_notebook_outputs.py <nb>.py    # just one
 ```
 
+On a machine with a GPU, hide it while refreshing
+(`CUDA_VISIBLE_DEVICES= python dev_tools/update_notebook_outputs.py`).
+Otherwise BLonD picks the CUDA backend and its compile log ends up in the
+cached outputs.
+
+#### Math in notebooks
+
+The cached `.ipynb` are also read in GitLab's notebook viewer, which
+renders math far less reliably than the docs site, Jupyter or marimo:
+
+- **Handled for you:** GitLab only finds inline `$...$` right after a
+  space. So the exporter puts two invisible characters (U+200B U+FEFF)
+  before formulas that start a line or follow `(`, `-` and similar.
+  Leave them in the cache; a unit test checks they are there.
+- **Avoid in the sources:**
+  - `\tag{n}`: GitLab renders all math in KaTeX's inline mode, where
+    `\tag` is an error. Write `\qquad (n)` instead.
+  - `*` inside math, as in `p^*`: Markdown takes it for emphasis. Write
+    `\ast`. The same goes for a `_` right after `}` that pairs with a
+    later `_`, as in `\mathcal{H}_\text{sep} \cdot f_\text{cut}`; write
+    `\mathcal H_\text{sep}`.
+  - `$$...$$` inside a list item without blank lines around it.
+  - `$ x $` with spaces inside the delimiters: no renderer takes this as
+    math, the docs site included.
+- **Known GitLab limitations:** math in Markdown tables and headings
+  stays raw LaTeX. GitLab also strips the SVG that KaTeX draws for
+  `\sqrt` (the root sign), `\underbrace`, `\widetilde` and some tall
+  `\left`/`\right` delimiters, so those parts are missing. The docs site
+  shows them correctly, so we do not rewrite formulas to avoid them.
+
 ## Contributing
 
 > **Reporting bugs or asking questions:** open an issue at

@@ -276,7 +276,9 @@ def _(mo):
     It is worth noticing that **pooling changes how the RF kick is computed**, not just when it is applied:
 
     - **Without pooling** (`delayed_kick=None`), `SingleHarmonicRFStation` evaluates the kick analytically for every macroparticle,
+
       $$\Delta E_i \;=\; q\,V\,\sin\bigl(h\,\omega_{0}\,\Delta t_i + \varphi_{\text{rf}}\bigr).$$
+
       This is the **exact** smooth sinusoid, sampled at each particle's position.
 
     - **With pooling**, the RF voltage curve is first tabulated on `delayed_kick_time_axis` (the profile grid), summed with the wake-field voltage, and then **linearly interpolated** onto each particle's position. The wake voltage was already a tabulated quantity, so it costs nothing to pool with it — but the RF contribution silently becomes a piecewise-linear approximation of the sinusoid.
@@ -365,7 +367,7 @@ def _(mo):
 
     The energy spread used here is a small-amplitude (linearised) match,
 
-    $ \sigma_{E} \;=\; \sqrt{\frac{q\,V\,\beta^{2}\,E_{s}\bigl(1-\cos(h\,\omega_{0}\,\sigma_{t})\bigr)}{\pi\,h\,|\eta|}}, $
+    $$\sigma_{E} \;=\; \sqrt{\frac{q\,V\,\beta^{2}\,E_{s}\bigl(1-\cos(h\,\omega_{0}\,\sigma_{t})\bigr)}{\pi\,h\,|\eta|}},$$
 
     which is good enough to keep the bunch close to the synchronous orbit but not exactly stationary.
 

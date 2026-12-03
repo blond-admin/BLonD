@@ -1198,11 +1198,12 @@ class SingleHarmonicRFStation(
     The energy change is calculated as:
 
     .. math::
-        dE = \left( n_\text{charge} \cdot V \cdot
+        \Delta dE = \left( n_\text{charge} \cdot V \cdot
         \sin\left(\omega_{\text{rf}} \cdot dt + \phi_{\text{rf}}
-        \right) \right) + \Delta E_\text{reference}
+        \right) \right) - \Delta E_\text{reference}
 
     where :math:`\Delta E_\text{reference}` is the change of reference energy.
+    It is subtracted because ``dE`` is measured relative to the reference.
 
     Parameters
     ----------
@@ -1708,11 +1709,12 @@ class MultiHarmonicRFStation(
     The energy change is calculated as:
 
     .. math::
-        dE = \sum_{j} \left( n_\text{charge} \cdot V_j \cdot
+        \Delta dE = \sum_{j} \left( n_\text{charge} \cdot V_j \cdot
         \sin\left(\omega_{\text{rf}, j} \cdot dt + \phi_{\text{rf}, j}\right)
-        \right) + \Delta E_\text{reference}
+        \right) - \Delta E_\text{reference}
 
     where :math:`\Delta E_\text{reference}` is the change of reference energy.
+    It is subtracted because ``dE`` is measured relative to the reference.
 
     Parameters
     ----------
