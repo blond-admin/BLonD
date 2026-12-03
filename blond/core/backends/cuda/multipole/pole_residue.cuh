@@ -27,12 +27,14 @@
 //   Z_p = sum_{s < L} inj_p d_p^(L - 1 - s) h[s].
 // To the next tile at a' (gap g = a' - a - L >= 0):
 //   Y' = d^(a' - a) Y + d^g Z (+ inj d^(g - 1) h[L] if g >= 1).
-// Every exponent is >= 0. A block holds POLE_BLOCK poles and walks one
-// time chunk of bins; the poles' powers d^0..d^POLE_TILE live in shared
-// memory, the states in shared memory, and each read-out is summed over
-// the block's poles before one atomicAdd per bin and block. Chunks run in
-// parallel: pass 1 (`pole_residue_chunk_maps`) stores each chunk's state from zero,
-// L_c, and its decay P_c = d^(span); pass 2 (`wake_from_pole_residue`) folds
+// Every exponent is >= 0. The gap's decay d^(g - 1) is kept per pole and
+// only recomputed when g changes, as fills repeat their gaps. A block
+// holds POLE_BLOCK poles and walks one time chunk of bins; the poles'
+// powers d^0..d^POLE_TILE live in shared memory, the states in shared
+// memory, and each read-out is summed over the block's poles before one
+// atomicAdd per bin and block. Chunks run in parallel: pass 1
+// (`pole_residue_chunk_maps`) stores each chunk's state from zero, L_c,
+// and its decay P_c = d^(span); pass 2 (`wake_from_pole_residue`) folds
 // them, Y_c = P_{c-1} Y_{c-1} + L_{c-1}, and reads out. Memory: the maps,
 // [n_chunks][n_poles][4] values, besides the output.
 // ---------------------------------------------------------------------------
@@ -53,6 +55,9 @@ struct PoleTileShared {
   real_t carried_re[POLE_BLOCK], carried_im[POLE_BLOCK];           // at -1
   real_t charges[POLE_TILE + 1];                                   // h
   int tile_length;
+  // the last gap's d^(gap - 1), per pole: fills repeat their gap
+  real_t gap_decay_re[POLE_BLOCK], gap_decay_im[POLE_BLOCK];
+  index_t decay_gap[POLE_BLOCK]; // its gap; 0 for none yet
 };
 
 __device__ static inline void pole_cexp(const real_t re, const real_t im,
@@ -100,6 +105,7 @@ __device__ static void pole_tile_load(
     }
     sh.state_re[tid] = s_re;
     sh.state_im[tid] = s_im;
+    sh.decay_gap[tid] = 0;
     const real_t r_re = live ? flip * residues[2 * p] : real_t(0);
     const real_t r_im = live ? flip * residues[2 * p + 1] : real_t(0);
     sh.readout_re[tid] = r_re;
@@ -226,8 +232,12 @@ __device__ static void pole_tile_step(PoleTileShared &sh,
   // decays: over the tile and the gap, and over the gap alone
   real_t step_re = sh.power_re[length][j], step_im = sh.power_im[length][j];
   if (gap > 0) {
-    real_t g_re, g_im; // d^(gap - 1)
-    pole_cexp(sh.pole_re[j] * (gap - 1), sh.pole_im[j] * (gap - 1), g_re, g_im);
+    if (gap != sh.decay_gap[j]) { // d^(gap - 1), once per new gap
+      pole_cexp(sh.pole_re[j] * (gap - 1), sh.pole_im[j] * (gap - 1),
+                sh.gap_decay_re[j], sh.gap_decay_im[j]);
+      sh.decay_gap[j] = gap;
+    }
+    const real_t g_re = sh.gap_decay_re[j], g_im = sh.gap_decay_im[j];
     // Z d^gap + inj h_last d^(gap - 1) = d^(gap - 1) (Z d + inj h_last)
     const real_t d_re = sh.power_re[1][j], d_im = sh.power_im[1][j];
     const real_t a_re =
