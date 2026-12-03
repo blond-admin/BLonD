@@ -160,6 +160,66 @@ class TestPoleTileGemm(BLonDTestCase):
             ):
                 self._check(_grid(rng, 300, 16, 9), n_poles=22, seed=12)
 
+    def test_graph_replays_plain_launches(self) -> None:
+        """
+        The CUDA graph gives the plain launches' result bit for bit.
+
+        Call after call, with new arrays and changing scalars and both
+        directions of the beam, on one slab and on many.
+        """
+        cp = self.cp
+        rng = np.random.default_rng(13)
+        offsets = _grid(rng, 12, 64, 40)
+        poles, residues, signs = _poles(rng, 29)
+        for max_slab_bytes in (2**30, 1):
+            plans = [
+                self._plan(
+                    offsets,
+                    poles,
+                    residues,
+                    signs,
+                    max_slab_bytes=max_slab_bytes,
+                    use_graph=use_graph,
+                )
+                for use_graph in (True, False)
+            ]
+            states_in = rng.normal(size=29) + 1j * rng.normal(size=29)
+            states = [cp.asarray(states_in) for _ in plans]
+            rotations = (False, True, True, False, True, False)
+            for call_i, is_counterrotating_beam in enumerate(rotations):
+                carried_lag = float(rng.uniform(1.0, 50.0))
+                call = {
+                    "carried_is_counterrotating": bool(rng.random() < 0.5),
+                    "state_lag_dt": (carried_lag - 1.0) * BIN_DT,
+                    "carried_lag_dt": carried_lag * BIN_DT,
+                    "is_counterrotating_beam": is_counterrotating_beam,
+                    "factor": float(rng.uniform(0.5, 2.0)),
+                }
+                profile = rng.random(len(offsets)) * 1e3
+                carried = rng.normal()
+                voltages = []
+                for plan, plan_states in zip(plans, states, strict=True):
+                    voltage = cp.full(len(offsets), np.nan)
+                    self.specials.no_parity.wake_from_pole_residue_gemm(
+                        plan=plan,
+                        profile=cp.asarray(profile),
+                        carried_charge=cp.asarray([carried]),
+                        states=plan_states,
+                        voltage=voltage,
+                        **call,
+                    )
+                    voltages.append(cp.asnumpy(voltage))
+                message = f"{max_slab_bytes=} {call_i=}"
+                np.testing.assert_array_equal(
+                    voltages[0], voltages[1], err_msg=message
+                )
+                np.testing.assert_array_equal(
+                    cp.asnumpy(states[0]),
+                    cp.asnumpy(states[1]),
+                    err_msg=message,
+                )
+                self.assertFalse(np.any(np.isnan(voltages[0])))
+
     def test_grid_without_common_tile_has_no_plan(self) -> None:
         offsets = np.concatenate((np.arange(10), 50 + np.arange(64)))
         poles, residues, signs = _poles(np.random.default_rng(9), 40)

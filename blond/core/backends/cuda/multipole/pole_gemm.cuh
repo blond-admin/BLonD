@@ -41,6 +41,40 @@
 // _GEMM_THREADS in pole_gemm.py.
 #define GEMM_THREADS 128
 
+// What changes from call to call, read by the kernels from device memory
+// so that one captured CUDA graph replays every call; `pole_gemm_set_call`
+// fills it before the call.
+struct PoleGemmCall {
+  const real_t *profile;
+  const real_t *carried_charge; // length 1
+  real_t *states;               // interleaved complex
+  real_t *voltage;
+  real_t factor;
+  real_t carried_bins; // the carried charge's lag, in bins, minus one
+  real_t state_bins;   // the states' lag, in bins
+  int carried_is_counterrotating;
+};
+
+// The call's arguments into `call`; launched with one thread, before the
+// call's other kernels (or its graph). A kernel, not a copy: its
+// arguments are taken at launch, and a copy in the stream would cost the
+// GPU a few microseconds more per call.
+extern "C" __global__ void pole_gemm_set_call(
+    PoleGemmCall *__restrict__ call, const real_t *__restrict__ profile,
+    const real_t *__restrict__ carried_charge, real_t *__restrict__ states,
+    real_t *__restrict__ voltage, const real_t factor,
+    const real_t carried_bins, const real_t state_bins,
+    const int carried_is_counterrotating) {
+  call->profile = profile;
+  call->carried_charge = carried_charge;
+  call->states = states;
+  call->voltage = voltage;
+  call->factor = factor;
+  call->carried_bins = carried_bins;
+  call->state_bins = state_bins;
+  call->carried_is_counterrotating = carried_is_counterrotating;
+}
+
 __device__ static inline void pole_gemm_cmul(const real_t ar, const real_t ai,
                                              const real_t br, const real_t bi,
                                              real_t &cr, real_t &ci) {
@@ -52,19 +86,17 @@ __device__ static inline void pole_gemm_cmul(const real_t ar, const real_t ai,
 // (`n_poles` > 0), per pole: the carried charge at -1, the incoming state
 // at -2 and the carried charge's injection after tile 0.
 extern "C" __global__ void pole_gemm_prep(
-    const real_t *__restrict__ profile, const real_t factor,
-    const long long *__restrict__ gather, const int n_bins, const int t_first,
-    const int n_slab_tiles, const int tile_length, real_t *__restrict__ work,
-    const int work_ld, const int h_col, const int n_poles,
-    const real_t *__restrict__ states, const real_t *__restrict__ pole_dt,
+    const PoleGemmCall *__restrict__ call, const long long *__restrict__ gather,
+    const int n_bins, const int t_first, const int n_slab_tiles,
+    const int tile_length, real_t *__restrict__ work, const int work_ld,
+    const int h_col, const int n_poles, const real_t *__restrict__ pole_dt,
     const real_t *__restrict__ pair, const real_t *__restrict__ signs,
-    const real_t *__restrict__ carried_charge,
-    const int carried_is_counterrotating, const real_t carried_bins,
-    const real_t state_bins, const real_t tile_1_bins,
-    real_t *__restrict__ state_re, real_t *__restrict__ state_im,
-    real_t *__restrict__ carry_re, real_t *__restrict__ carry_im,
-    real_t *__restrict__ carried_re, real_t *__restrict__ carried_im) {
+    const real_t tile_1_bins, real_t *__restrict__ state_re,
+    real_t *__restrict__ state_im, real_t *__restrict__ carry_re,
+    real_t *__restrict__ carry_im, real_t *__restrict__ carried_re,
+    real_t *__restrict__ carried_im) {
   const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+  const real_t factor = call->factor;
   const int row_length = tile_length + 1;
   const long long n_charges = (long long)n_slab_tiles * row_length;
   if (i < n_charges) {
@@ -73,16 +105,20 @@ extern "C" __global__ void pole_gemm_prep(
     const long long bin =
         gather[((long long)t_first + row) * row_length + column];
     work[row * work_ld + h_col + column] =
-        bin < n_bins ? factor * profile[bin] : (real_t)0;
+        bin < n_bins ? factor * call->profile[bin] : (real_t)0;
     return;
   }
   const long long p = i - n_charges;
   if (p >= n_poles)
     return;
   const real_t dr = pole_dt[2 * p], di = pole_dt[2 * p + 1];
-  const real_t flip =
-      (signs[p] == -1 && carried_is_counterrotating) ? (real_t)-1 : (real_t)1;
-  const real_t charge = flip * pair[p] * carried_charge[0];
+  const real_t flip = (signs[p] == -1 && call->carried_is_counterrotating)
+                          ? (real_t)-1
+                          : (real_t)1;
+  const real_t charge = flip * pair[p] * call->carried_charge[0];
+  const real_t carried_bins = call->carried_bins;
+  const real_t state_bins = call->state_bins;
+  const real_t *__restrict__ states = call->states;
   real_t er, ei;
   pole_cexp(dr * carried_bins, di * carried_bins, er, ei);
   const real_t cr = charge * er, ci = charge * ei;
@@ -323,7 +359,9 @@ pole_gemm_readout(const real_t *__restrict__ reads, const long long bin_first,
                   const int tile_length, const int n_poles,
                   const real_t *__restrict__ carried_re,
                   const real_t *__restrict__ carried_im,
-                  const real_t *__restrict__ e, real_t *__restrict__ voltage) {
+                  const real_t *__restrict__ e,
+                  const PoleGemmCall *__restrict__ call) {
+  real_t *__restrict__ voltage = call->voltage;
   if ((int)blockIdx.x < n_carried_bins) {
     __shared__ real_t partial[GEMM_THREADS];
     const int column = blockIdx.x; // read-out of bin column + 1
@@ -363,7 +401,7 @@ pole_gemm_handover(const real_t *__restrict__ work, const int work_ld,
                    const real_t *__restrict__ carried_im,
                    const real_t *__restrict__ carried_advance_re,
                    const real_t *__restrict__ carried_advance_im,
-                   real_t *__restrict__ states) {
+                   const PoleGemmCall *__restrict__ call) {
   const int p = blockIdx.x * blockDim.x + threadIdx.x;
   if (p >= n_poles)
     return;
@@ -384,8 +422,8 @@ pole_gemm_handover(const real_t *__restrict__ work, const int work_ld,
     hr += cr;
     hi += ci;
   }
-  states[2 * p] = hr;
-  states[2 * p + 1] = hi;
+  call->states[2 * p] = hr;
+  call->states[2 * p + 1] = hi;
 }
 
 #define POLE_NEAR_THREADS 256

@@ -10,8 +10,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import math
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import cupy as cp  # type: ignore
@@ -29,6 +31,7 @@ _pole_gemm_scan_reduce = gpu_module.get_function("pole_gemm_scan_reduce")
 _pole_gemm_scan_stitch = gpu_module.get_function("pole_gemm_scan_stitch")
 _pole_gemm_scan_write = gpu_module.get_function("pole_gemm_scan_write")
 _pole_gemm_prep = gpu_module.get_function("pole_gemm_prep")
+_pole_gemm_set_call = gpu_module.get_function("pole_gemm_set_call")
 _pole_gemm_readout = gpu_module.get_function("pole_gemm_readout")
 _pole_gemm_handover = gpu_module.get_function("pole_gemm_handover")
 _pole_near_field = gpu_module.get_function("pole_near_field")
@@ -67,9 +70,55 @@ _RESIDENT_SCAN_THREADS = (
 )
 # Threads per block of `pole_near_field`; POLE_NEAR_THREADS in pole_gemm.cuh.
 _NEAR_FIELD_THREADS = 256
-# cuBLAS scalars, read from the host (CUBLAS_POINTER_MODE_HOST).
+# cuBLAS scalars, read from the host (CUBLAS_POINTER_MODE_HOST); a CUDA
+# graph keeps their values.
 _ONE = np.ones(1, dtype=FLOAT)
 _ZERO = np.zeros(1, dtype=FLOAT)
+# The plan's own cuBLAS workspace, so that no GEMM allocates one while a
+# CUDA graph is captured: the sizes cuBLAS recommends, by architecture.
+_CUBLAS_WORKSPACE_BYTES = (
+    32 * 2**20
+    if int(cp.cuda.Device(0).compute_capability) >= 90  # noqa: PLR2004
+    else 4 * 2**20
+)
+
+
+def _load_cublas() -> tuple[ctypes.CDLL, int] | None:
+    """
+    The libcublas CuPy loaded and a handle of our own, or None.
+
+    CuPy's bindings refuse cuBLAS calls while a stream is captured (a
+    GEMM might allocate its workspace then) and lack `cublasSetWorkspace`;
+    with the plan's own workspace set, capturing the GEMMs is safe, so
+    they are called through ctypes. The handle is not CuPy's, which must
+    not keep a plan's workspace (or a capturing stream) after a call.
+    """
+    cp.cuda.device.get_cublas_handle()  # loads libcublas
+    for name in ("libcublas.so.13", "libcublas.so.12", "libcublas.so"):
+        try:
+            library = ctypes.CDLL(name, mode=os.RTLD_NOLOAD | os.RTLD_LAZY)
+        except (OSError, AttributeError):
+            continue
+        pointer, size, integer = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+        signatures = {
+            "cublasSetStream_v2": (pointer, pointer),
+            "cublasSetWorkspace_v2": (pointer, pointer, size),
+            "cublasDgemm_v2": (pointer, *[integer] * 5, pointer, pointer)
+            + (integer, pointer, integer, pointer, pointer, integer),
+            "cublasCreate_v2": (ctypes.POINTER(pointer),),
+        }
+        for function_name, argtypes in signatures.items():
+            function = getattr(library, function_name)
+            function.argtypes = argtypes
+            function.restype = integer
+        handle = pointer()
+        if library.cublasCreate_v2(ctypes.byref(handle)) != 0:
+            return None
+        return library, handle.value
+    return None
+
+
+_CUBLAS, _CUBLAS_HANDLE = _load_cublas() or (None, 0)
 
 
 def _blocks(n_threads: int, threads_per_block: int) -> int:
@@ -87,6 +136,7 @@ def _gemm_rows(
     m: int,
     n: int,
     k: int,
+    workspace: CupyArray,
 ) -> None:
     """
     C = A @ B for row-major [m, k] A, [k, n] B and [m, n] C, by cuBLAS.
@@ -94,25 +144,54 @@ def _gemm_rows(
     The arguments are device pointers and row strides, in elements, so
     the matrices can be column ranges of wider arrays. Row-major C = A B is
     column-major C^T = B^T A^T, which is what is handed to cuBLAS.
+    `workspace` is cuBLAS's, so that a captured GEMM allocates none.
     """
-    handle = cp.cuda.device.get_cublas_handle()
-    cublas.setStream(handle, cp.cuda.get_current_stream().ptr)
-    cublas.dgemm(
-        handle,
-        cublas.CUBLAS_OP_N,
-        cublas.CUBLAS_OP_N,
-        n,
-        m,
-        k,
-        _ONE.ctypes.data,
-        b,
-        ldb,
-        a,
-        lda,
-        _ZERO.ctypes.data,
-        c,
-        ldc,
+    stream = cp.cuda.get_current_stream().ptr
+    if _CUBLAS is None:  # no graphs then (see `pole_tile_gemm_plan`)
+        handle = cp.cuda.device.get_cublas_handle()
+        cublas.setStream(handle, stream)
+        cublas.dgemm(
+            handle,
+            cublas.CUBLAS_OP_N,
+            cublas.CUBLAS_OP_N,
+            n,
+            m,
+            k,
+            _ONE.ctypes.data,
+            b,
+            ldb,
+            a,
+            lda,
+            _ZERO.ctypes.data,
+            c,
+            ldc,
+        )
+        return
+    handle = _CUBLAS_HANDLE
+    status = (
+        _CUBLAS.cublasSetStream_v2(handle, stream),
+        # after the stream, which resets the workspace to cuBLAS's own
+        _CUBLAS.cublasSetWorkspace_v2(
+            handle, workspace.data.ptr, workspace.nbytes
+        ),
+        _CUBLAS.cublasDgemm_v2(
+            handle,
+            cublas.CUBLAS_OP_N,
+            cublas.CUBLAS_OP_N,
+            n,
+            m,
+            k,
+            _ONE.ctypes.data,
+            b,
+            ldb,
+            a,
+            lda,
+            _ZERO.ctypes.data,
+            c,
+            ldc,
+        ),
     )
+    assert status == (0, 0, 0), f"cuBLAS status {status}"
 
 
 @dataclass(frozen=True, eq=False)
@@ -174,6 +253,10 @@ class _GemmWorkspace:
     carry_im: CupyArray
     carried_re: CupyArray
     carried_im: CupyArray
+    # cuBLAS's workspace for the GEMMs.
+    cublas: CupyArray
+    # The call's arguments, read by the kernels (PoleGemmCall, 64 bytes).
+    call: CupyArray
 
 
 @dataclass(frozen=True, eq=False)
@@ -222,6 +305,10 @@ class PoleTileGemmPlan:
     # Per direction of the beam (is counter-rotating).
     by_rotation: dict[bool, _GemmRotation]
     workspace: _GemmWorkspace
+    # Whether a call replays a CUDA graph of its launches, captured at the
+    # first call per direction of the beam, into `graphs`.
+    use_graph: bool = True
+    graphs: dict[bool, cp.cuda.graph.Graph] = field(default_factory=dict)
 
 
 def _gemm_tile_length(run_lengths: NumpyArray) -> int | None:
@@ -361,7 +448,199 @@ def _gemm_workspace(
         carry_im=per_pole(),
         carried_re=per_pole(),
         carried_im=per_pole(),
+        cublas=cp.empty(_CUBLAS_WORKSPACE_BYTES, dtype=np.uint8),
+        call=cp.zeros(8, dtype=np.uint64),
     )
+
+
+def _gemm_launches(
+    plan: PoleTileGemmPlan, is_counterrotating_beam: bool
+) -> None:
+    """
+    Launch a call of `wake_from_pole_residue_gemm` on the current stream.
+
+    Every argument that changes between calls is read by the kernels from
+    the workspace's call block, set by `pole_gemm_set_call` before, so
+    these launches can be captured once per direction of the beam and
+    replayed.
+    """
+    k, n_poles, n_bins = plan.tile_length, plan.n_poles, plan.n_bins
+    rotation = plan.by_rotation[is_counterrotating_beam]
+    ws = plan.workspace
+    work, z, reads = ws.work, ws.z, ws.reads
+    work_ld, z_ld = work.shape[1], z.shape[1]
+    h_col = 2 * n_poles
+    work_ptr, z_ptr = work.data.ptr, z.data.ptr
+    call = ws.call
+    n_bins_arg, n_poles_arg = np.int32(n_bins), np.int32(n_poles)
+    pole_blocks = _blocks(n_poles, _GEMM_THREADS)
+    block = (_GEMM_THREADS, 1, 1)
+    for slab in plan.slabs:
+        first, stop = slab.first, slab.stop
+        n_slab_tiles = stop - first
+        # the per-pole quantities once, with the first slab's charges
+        n_prep_poles = n_poles if first == 0 else 0
+        n_prep = n_slab_tiles * (k + 1) + n_prep_poles
+        _pole_gemm_prep(
+            (_blocks(n_prep, _GEMM_THREADS),),
+            block,
+            (
+                call,
+                plan.gather,
+                n_bins_arg,
+                np.int32(first),
+                np.int32(n_slab_tiles),
+                np.int32(k),
+                work,
+                np.int32(work_ld),
+                np.int32(h_col),
+                np.int32(n_prep_poles),
+                plan.pole_dt,
+                plan.pair,
+                plan.signs,
+                FLOAT(plan.second_start - 1),
+                ws.state_re,
+                ws.state_im,
+                ws.carry_re,
+                ws.carry_im,
+                ws.carried_re,
+                ws.carried_im,
+            ),
+        )
+        # Z = h . F
+        _gemm_rows(
+            work_ptr + 8 * h_col,
+            work_ld,
+            rotation.f.data.ptr,
+            z_ld,
+            z_ptr,
+            z_ld,
+            n_slab_tiles,
+            z_ld,
+            k + 1,
+            ws.cublas,
+        )
+        # the scan: each group's end, the stitch, then Y once
+        n_step_tiles = n_slab_tiles - (stop == plan.n_tiles)
+        scan_args = (
+            z,
+            np.int32(z_ld),
+            plan.type_ids,
+            ws.h_last,
+            np.int32(work_ld),
+            *plan.step,
+            *plan.own,
+            *plan.last,
+            rotation.injection,
+            ws.carry_re,
+            ws.carry_im,
+            np.int32(first),
+            np.int32(n_slab_tiles),
+            np.int32(n_step_tiles),
+            n_poles_arg,
+            np.int32(slab.group_length),
+            np.int32(slab.n_groups),
+        )
+        scan_blocks = (_blocks(slab.n_groups * n_poles, _GEMM_THREADS),)
+        _pole_gemm_scan_reduce(
+            scan_blocks, block, (*scan_args, ws.end_re, ws.end_im)
+        )
+        _pole_gemm_scan_stitch(
+            (_blocks(n_poles * slab.stitch_lanes, _GEMM_THREADS),),
+            block,
+            (
+                ws.end_re,
+                ws.end_im,
+                *slab.prop,
+                np.int32(slab.n_groups),
+                n_poles_arg,
+                np.int32(slab.stitch_lanes),
+                ws.state_re,
+                ws.state_im,
+                ws.start_re,
+                ws.start_im,
+            ),
+        )
+        _pole_gemm_scan_write(
+            scan_blocks,
+            block,
+            (
+                *scan_args,
+                ws.start_re,
+                ws.start_im,
+                work,
+                np.int32(work_ld),
+            ),
+        )
+        # reads = [Y_re | Y_im | h] . [E_re; -E_im; T]
+        _gemm_rows(
+            work_ptr,
+            work_ld,
+            rotation.e.data.ptr,
+            k,
+            reads.data.ptr,
+            k,
+            n_slab_tiles,
+            k,
+            work_ld,
+            ws.cublas,
+        )
+        bin_first = first * k
+        n_slab_bins = min(stop * k, n_bins) - bin_first
+        # tile 0, from its second bin on, takes the carried charge too
+        n_carried_bins = min(k - 1, n_slab_bins - 1) if first == 0 else 0
+        _pole_gemm_readout(
+            (n_carried_bins + _blocks(n_slab_bins, _GEMM_THREADS),),
+            block,
+            (
+                reads,
+                np.int64(bin_first),
+                np.int64(n_slab_bins),
+                np.int32(n_carried_bins),
+                np.int32(k),
+                n_poles_arg,
+                ws.carried_re,
+                ws.carried_im,
+                rotation.e,
+                call,
+            ),
+        )
+    # hand over: one bin before the last bin, every bin but the last in
+    _pole_gemm_handover(
+        (pole_blocks,),
+        block,
+        (
+            work,
+            np.int32(work_ld),
+            np.int32(plan.n_tiles - 1 - plan.slabs[-1].first),
+            np.int32(h_col),
+            np.int32(plan.last_tile_length),
+            n_poles_arg,
+            rotation.m_re,
+            rotation.m_im,
+            *plan.advance,
+            np.int32(plan.n_tiles == 1),
+            ws.carried_re,
+            ws.carried_im,
+            *plan.carried_advance,
+            call,
+        ),
+    )
+
+
+def _capture(
+    plan: PoleTileGemmPlan, is_counterrotating_beam: bool
+) -> cp.cuda.graph.Graph:
+    """`_gemm_launches` captured as a CUDA graph, on a stream of its own."""
+    stream = cp.cuda.Stream(non_blocking=True)
+    with stream:
+        stream.begin_capture()
+        try:
+            _gemm_launches(plan, is_counterrotating_beam)
+        finally:
+            graph = stream.end_capture()
+    graph.upload(cp.cuda.get_current_stream())
+    return graph
 
 
 class CudaNoParitySpecials:
@@ -380,6 +659,7 @@ class CudaNoParitySpecials:
         counterrotating_pole_signs: CupyArray,
         bin_dt: float,
         max_slab_bytes: int = _MAX_GEMM_SLAB_BYTES,
+        use_graph: bool = True,
     ) -> PoleTileGemmPlan | None:
         """
         Plan the GEMM far field on a fixed grid, if it pays off.
@@ -399,6 +679,11 @@ class CudaNoParitySpecials:
             Bin width, in [s].
         max_slab_bytes
             Memory budget of the per-slab workspace, in bytes.
+        use_graph
+            Whether a call replays a CUDA graph of its launches (captured
+            at the first call per direction of the beam) instead of
+            launching them one by one; the result is the same. Without
+            ctypes access to libcublas the launches are never captured.
 
         Returns
         -------
@@ -505,6 +790,7 @@ class CudaNoParitySpecials:
                 n_poles,
                 k,
             ),
+            use_graph=use_graph,
         )
 
     @staticmethod
@@ -541,8 +827,11 @@ class CudaNoParitySpecials:
         sm_80+ GPUs. The scan is the only sequential part (pole_gemm.cuh).
         The tiles are processed in slabs of the plan's workspace. Per slab
         that is a kernel for the charges, a GEMM, three for the scan, a
-        GEMM and one for the read-outs, and one more for the hand-over: the
-        call is bound by the GPU, not by launching it.
+        GEMM and one for the read-outs, and one more for the hand-over.
+        Unless the plan was built without, these launches are captured as
+        a CUDA graph at the first call per direction of the beam and
+        replayed: a call costs one launch that stores its arguments on the
+        device, where the kernels read them, and one graph launch.
 
         Parameters
         ----------
@@ -578,172 +867,29 @@ class CudaNoParitySpecials:
         assert profile.shape[0] == plan.n_bins
         assert voltage.shape[0] == plan.n_bins
 
-        k, n_poles, n_bins = plan.tile_length, plan.n_poles, plan.n_bins
-        rotation = plan.by_rotation[is_counterrotating_beam]
-        ws = plan.workspace
-        work, z, reads = ws.work, ws.z, ws.reads
-        work_ld, z_ld = work.shape[1], z.shape[1]
-        h_col = 2 * n_poles
-        work_ptr, z_ptr = work.data.ptr, z.data.ptr
-        factor = FLOAT(factor)
-        n_bins_arg, n_poles_arg = np.int32(n_bins), np.int32(n_poles)
-        pole_blocks = _blocks(n_poles, _GEMM_THREADS)
-        block = (_GEMM_THREADS, 1, 1)
-        for slab in plan.slabs:
-            first, stop = slab.first, slab.stop
-            n_slab_tiles = stop - first
-            # the per-pole quantities once, with the first slab's charges
-            n_prep_poles = n_poles if first == 0 else 0
-            n_prep = n_slab_tiles * (k + 1) + n_prep_poles
-            _pole_gemm_prep(
-                (_blocks(n_prep, _GEMM_THREADS),),
-                block,
-                (
-                    profile,
-                    factor,
-                    plan.gather,
-                    n_bins_arg,
-                    np.int32(first),
-                    np.int32(n_slab_tiles),
-                    np.int32(k),
-                    work,
-                    np.int32(work_ld),
-                    np.int32(h_col),
-                    np.int32(n_prep_poles),
-                    states,
-                    plan.pole_dt,
-                    plan.pair,
-                    plan.signs,
-                    carried_charge,
-                    np.int32(carried_is_counterrotating),
-                    FLOAT(carried_lag_dt / plan.bin_dt - 1.0),
-                    FLOAT(state_lag_dt / plan.bin_dt),
-                    FLOAT(plan.second_start - 1),
-                    ws.state_re,
-                    ws.state_im,
-                    ws.carry_re,
-                    ws.carry_im,
-                    ws.carried_re,
-                    ws.carried_im,
-                ),
-            )
-            # Z = h . F
-            _gemm_rows(
-                work_ptr + 8 * h_col,
-                work_ld,
-                rotation.f.data.ptr,
-                z_ld,
-                z_ptr,
-                z_ld,
-                n_slab_tiles,
-                z_ld,
-                k + 1,
-            )
-            # the scan: each group's end, the stitch, then Y once
-            n_step_tiles = n_slab_tiles - (stop == plan.n_tiles)
-            scan_args = (
-                z,
-                np.int32(z_ld),
-                plan.type_ids,
-                ws.h_last,
-                np.int32(work_ld),
-                *plan.step,
-                *plan.own,
-                *plan.last,
-                rotation.injection,
-                ws.carry_re,
-                ws.carry_im,
-                np.int32(first),
-                np.int32(n_slab_tiles),
-                np.int32(n_step_tiles),
-                n_poles_arg,
-                np.int32(slab.group_length),
-                np.int32(slab.n_groups),
-            )
-            scan_blocks = (_blocks(slab.n_groups * n_poles, _GEMM_THREADS),)
-            _pole_gemm_scan_reduce(
-                scan_blocks, block, (*scan_args, ws.end_re, ws.end_im)
-            )
-            _pole_gemm_scan_stitch(
-                (_blocks(n_poles * slab.stitch_lanes, _GEMM_THREADS),),
-                block,
-                (
-                    ws.end_re,
-                    ws.end_im,
-                    *slab.prop,
-                    np.int32(slab.n_groups),
-                    n_poles_arg,
-                    np.int32(slab.stitch_lanes),
-                    ws.state_re,
-                    ws.state_im,
-                    ws.start_re,
-                    ws.start_im,
-                ),
-            )
-            _pole_gemm_scan_write(
-                scan_blocks,
-                block,
-                (
-                    *scan_args,
-                    ws.start_re,
-                    ws.start_im,
-                    work,
-                    np.int32(work_ld),
-                ),
-            )
-            # reads = [Y_re | Y_im | h] . [E_re; -E_im; T]
-            _gemm_rows(
-                work_ptr,
-                work_ld,
-                rotation.e.data.ptr,
-                k,
-                reads.data.ptr,
-                k,
-                n_slab_tiles,
-                k,
-                work_ld,
-            )
-            bin_first = first * k
-            n_slab_bins = min(stop * k, n_bins) - bin_first
-            # tile 0, from its second bin on, takes the carried charge too
-            n_carried_bins = min(k - 1, n_slab_bins - 1) if first == 0 else 0
-            _pole_gemm_readout(
-                (n_carried_bins + _blocks(n_slab_bins, _GEMM_THREADS),),
-                block,
-                (
-                    reads,
-                    np.int64(bin_first),
-                    np.int64(n_slab_bins),
-                    np.int32(n_carried_bins),
-                    np.int32(k),
-                    n_poles_arg,
-                    ws.carried_re,
-                    ws.carried_im,
-                    rotation.e,
-                    voltage,
-                ),
-            )
-        # hand over: one bin before the last bin, every bin but the last in
-        _pole_gemm_handover(
-            (pole_blocks,),
-            block,
+        _pole_gemm_set_call(
+            (1,),
+            (1,),
             (
-                work,
-                np.int32(work_ld),
-                np.int32(plan.n_tiles - 1 - plan.slabs[-1].first),
-                np.int32(h_col),
-                np.int32(plan.last_tile_length),
-                n_poles_arg,
-                rotation.m_re,
-                rotation.m_im,
-                *plan.advance,
-                np.int32(plan.n_tiles == 1),
-                ws.carried_re,
-                ws.carried_im,
-                *plan.carried_advance,
+                plan.workspace.call,
+                profile,
+                carried_charge,
                 states,
+                voltage,
+                FLOAT(factor),
+                FLOAT(carried_lag_dt / plan.bin_dt - 1.0),
+                FLOAT(state_lag_dt / plan.bin_dt),
+                np.int32(carried_is_counterrotating),
             ),
         )
+        if not plan.use_graph or _CUBLAS is None:
+            _gemm_launches(plan, is_counterrotating_beam)
+            return
+        graph = plan.graphs.get(is_counterrotating_beam)
+        if graph is None:
+            graph = _capture(plan, is_counterrotating_beam)
+            plan.graphs[is_counterrotating_beam] = graph
+        graph.launch(cp.cuda.get_current_stream())
 
     @staticmethod
     def pole_near_field(
