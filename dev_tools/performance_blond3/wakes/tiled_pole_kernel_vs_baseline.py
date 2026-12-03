@@ -201,6 +201,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     parser.add_argument("--baseline", default=DEFAULT_BASELINE)
     parser.add_argument(
+        "--current",
+        default=None,
+        help="a revision to time instead of the working tree",
+    )
+    parser.add_argument(
         "--poles", type=int, nargs="+", default=[1, 4, 16, 19, 100, 1000]
     )
     parser.add_argument(
@@ -237,6 +242,9 @@ def main() -> None:
     sources = {"baseline": {}, "current": {}}
     for path in (HEADER, WRAPPER):
         sources["baseline"][path] = git_show(args.baseline, path)
+        if args.current is not None:
+            sources["current"][path] = git_show(args.current, path)
+            continue
         with open(os.path.join(REPOSITORY, path)) as handle:
             sources["current"][path] = handle.read()
     with tempfile.TemporaryDirectory() as folder:
@@ -245,7 +253,9 @@ def main() -> None:
             for name, source in sources.items()
         }
     print(f"device: {cp.cuda.runtime.getDeviceProperties(0)['name']}")
-    print(f"baseline: {args.baseline}; current: working tree")
+    print(
+        f"baseline: {args.baseline}; current: {args.current or 'working tree'}"
+    )
     print(
         "poles bunches      bins chunks   baseline [ms] (min-max)"
         "    current [ms] (min-max)  speedup  max|dV|/max|V|"
