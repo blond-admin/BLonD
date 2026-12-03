@@ -19,6 +19,7 @@
 #include <cstring>
 
 #include "blond_common.h"
+#include "mca_markers.h"
 #include "openmp.h"
 
 namespace {
@@ -227,6 +228,7 @@ void wake_from_pole_block(const PoleKernelArgs &args, const int first_pole,
   int next_bin = 0;
 
   for (int bin_i = 0; bin_i < n_bins; bin_i++) {
+    BLOND_MCA_BEGIN_LANES(pole_block_bin, B);
     const real_t read_time = (profile_time[bin_i] - t_0) - read_lag;
     // every bin but the last enters the state when it is due
     while (next_bin < n_bins - 1 &&
@@ -237,6 +239,7 @@ void wake_from_pole_block(const PoleKernelArgs &args, const int first_pole,
     }
     block.advance(clock, read_time, bin_dt, tolerance);
     vt[bin_i] += block.read_out();
+    BLOND_MCA_END_LANES(pole_block_bin, B);
     if (bin_i == 0) {
       block.inject_carried(clock, t_carried, bin_dt, tolerance);
     }
