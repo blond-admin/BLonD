@@ -248,9 +248,19 @@ __device__ static void pole_tile_read(PoleTileShared &sh, const int live_poles,
     for (int j = 0; j < live_poles; ++j)
       v += sh.power_re[k - 1][j] * sh.read_carried_re[j] -
            sh.power_im[k - 1][j] * sh.read_carried_im[j];
-  if (add_wake) // the poles' wake within the tile, summed over all poles
-    for (int s = 0; s < k; ++s)
-      v += wake[k - s - 1] * sh.charges[s];
+  if (add_wake) { // the poles' wake within the tile, summed over all poles
+    real_t w0 = 0, w1 = 0, w2 = 0, w3 = 0; // four chains, not one
+    int s = 0;
+    for (; s + 3 < k; s += 4) {
+      w0 += wake[k - s - 1] * sh.charges[s];
+      w1 += wake[k - s - 2] * sh.charges[s + 1];
+      w2 += wake[k - s - 3] * sh.charges[s + 2];
+      w3 += wake[k - s - 4] * sh.charges[s + 3];
+    }
+    for (; s < k; ++s)
+      w0 += wake[k - s - 1] * sh.charges[s];
+    v += (w0 + w1) + (w2 + w3);
+  }
   atomicAdd(&voltage[first + k], v);
 }
 
