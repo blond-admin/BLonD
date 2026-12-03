@@ -518,4 +518,5 @@ histogram_sparse(const real_t *__restrict__ input, real_t *__restrict__ output,
 
 #include "multipole/pole_residue.cuh"
 #include "multipole/pole_gemm.cuh"
+#include "multipole/pole_fused.cuh"
 #include "multipole/twc_fir.cuh"
