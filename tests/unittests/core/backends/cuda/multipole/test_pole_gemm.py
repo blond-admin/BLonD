@@ -6,6 +6,8 @@ as two GEMMs per slab of tiles and a scan over the tiles, on the grid a
 and hand-over state, call after call.
 """
 
+from unittest import mock
+
 import numpy as np
 import pytest
 
@@ -143,6 +145,21 @@ class TestPoleTileGemm(BLonDTestCase):
             _grid(rng, 30, 64, 64), n_poles=33, seed=8, max_slab_bytes=1
         )
 
+    def test_many_groups_equal_kernel(self) -> None:
+        """Short groups, several per stitch thread, uneven; same result."""
+        from blond.core.backends.cuda.multipole import pole_gemm
+
+        for group_tiles in (1, 7):
+            rng = np.random.default_rng(11)
+            with (
+                self.subTest(group_tiles=group_tiles),
+                mock.patch.object(
+                    pole_gemm, "_GEMM_MIN_GROUP_TILES", group_tiles
+                ),
+                mock.patch.object(pole_gemm, "_RESIDENT_SCAN_THREADS", 10**9),
+            ):
+                self._check(_grid(rng, 300, 16, 9), n_poles=22, seed=12)
+
     def test_grid_without_common_tile_has_no_plan(self) -> None:
         offsets = np.concatenate((np.arange(10), 50 + np.arange(64)))
         poles, residues, signs = _poles(np.random.default_rng(9), 40)
@@ -244,3 +261,52 @@ class TestPoleNearField(BLonDTestCase):
         )
         np.testing.assert_allclose(result, [1.0 + 1.7 * 2.0 * 5.0 + 2.0])
         self.assertAlmostEqual(carried, 1.7 * 5.0)
+
+
+@pytest.mark.cupy
+class TestGemmSlabs(BLonDTestCase):
+    """`_gemm_slabs` cuts the scan into groups that fill the GPU."""
+
+    def setUp(self) -> None:
+        skip_if_cuda_unusable(self)
+        from blond.core.backends.cuda.multipole import pole_gemm
+
+        self.pole_gemm = pole_gemm
+
+    def _groups(self, n_tiles, slab_tiles, n_poles, resident_threads):
+        slabs = self.pole_gemm._gemm_slabs(
+            n_tiles, slab_tiles, n_poles, resident_threads
+        )
+        covered = 0
+        for first, stop, group_length, n_groups in slabs:
+            self.assertEqual(first, covered)
+            n_slab_tiles = stop - first
+            # every group holds tiles, together exactly the slab's
+            self.assertGreaterEqual(group_length * n_groups, n_slab_tiles)
+            self.assertLess(group_length * (n_groups - 1), n_slab_tiles)
+            covered = stop
+        self.assertEqual(covered, n_tiles)
+        return slabs
+
+    def test_groups_fill_the_resident_threads(self) -> None:
+        """One thread per pole and group: as many as the GPU holds."""
+        for n_poles in (20, 100, 1000):
+            (slab,) = self._groups(2**20, 2**20, n_poles, 270336)
+            self.assertGreaterEqual(slab[3] * n_poles, 270336)
+            # not much more: whole groups round the count up only a bit
+            self.assertLess(slab[3] * n_poles, 1.1 * 270336 + n_poles)
+
+    def test_groups_are_not_too_short(self) -> None:
+        """Many tiles: groups keep the minimum length; the stitch is cheap."""
+        (slab,) = self._groups(2**20, 2**20, 20, 10**9)
+        self.assertEqual(slab[2], self.pole_gemm._GEMM_MIN_GROUP_TILES)
+
+    def test_few_tiles_balance_groups_and_stitch(self) -> None:
+        """Few tiles: about sqrt(n) / 4 tiles per group, at least one."""
+        self.assertEqual(self._groups(16, 10**6, 20, 10**9)[0][2], 1)
+        self.assertEqual(self._groups(1, 10**6, 20, 10**9)[0][3], 1)
+        self.assertEqual(self._groups(1024, 10**6, 20, 10**9)[0][2], 8)
+
+    def test_slabs_split_the_tiles(self) -> None:
+        slabs = self._groups(1000, 300, 100, 10**4)
+        self.assertEqual(len(slabs), 4)

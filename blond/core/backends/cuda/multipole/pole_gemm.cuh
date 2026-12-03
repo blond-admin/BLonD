@@ -22,10 +22,13 @@
 //                                              after tile 0)
 // and the second GEMM reads out [Y_t, h_t] . [E; T]. A, G and LB are
 // tabulated per step type `type_ids[t]` (one per distinct gap between
-// tiles; -1: the last tile, no step after it). The scan is two-level:
-// `pole_gemm_scan_local` scans each group of tiles from zero and keeps the
-// group's propagator, `pole_gemm_scan_groups` stitches the groups in order,
-// and `pole_gemm_scan_fix` adds each group's true start state.
+// tiles; -1: the last tile, no step after it). The scan reduces, then
+// scans: `pole_gemm_scan_reduce` runs each group of tiles from zero and
+// keeps only its end state, `pole_gemm_scan_stitch` chains the groups with
+// their propagators (tabulated in the plan), and `pole_gemm_scan_write`
+// runs each group again from its true start and writes Y once. Z is read
+// twice, Y written once; a scan that wrote Y and then fixed it up would
+// move one more read and write of Y.
 //
 // A slab of tiles lives in one row-major workspace, a row per tile:
 // [Y_re (poles) | Y_im (poles) | h (halo, then the K charges)], so both
@@ -33,6 +36,10 @@
 // the plan's tables are global, `t_first` is the slab's first tile. Arrays
 // over the poles are planar, except the interleaved complex `states` and
 // `pole_dt`.
+
+// Threads per block of the kernels here but the near field;
+// _GEMM_THREADS in pole_gemm.py.
+#define GEMM_THREADS 128
 
 __device__ static inline void pole_gemm_cmul(const real_t ar, const real_t ai,
                                              const real_t br, const real_t bi,
@@ -88,112 +95,219 @@ extern "C" __global__ void pole_gemm_prep(
   pole_gemm_cmul(cr, ci, er, ei, carry_re[p], carry_im[p]);
 }
 
-extern "C" __global__ void pole_gemm_scan_local(
-    const real_t *__restrict__ z, const int z_ld,
-    const int *__restrict__ type_ids, const long long *__restrict__ last_bin,
-    const real_t *__restrict__ profile, const real_t factor, const int n_bins,
-    const real_t *__restrict__ a_re, const real_t *__restrict__ a_im,
-    const real_t *__restrict__ g_re, const real_t *__restrict__ g_im,
-    const real_t *__restrict__ lb_re, const real_t *__restrict__ lb_im,
-    const real_t *__restrict__ injection, const real_t *__restrict__ carry_re,
-    const real_t *__restrict__ carry_im, const int t_first, const int n_tiles,
-    const int n_poles, const int group_length, real_t *__restrict__ y,
-    const int y_ld, real_t *__restrict__ end_re, real_t *__restrict__ end_im,
-    real_t *__restrict__ prop_re, real_t *__restrict__ prop_im) {
-  const int p = blockIdx.x * blockDim.x + threadIdx.x;
-  const int group = blockIdx.y;
-  if (p >= n_poles)
-    return;
-  const int t0 = group * group_length;
-  const int t1 = min(t0 + group_length, n_tiles);
-  real_t yr = 0, yi = 0, pr = 1, pi = 0;
-  const real_t inj = injection[p];
-  for (int t = t0; t < t1; ++t) {
-    const size_t row = (size_t)t * y_ld;
-    y[row + p] = yr;
-    y[row + n_poles + p] = yi;
-    const int tile = t_first + t;
-    const int type = type_ids[tile];
-    if (type < 0)
-      continue; // the last tile: no step after it
-    const size_t k = (size_t)type * n_poles + p;
-    const real_t ar = a_re[k], ai = a_im[k];
-    const size_t z_row = (size_t)t * z_ld;
-    const long long last = last_bin[tile];
-    const real_t last_charge = last < n_bins ? factor * profile[last] : 0;
-    real_t nr, ni, br, bi;
-    pole_gemm_cmul(ar, ai, yr, yi, nr, ni);
-    pole_gemm_cmul(g_re[k], g_im[k], z[z_row + p], z[z_row + n_poles + p], br,
-                   bi);
-    nr += br + inj * last_charge * lb_re[k];
-    ni += bi + inj * last_charge * lb_im[k];
-    if (tile == 0) {
-      nr += carry_re[p];
-      ni += carry_im[p];
-    }
-    yr = nr;
-    yi = ni;
-    real_t qr, qi;
-    pole_gemm_cmul(ar, ai, pr, pi, qr, qi);
-    pr = qr;
-    pi = qi;
-  }
-  const size_t j = (size_t)group * n_poles + p;
-  end_re[j] = yr;
-  end_im[j] = yi;
-  prop_re[j] = pr;
-  prop_im[j] = pi;
+// One step of the scan, from slab row `t` (global tile `tile`) to the
+// next tile: y <- A y + G z_t + inj h_last LB, plus the carried charge
+// after tile 0. `h_last` is the tile's last charge (factor included).
+__device__ static inline void pole_gemm_scan_step(
+    real_t &yr, real_t &yi, const real_t *__restrict__ z, const int z_ld,
+    const int *__restrict__ type_ids, const real_t *__restrict__ h_last,
+    const int h_ld, const real_t *__restrict__ a_re,
+    const real_t *__restrict__ a_im, const real_t *__restrict__ g_re,
+    const real_t *__restrict__ g_im, const real_t *__restrict__ lb_re,
+    const real_t *__restrict__ lb_im, const real_t inj, const int t,
+    const int tile, const int n_poles, const int p) {
+  const size_t k = (size_t)type_ids[tile] * n_poles + p;
+  const size_t z_row = (size_t)t * z_ld;
+  const real_t zr = z[z_row + p], zi = z[z_row + n_poles + p];
+  const real_t charge = inj * h_last[(size_t)t * h_ld];
+  const real_t ar = a_re[k], ai = a_im[k];
+  const real_t gr = g_re[k], gi = g_im[k];
+  const real_t nr = ar * yr - ai * yi + gr * zr - gi * zi + charge * lb_re[k];
+  const real_t ni = ar * yi + ai * yr + gr * zi + gi * zr + charge * lb_im[k];
+  yr = nr;
+  yi = ni;
 }
 
-extern "C" __global__ void pole_gemm_scan_groups(
-    const real_t *__restrict__ end_re, const real_t *__restrict__ end_im,
-    const real_t *__restrict__ prop_re, const real_t *__restrict__ prop_im,
-    const int n_groups, const int n_poles, real_t *__restrict__ start_re,
-    real_t *__restrict__ start_im, real_t *__restrict__ state_re,
-    real_t *__restrict__ state_im) {
-  const int p = blockIdx.x * blockDim.x + threadIdx.x;
-  if (p >= n_poles)
+// A pass of the scan over one group of tiles per thread, the pole fastest
+// across threads (i = group * n_poles + p) so that small pole counts
+// still fill whole blocks. The group covers slab rows [g L, (g + 1) L);
+// rows from `n_step_tiles` on have no step after them (the last tile).
+// Without `kWrite`, the pass starts from zero and keeps only the group's
+// end state in `edge`; with it, the pass starts from the group's true
+// start state in `edge` and writes Y, the state at each tile, into `y`.
+template <bool kWrite>
+__device__ static inline void pole_gemm_scan_pass(
+    const real_t *__restrict__ z, const int z_ld,
+    const int *__restrict__ type_ids, const real_t *__restrict__ h_last,
+    const int h_ld, const real_t *__restrict__ a_re,
+    const real_t *__restrict__ a_im, const real_t *__restrict__ g_re,
+    const real_t *__restrict__ g_im, const real_t *__restrict__ lb_re,
+    const real_t *__restrict__ lb_im, const real_t *__restrict__ injection,
+    const real_t *__restrict__ carry_re, const real_t *__restrict__ carry_im,
+    const int t_first, const int n_tiles, const int n_step_tiles,
+    const int n_poles, const int group_length, const int n_groups,
+    real_t *__restrict__ edge_re, real_t *__restrict__ edge_im,
+    real_t *__restrict__ y, const int y_ld) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n_groups * n_poles)
+    return;
+  const int group = i / n_poles;
+  const int p = i - group * n_poles;
+  int t = group * group_length;
+  const int t_stop = min(t + group_length, n_tiles);
+  const int t_steps = min(t_stop, n_step_tiles);
+  const real_t inj = injection[p];
+  real_t yr = 0, yi = 0;
+  if (kWrite) {
+    yr = edge_re[i];
+    yi = edge_im[i];
+  }
+  if (t_first + t == 0 && t < t_steps) { // tile 0: the carried charge
+    if (kWrite) {
+      y[p] = yr;
+      y[n_poles + p] = yi;
+    }
+    pole_gemm_scan_step(yr, yi, z, z_ld, type_ids, h_last, h_ld, a_re, a_im,
+                        g_re, g_im, lb_re, lb_im, inj, 0, 0, n_poles, p);
+    yr += carry_re[p];
+    yi += carry_im[p];
+    ++t;
+  }
+#pragma unroll 4
+  for (; t < t_steps; ++t) {
+    if (kWrite) {
+      const size_t row = (size_t)t * y_ld;
+      y[row + p] = yr;
+      y[row + n_poles + p] = yi;
+    }
+    pole_gemm_scan_step(yr, yi, z, z_ld, type_ids, h_last, h_ld, a_re, a_im,
+                        g_re, g_im, lb_re, lb_im, inj, t, t_first + t, n_poles,
+                        p);
+  }
+  if (kWrite) {
+    if (t < t_stop) { // the last tile: no step after it
+      const size_t row = (size_t)t * y_ld;
+      y[row + p] = yr;
+      y[row + n_poles + p] = yi;
+    }
+  } else {
+    edge_re[i] = yr;
+    edge_im[i] = yi;
+  }
+}
+
+// First pass: each group's end state, scanned from zero; Y is not
+// written. Launched with GEMM_THREADS threads per block; the launch bound
+// lifts the build's register cap, under which the unrolled loop spills.
+extern "C" __global__ void __launch_bounds__(GEMM_THREADS)
+    pole_gemm_scan_reduce(
+        const real_t *__restrict__ z, const int z_ld,
+        const int *__restrict__ type_ids, const real_t *__restrict__ h_last,
+        const int h_ld, const real_t *__restrict__ a_re,
+        const real_t *__restrict__ a_im, const real_t *__restrict__ g_re,
+        const real_t *__restrict__ g_im, const real_t *__restrict__ lb_re,
+        const real_t *__restrict__ lb_im, const real_t *__restrict__ injection,
+        const real_t *__restrict__ carry_re,
+        const real_t *__restrict__ carry_im, const int t_first,
+        const int n_tiles, const int n_step_tiles, const int n_poles,
+        const int group_length, const int n_groups, real_t *__restrict__ end_re,
+        real_t *__restrict__ end_im) {
+  pole_gemm_scan_pass<false>(
+      z, z_ld, type_ids, h_last, h_ld, a_re, a_im, g_re, g_im, lb_re, lb_im,
+      injection, carry_re, carry_im, t_first, n_tiles, n_step_tiles, n_poles,
+      group_length, n_groups, end_re, end_im, nullptr, 0);
+}
+
+// Second pass: from each group's true start state, the state Y at every
+// tile, written once. Launched with GEMM_THREADS threads per block (and
+// bound, as the first pass).
+extern "C" __global__ void __launch_bounds__(GEMM_THREADS) pole_gemm_scan_write(
+    const real_t *__restrict__ z, const int z_ld,
+    const int *__restrict__ type_ids, const real_t *__restrict__ h_last,
+    const int h_ld, const real_t *__restrict__ a_re,
+    const real_t *__restrict__ a_im, const real_t *__restrict__ g_re,
+    const real_t *__restrict__ g_im, const real_t *__restrict__ lb_re,
+    const real_t *__restrict__ lb_im, const real_t *__restrict__ injection,
+    const real_t *__restrict__ carry_re, const real_t *__restrict__ carry_im,
+    const int t_first, const int n_tiles, const int n_step_tiles,
+    const int n_poles, const int group_length, const int n_groups,
+    real_t *__restrict__ start_re, real_t *__restrict__ start_im,
+    real_t *__restrict__ y, const int y_ld) {
+  pole_gemm_scan_pass<true>(
+      z, z_ld, type_ids, h_last, h_ld, a_re, a_im, g_re, g_im, lb_re, lb_im,
+      injection, carry_re, carry_im, t_first, n_tiles, n_step_tiles, n_poles,
+      group_length, n_groups, start_re, start_im, y, y_ld);
+}
+
+// The stitch over the groups: start_{g+1} = prop_g start_g + end_g from
+// start_0 = `state`, with prop_g the group's propagator from the plan.
+// `lanes` threads per pole (a power of two up to 32, so a pole's lanes
+// share a warp) each fold a contiguous chunk of groups into one map
+// s -> P s + E, scan the maps across the lanes with warp shuffles, and
+// walk the chunk again from its true start. `state` ends as the state at
+// the next slab's first tile. Launched with GEMM_THREADS threads per
+// block, every thread of a warp taking part in the shuffles.
+extern "C" __global__ void __launch_bounds__(GEMM_THREADS)
+    pole_gemm_scan_stitch(
+        const real_t *__restrict__ end_re, const real_t *__restrict__ end_im,
+        const real_t *__restrict__ prop_re, const real_t *__restrict__ prop_im,
+        const int n_groups, const int n_poles, const int lanes,
+        real_t *__restrict__ state_re, real_t *__restrict__ state_im,
+        real_t *__restrict__ start_re, real_t *__restrict__ start_im) {
+  const unsigned all = 0xffffffffu;
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  const int p = i / lanes;
+  const int lane = i - p * lanes;
+  const bool live = p < n_poles;
+  const int chunk = (n_groups + lanes - 1) / lanes;
+  const int g0 = live ? min(lane * chunk, n_groups) : 0;
+  const int g1 = live ? min(g0 + chunk, n_groups) : 0;
+  real_t pr = 1, pi = 0, er = 0, ei = 0;
+#pragma unroll 4
+  for (int g = g0; g < g1; ++g) {
+    const size_t k = (size_t)g * n_poles + p;
+    const real_t ar = prop_re[k], ai = prop_im[k];
+    real_t nr, ni;
+    pole_gemm_cmul(ar, ai, pr, pi, nr, ni);
+    pr = nr;
+    pi = ni;
+    pole_gemm_cmul(ar, ai, er, ei, nr, ni);
+    er = nr + end_re[k];
+    ei = ni + end_im[k];
+  }
+  // inclusive scan of the maps: map_lane <- map_lane o map_{lane - offset}
+  for (int offset = 1; offset < lanes; offset *= 2) {
+    const real_t qr = __shfl_up_sync(all, pr, offset, lanes);
+    const real_t qi = __shfl_up_sync(all, pi, offset, lanes);
+    const real_t fr = __shfl_up_sync(all, er, offset, lanes);
+    const real_t fi = __shfl_up_sync(all, ei, offset, lanes);
+    if (lane >= offset) {
+      real_t nr, ni;
+      pole_gemm_cmul(pr, pi, fr, fi, nr, ni);
+      er += nr;
+      ei += ni;
+      pole_gemm_cmul(pr, pi, qr, qi, nr, ni);
+      pr = nr;
+      pi = ni;
+    }
+  }
+  // the map of all chunks before this one
+  const real_t xr = __shfl_up_sync(all, pr, 1, lanes);
+  const real_t xi = __shfl_up_sync(all, pi, 1, lanes);
+  const real_t yr = __shfl_up_sync(all, er, 1, lanes);
+  const real_t yi = __shfl_up_sync(all, ei, 1, lanes);
+  if (!live)
     return;
   real_t sr = state_re[p], si = state_im[p];
-  for (int group = 0; group < n_groups; ++group) {
-    const size_t j = (size_t)group * n_poles + p;
-    start_re[j] = sr;
-    start_im[j] = si;
+  if (lane > 0) {
     real_t nr, ni;
-    pole_gemm_cmul(prop_re[j], prop_im[j], sr, si, nr, ni);
-    sr = nr + end_re[j];
-    si = ni + end_im[j];
+    pole_gemm_cmul(xr, xi, sr, si, nr, ni);
+    sr = nr + yr;
+    si = ni + yi;
   }
-  state_re[p] = sr; // the state at the next slab's first tile
-  state_im[p] = si;
-}
-
-extern "C" __global__ void pole_gemm_scan_fix(
-    const int *__restrict__ type_ids, const real_t *__restrict__ a_re,
-    const real_t *__restrict__ a_im, const real_t *__restrict__ start_re,
-    const real_t *__restrict__ start_im, const int t_first, const int n_tiles,
-    const int n_poles, const int group_length, real_t *__restrict__ y,
-    const int y_ld) {
-  const int p = blockIdx.x * blockDim.x + threadIdx.x;
-  const int group = blockIdx.y;
-  if (p >= n_poles)
-    return;
-  const int t0 = group * group_length;
-  const int t1 = min(t0 + group_length, n_tiles);
-  const size_t j = (size_t)group * n_poles + p;
-  real_t cr = start_re[j], ci = start_im[j];
-  for (int t = t0; t < t1; ++t) {
-    const size_t row = (size_t)t * y_ld;
-    y[row + p] += cr;
-    y[row + n_poles + p] += ci;
-    const int type = type_ids[t_first + t];
-    if (type < 0)
-      break;
-    const size_t k = (size_t)type * n_poles + p;
+#pragma unroll 4
+  for (int g = g0; g < g1; ++g) {
+    const size_t k = (size_t)g * n_poles + p;
+    start_re[k] = sr;
+    start_im[k] = si;
     real_t nr, ni;
-    pole_gemm_cmul(a_re[k], a_im[k], cr, ci, nr, ni);
-    cr = nr;
-    ci = ni;
+    pole_gemm_cmul(prop_re[k], prop_im[k], sr, si, nr, ni);
+    sr = nr + end_re[k];
+    si = ni + end_im[k];
+  }
+  if (lane == lanes - 1) { // its chunk ends at the last group
+    state_re[p] = sr;
+    state_im[p] = si;
   }
 }
 
@@ -203,7 +317,6 @@ extern "C" __global__ void pole_gemm_scan_fix(
 // [E_re; -E_im] of the read-out GEMM's [E_re; -E_im; T]: one block per such
 // bin sums over the poles. The other blocks copy the remaining bins.
 // Launched with GEMM_THREADS threads per block.
-#define GEMM_THREADS 128
 extern "C" __global__ void
 pole_gemm_readout(const real_t *__restrict__ reads, const long long bin_first,
                   const long long n_slab_bins, const int n_carried_bins,

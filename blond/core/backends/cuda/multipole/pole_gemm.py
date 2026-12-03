@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import cupy as cp  # type: ignore
 import numpy as np
+from cupy.cuda import driver  # type: ignore
 from cupy_backends.cuda.libs import cublas  # type: ignore
 
 from blond.core.backends.cuda.gpu_module import FLOAT, gpu_module
@@ -24,9 +25,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from cupy.typing import NDArray as CupyArray  # type: ignore
     from numpy.typing import NDArray as NumpyArray
 
-_pole_gemm_scan_local = gpu_module.get_function("pole_gemm_scan_local")
-_pole_gemm_scan_groups = gpu_module.get_function("pole_gemm_scan_groups")
-_pole_gemm_scan_fix = gpu_module.get_function("pole_gemm_scan_fix")
+_pole_gemm_scan_reduce = gpu_module.get_function("pole_gemm_scan_reduce")
+_pole_gemm_scan_stitch = gpu_module.get_function("pole_gemm_scan_stitch")
+_pole_gemm_scan_write = gpu_module.get_function("pole_gemm_scan_write")
 _pole_gemm_prep = gpu_module.get_function("pole_gemm_prep")
 _pole_gemm_readout = gpu_module.get_function("pole_gemm_readout")
 _pole_gemm_handover = gpu_module.get_function("pole_gemm_handover")
@@ -45,6 +46,25 @@ _MAX_GEMM_SLAB_BYTES = min(2**31, cp.cuda.Device(0).mem_info[1] // 8)
 # Threads per block of the GEMM kernels: one pole, or one charge or bin,
 # per thread; GEMM_THREADS in pole_gemm.cuh.
 _GEMM_THREADS = 128
+# The stitch gives a pole up to 32 threads (a warp), each with a chunk of
+# at least this many groups.
+_GEMM_STITCH_CHUNK = 4
+_WARP_SIZE = 32
+# Fewest tiles per group of the scan on long grids: shorter groups would
+# move a fair share of the scan's traffic through the stitch.
+_GEMM_MIN_GROUP_TILES = 32
+# Threads of the scan passes the GPU holds at once (one pole and group
+# each); the plan cuts the scan into groups to fill them.
+_RESIDENT_SCAN_THREADS = (
+    cp.cuda.runtime.getDeviceProperties(0)["multiProcessorCount"]
+    * _GEMM_THREADS
+    * min(
+        driver.occupancyMaxActiveBlocksPerMultiprocessor(
+            kernel.kernel.ptr, _GEMM_THREADS, 0
+        )
+        for kernel in (_pole_gemm_scan_reduce, _pole_gemm_scan_write)
+    )
+)
 # Threads per block of `pole_near_field`; POLE_NEAR_THREADS in pole_gemm.cuh.
 _NEAR_FIELD_THREADS = 256
 # cuBLAS scalars, read from the host (CUBLAS_POINTER_MODE_HOST).
@@ -111,20 +131,39 @@ class _GemmRotation:
 
 
 @dataclass(frozen=True, eq=False)
+class _GemmSlab:
+    """A slab of tiles of `PoleTileGemmPlan` and the groups of its scan."""
+
+    # Its tiles [first, stop).
+    first: int
+    stop: int
+    # Tiles per group of the scan, and the number of groups.
+    group_length: int
+    n_groups: int
+    # Threads per pole of the stitch over the groups.
+    stitch_lanes: int
+    # Per group and pole [groups, poles]: the propagator over the group's
+    # steps, exp(p (start of the group's last tile or the next group -
+    # start of its first tile)).
+    prop: tuple[CupyArray, CupyArray]
+
+
+@dataclass(frozen=True, eq=False)
 class _GemmWorkspace:
     """Device buffers of `wake_from_pole_residue_gemm`, reused every call."""
 
     # [slab tiles, 2 poles + K + 1]: rows [Y_re | Y_im | h].
     work: CupyArray
+    # A view of `work` from its first row's last charge on: the scan reads
+    # each tile's last charge from it, a row of `work` apart.
+    h_last: CupyArray
     # [slab tiles, 2 poles]: rows [Z_re | Z_im].
     z: CupyArray
     # [slab tiles * K]: the slab's read-outs, bin by bin.
     reads: CupyArray
-    # Per group of tiles and pole: the scan's end, propagator and start.
+    # Per group of tiles and pole: the scan's end and start.
     end_re: CupyArray
     end_im: CupyArray
-    prop_re: CupyArray
-    prop_im: CupyArray
     start_re: CupyArray
     start_im: CupyArray
     # Per pole: the scan's state, the carried charge's injection after
@@ -154,9 +193,8 @@ class PoleTileGemmPlan:
     n_poles: int
     tile_length: int
     bin_dt: float
-    # Host: per slab, its tiles [first, stop), and the scan's group length
-    # and number of groups.
-    slabs: tuple[tuple[int, int, int, int], ...]
+    # Per slab: its tiles and the groups of its scan.
+    slabs: tuple[_GemmSlab, ...]
     # Bins in the last tile.
     last_tile_length: int
     # Position, in whole bins from the first bin, of the second tile's
@@ -165,8 +203,6 @@ class PoleTileGemmPlan:
     # Per tile: the bins of its charges, the halo (the previous bin, if
     # adjacent) first; `n_bins` stands for no charge.
     gather: CupyArray
-    # Per tile: its last bin (`n_bins` for the last tile).
-    last_bin: CupyArray
     # Per tile: the type of the step to the next tile, -1 for the last.
     type_ids: CupyArray
     # Per pole: p bin_dt (complex), the conjugate-pair factor and the
@@ -239,21 +275,66 @@ def _gemm_rotation(
 
 
 def _gemm_slabs(
-    n_tiles: int, slab_tiles: int
+    n_tiles: int, slab_tiles: int, n_poles: int, resident_threads: int
 ) -> tuple[tuple[int, int, int, int], ...]:
-    """Per slab: first and stop tile, the scan's group length and groups."""
+    """
+    Per slab: first and stop tile, the scan's group length and groups.
+
+    The scan runs a thread per pole and group, so the groups are as many
+    as fill `resident_threads`, but not shorter than about sqrt(n) / 4
+    tiles (n tiles in the slab), where the walk of a group and the
+    stitch's walk over the groups (32 threads per pole) take about as
+    long, nor than `_GEMM_MIN_GROUP_TILES`, if longer: the stitch's
+    traffic stays small.
+    """
     slabs = []
     for first in range(0, n_tiles, slab_tiles):
         stop = min(first + slab_tiles, n_tiles)
         n_slab_tiles = stop - first
-        # ~sqrt(2 n_tiles) groups: the local and the stitching pass balance
-        n_groups = max(
-            1, min(n_slab_tiles, round(math.sqrt(2 * n_slab_tiles)))
+        wanted_groups = -(-resident_threads // n_poles)
+        shortest = min(
+            _GEMM_MIN_GROUP_TILES, math.ceil(math.sqrt(n_slab_tiles) / 4)
         )
-        group_length = -(-n_slab_tiles // n_groups)
+        group_length = min(
+            n_slab_tiles, max(shortest, n_slab_tiles // wanted_groups)
+        )
         n_groups = -(-n_slab_tiles // group_length)
         slabs.append((first, stop, group_length, n_groups))
     return tuple(slabs)
+
+
+def _stitch_lanes(n_groups: int) -> int:
+    """Threads per pole of the stitch: a power of two up to 32."""
+    lanes = 1
+    while lanes < _WARP_SIZE and lanes * _GEMM_STITCH_CHUNK < n_groups:
+        lanes *= 2
+    return lanes
+
+
+def _gemm_slab(
+    first: int,
+    stop: int,
+    group_length: int,
+    n_groups: int,
+    starts: NumpyArray,
+    pole_dt: CupyArray,
+) -> _GemmSlab:
+    """A slab and its groups' propagators, from the tiles' `starts`."""
+    group_first = first + group_length * np.arange(n_groups)
+    # each group steps to the next group's first tile, the last group of
+    # the grid only to its last tile
+    group_stop = np.minimum(
+        np.minimum(group_first + group_length, stop), len(starts) - 1
+    )
+    spans = cp.asarray(starts[group_stop] - starts[group_first], dtype=FLOAT)
+    return _GemmSlab(
+        first=first,
+        stop=stop,
+        group_length=group_length,
+        n_groups=n_groups,
+        stitch_lanes=_stitch_lanes(n_groups),
+        prop=_planar(cp.exp(spans[:, None] * pole_dt[None, :])),
+    )
 
 
 def _gemm_workspace(
@@ -264,16 +345,14 @@ def _gemm_workspace(
     def per_pole(rows: int = 1) -> CupyArray:
         return cp.zeros((rows, n_poles) if rows > 1 else n_poles, dtype=FLOAT)
 
+    work = cp.zeros((slab_tiles, 2 * n_poles + tile_length + 1), dtype=FLOAT)
     return _GemmWorkspace(
-        work=cp.zeros(
-            (slab_tiles, 2 * n_poles + tile_length + 1), dtype=FLOAT
-        ),
+        work=work,
+        h_last=work.reshape(-1)[2 * n_poles + tile_length :],
         z=cp.zeros((slab_tiles, 2 * n_poles), dtype=FLOAT),
         reads=cp.zeros(slab_tiles * tile_length, dtype=FLOAT),
         end_re=per_pole(n_groups),
         end_im=per_pole(n_groups),
-        prop_re=per_pole(n_groups),
-        prop_im=per_pole(n_groups),
         start_re=per_pole(n_groups),
         start_im=per_pole(n_groups),
         state_re=per_pole(),
@@ -354,8 +433,6 @@ class CudaNoParitySpecials:
         halo[1:][adjacent] = first[1:][adjacent] - 1
         columns = first[:, None] + np.arange(k)[None, :]
         columns[columns >= np.append(first[1:], n_bins)[:, None]] = n_bins
-        last_bin = np.minimum(first + k - 1, n_bins)
-        last_bin[-1] = n_bins  # no step after the last tile
         # steps between tiles: their gap beyond a tile, as types
         gaps = starts[1:] - starts[:-1] - k
         type_gaps, type_ids = np.unique(gaps, return_inverse=True)
@@ -382,7 +459,12 @@ class CudaNoParitySpecials:
         last_tile_length = n_bins - int(first[-1])
         bytes_per_tile = (4 * n_poles + 2 * k + 1) * 8
         slab_tiles = max(1, min(n_tiles, max_slab_bytes // bytes_per_tile))
-        slabs = _gemm_slabs(n_tiles, slab_tiles)
+        slabs = tuple(
+            _gemm_slab(*slab, starts, pole_dt)
+            for slab in _gemm_slabs(
+                n_tiles, slab_tiles, n_poles, _RESIDENT_SCAN_THREADS
+            )
+        )
         return PoleTileGemmPlan(
             n_bins=n_bins,
             n_tiles=n_tiles,
@@ -396,7 +478,6 @@ class CudaNoParitySpecials:
                 np.concatenate((halo[:, None], columns), axis=1),
                 dtype=np.int64,
             ),
-            last_bin=cp.asarray(last_bin, dtype=np.int64),
             type_ids=cp.asarray(np.append(type_ids, -1), dtype=np.int32),
             pole_dt=pole_dt,
             pair=pair,
@@ -420,7 +501,7 @@ class CudaNoParitySpecials:
             },
             workspace=_gemm_workspace(
                 slab_tiles,
-                max(slab[3] for slab in slabs),
+                max(slab.n_groups for slab in slabs),
                 n_poles,
                 k,
             ),
@@ -508,7 +589,8 @@ class CudaNoParitySpecials:
         n_bins_arg, n_poles_arg = np.int32(n_bins), np.int32(n_poles)
         pole_blocks = _blocks(n_poles, _GEMM_THREADS)
         block = (_GEMM_THREADS, 1, 1)
-        for first, stop, group_length, n_groups in plan.slabs:
+        for slab in plan.slabs:
+            first, stop = slab.first, slab.stop
             n_slab_tiles = stop - first
             # the per-pole quantities once, with the first slab's charges
             n_prep_poles = n_poles if first == 0 else 0
@@ -557,64 +639,54 @@ class CudaNoParitySpecials:
                 z_ld,
                 k + 1,
             )
-            scan_grid = (pole_blocks, n_groups, 1)
-            _pole_gemm_scan_local(
-                scan_grid,
-                block,
-                (
-                    z,
-                    np.int32(z_ld),
-                    plan.type_ids,
-                    plan.last_bin,
-                    profile,
-                    factor,
-                    n_bins_arg,
-                    *plan.step,
-                    *plan.own,
-                    *plan.last,
-                    rotation.injection,
-                    ws.carry_re,
-                    ws.carry_im,
-                    np.int32(first),
-                    np.int32(n_slab_tiles),
-                    n_poles_arg,
-                    np.int32(group_length),
-                    work,
-                    np.int32(work_ld),
-                    ws.end_re,
-                    ws.end_im,
-                    ws.prop_re,
-                    ws.prop_im,
-                ),
+            # the scan: each group's end, the stitch, then Y once
+            n_step_tiles = n_slab_tiles - (stop == plan.n_tiles)
+            scan_args = (
+                z,
+                np.int32(z_ld),
+                plan.type_ids,
+                ws.h_last,
+                np.int32(work_ld),
+                *plan.step,
+                *plan.own,
+                *plan.last,
+                rotation.injection,
+                ws.carry_re,
+                ws.carry_im,
+                np.int32(first),
+                np.int32(n_slab_tiles),
+                np.int32(n_step_tiles),
+                n_poles_arg,
+                np.int32(slab.group_length),
+                np.int32(slab.n_groups),
             )
-            _pole_gemm_scan_groups(
-                (pole_blocks,),
+            scan_blocks = (_blocks(slab.n_groups * n_poles, _GEMM_THREADS),)
+            _pole_gemm_scan_reduce(
+                scan_blocks, block, (*scan_args, ws.end_re, ws.end_im)
+            )
+            _pole_gemm_scan_stitch(
+                (_blocks(n_poles * slab.stitch_lanes, _GEMM_THREADS),),
                 block,
                 (
                     ws.end_re,
                     ws.end_im,
-                    ws.prop_re,
-                    ws.prop_im,
-                    np.int32(n_groups),
+                    *slab.prop,
+                    np.int32(slab.n_groups),
                     n_poles_arg,
-                    ws.start_re,
-                    ws.start_im,
+                    np.int32(slab.stitch_lanes),
                     ws.state_re,
                     ws.state_im,
-                ),
-            )
-            _pole_gemm_scan_fix(
-                scan_grid,
-                block,
-                (
-                    plan.type_ids,
-                    *plan.step,
                     ws.start_re,
                     ws.start_im,
-                    np.int32(first),
-                    np.int32(n_slab_tiles),
-                    n_poles_arg,
-                    np.int32(group_length),
+                ),
+            )
+            _pole_gemm_scan_write(
+                scan_blocks,
+                block,
+                (
+                    *scan_args,
+                    ws.start_re,
+                    ws.start_im,
                     work,
                     np.int32(work_ld),
                 ),
@@ -658,7 +730,7 @@ class CudaNoParitySpecials:
             (
                 work,
                 np.int32(work_ld),
-                np.int32(plan.n_tiles - 1 - plan.slabs[-1][0]),
+                np.int32(plan.n_tiles - 1 - plan.slabs[-1].first),
                 np.int32(h_col),
                 np.int32(plan.last_tile_length),
                 n_poles_arg,
