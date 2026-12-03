@@ -18,10 +18,11 @@ folder, compiled by nvcc with the build's flags) and its ``pole_gemm.py``
 is loaded against that cubin.
 
 Per configuration it prints the time per call (median of the repeats, and
-their spread) and, with ``--stages``, the time per kernel, from CUDA events
-recorded after every launch (a stage includes any idle gap before it, so
-at small sizes the launch overhead shows up in the stages). The voltages
-of the two versions are compared too.
+their spread, and the speed-up over the baseline) and, with ``--stages``,
+the time per kernel, from CUDA events recorded after every launch, on
+plans without CUDA graphs (a stage includes any idle gap before it, so at
+small sizes the launch overhead shows up in the stages). ``--plain`` adds
+the working tree without CUDA graphs. The voltages are compared too.
 
     python dev_tools/performance_blond3/wakes/pole_gemm_versions.py \
         --baseline <rev> --poles 20 100 1000 --bunches 1 64 1024 8192
@@ -32,6 +33,7 @@ Time it alone on the machine: other GPU or CPU load skews the numbers.
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import statistics
 import subprocess
@@ -129,15 +131,24 @@ def synthetic_poles(n_poles: int, seed: int = 0):
 class Case:
     """One version's plan and call on one grid and set of poles."""
 
-    def __init__(self, module, offsets, poles, residues, signs) -> None:
-        self.module = module
-        specials = module.CudaNoParitySpecials
-        self.plan = specials.pole_tile_gemm_plan(
+    def __init__(
+        self, version, offsets, poles, residues, signs, use_graph=None
+    ) -> None:
+        self.label, self.module, graph_option = version
+        if use_graph is None:
+            use_graph = graph_option
+        specials = self.module.CudaNoParitySpecials
+        options = {}
+        planner = specials.pole_tile_gemm_plan
+        if "use_graph" in inspect.signature(planner).parameters:
+            options["use_graph"] = use_graph
+        self.plan = planner(
             bin_offsets=offsets,
             poles=cp.asarray(poles),
             residues=cp.asarray(residues),
             counterrotating_pole_signs=cp.asarray(signs),
             bin_dt=BIN_DT,
+            **options,
         )
         n_bins = len(offsets)
         rng = np.random.default_rng(1)
@@ -252,14 +263,17 @@ def compare(args, versions, n_poles: int, n_bunches: int) -> None:
     """Time `versions` interleaved on one configuration and print it."""
     offsets = grid(n_bunches)
     poles, residues, signs = synthetic_poles(n_poles)
-    cases = [Case(m, offsets, poles, residues, signs) for m in versions]
+    cases = [Case(v, offsets, poles, residues, signs) for v in versions]
     for case in cases:
         case.reset()
         case()
         case()
     voltages = [cp.asnumpy(case.voltage) for case in cases]
     scale = float(np.max(np.abs(voltages[0]))) or 1.0
-    mismatch = float(np.max(np.abs(voltages[1] - voltages[0]))) / scale
+    mismatch = max(
+        float(np.max(np.abs(voltage - voltages[0]))) / scale
+        for voltage in voltages[1:]
+    )
     n_calls = _calls_for(cases[0], args.budget)
     per_call: list[list[float]] = [[] for _ in cases]
     for _ in range(args.repeats):
@@ -274,30 +288,39 @@ def compare(args, versions, n_poles: int, n_bunches: int) -> None:
     )
     for case, times, median in zip(cases, per_call, medians, strict=True):
         print(
-            f"  {case.module.revision:>28}: {_us(median)} us/call "
+            f"  {case.label:>32}: {_us(median)} us/call "
             f"[{_us(min(times)).strip()} .. {_us(max(times)).strip()}]"
+            f"  {medians[0] / median:5.2f}x"
         )
-    print(f"  {'speed-up':>28}: {medians[0] / medians[1]:10.2f}x")
     if not args.stages:
         return
-    stage_times: list[dict[str, list[float]]] = [{} for _ in cases]
+    # per kernel, on plans without graphs: a graph hides its launches
+    modules = list({id(v[1]): v for v in versions}.values())
+    stage_cases = [
+        Case(v, offsets, poles, residues, signs, use_graph=False)
+        for v in modules
+    ]
+    stage_times: list[dict[str, list[float]]] = [{} for _ in stage_cases]
     for _ in range(args.repeats):
-        for case, table in zip(cases, stage_times, strict=True):
+        for case, table in zip(stage_cases, stage_times, strict=True):
             with StageTimer(case.module) as timer:
                 for label, value in timer.stages(case).items():
                     table.setdefault(label, []).append(value)
     labels = list(
         dict.fromkeys(label for table in stage_times for label in table)
     )
-    print(f"  {'us per call, by stage':>28}{'baseline':>12}{'current':>12}")
+    print(
+        f"  {'us per call, by stage':>32}"
+        + "".join(f"{case.label[:15]:>16}" for case in stage_cases)
+    )
     for label in labels:
         cells = "".join(
-            f"{statistics.median(table[label]) * 1e6:12.1f}"
+            f"{statistics.median(table[label]) * 1e6:16.1f}"
             if label in table
-            else f"{'-':>12}"
+            else f"{'-':>16}"
             for table in stage_times
         )
-        print(f"  {label:>28}{cells}")
+        print(f"  {label:>32}{cells}")
 
 
 def main() -> None:
@@ -305,7 +328,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     parser.add_argument(
         "--baseline",
-        default="origin/blonder_feature/pole_residue-direct_inductive_term",
+        default="blonder_feature/pole_residue-gemm_scan",
         help="git revision to compare against (default: the MR's target)",
     )
     parser.add_argument(
@@ -322,14 +345,26 @@ def main() -> None:
         help="seconds per timed batch of calls",
     )
     parser.add_argument(
-        "--stages", action="store_true", help="also time every kernel"
+        "--stages",
+        action="store_true",
+        help="also time every kernel (on plans without CUDA graphs)",
+    )
+    parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="also time the working tree without CUDA graphs",
     )
     args = parser.parse_args()
-    versions = [load_revision(args.baseline), current_gemm]
-    current_gemm.revision = "working tree"
+    baseline = load_revision(args.baseline)
+    versions = [
+        (baseline.revision, baseline, True),
+        ("working tree", current_gemm, True),
+    ]
+    if args.plain:
+        versions.append(("working tree, no graph", current_gemm, False))
     print(
         f"GPU: {cp.cuda.runtime.getDeviceProperties(0)['name'].decode()}; "
-        f"baseline {versions[0].revision} vs the working tree "
+        f"baseline {baseline.revision} vs the working tree "
         f"({os.path.dirname(blond.__file__)})"
     )
     for n_poles in args.poles:
