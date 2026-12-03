@@ -146,9 +146,10 @@ class TestChunkedPoleKernel(BLonDTestCase):
                 )
 
     def test_single_pass_matches_python_reference(self) -> None:
-        """More poles than a block holds, and fewer: the kernel then takes
-        the wake within a tile from the block's own powers."""
-        for n_poles in (21, 5):
+        """The wake within a tile from the wrapper (37 poles), and built by
+        the kernel, from one block's powers and an exp per further pole
+        (21) or from the powers alone (5)."""
+        for n_poles in (37, 21, 5):
             with self.subTest(n_poles=n_poles):
                 self._check_single_pass_against_python(n_poles)
 

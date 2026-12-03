@@ -149,20 +149,33 @@ __device__ static void pole_tile_load(
   __syncthreads();
 }
 
-// The poles' wake within a tile, summed over all poles, at the lags below
-// a tile, into sh.wake: w[lag] = Re sum_p pair_p rho_p d_p^lag (the
-// counter-rotation flips of injection and read-out cancel). Taken from
-// `wake` if given, else from the block's powers: the block holds all poles.
+// The poles' wake within a tile, summed over all `n_poles` poles, at the
+// lags below a tile, into sh.wake: w[lag] = Re sum_p pair_p rho_p d_p^lag
+// (the counter-rotation flips of injection and read-out cancel). Taken
+// from `wake` if given; else the first block sums its own poles from its
+// powers and the rest, which should be few, with an exp each.
 __device__ static void pole_tile_wake(PoleTileShared &sh,
-                                      const real_t *__restrict__ wake) {
+                                      const real_t *__restrict__ wake,
+                                      const real_t *__restrict__ poles,
+                                      const real_t *__restrict__ residues,
+                                      const real_t bin_dt, const int n_poles) {
   const int lag = threadIdx.x; // POLE_THREADS == POLE_TILE
   real_t w = 0;
-  if (wake != nullptr)
+  if (wake != nullptr) {
     w = wake[lag];
-  else // injection times read-out is pair rho; 0 on idle lanes
+  } else {
+    // injection times read-out is pair rho; 0 on idle lanes
     for (int j = 0; j < POLE_BLOCK; ++j)
       w += sh.injection[j] * (sh.readout_re[j] * sh.power_re[lag][j] -
                               sh.readout_im[j] * sh.power_im[lag][j]);
+    for (int p = POLE_BLOCK; p < n_poles; ++p) {
+      const real_t pr = poles[2 * p], pi = poles[2 * p + 1];
+      real_t e_re, e_im;
+      pole_cexp(pr * bin_dt * lag, pi * bin_dt * lag, e_re, e_im);
+      const real_t pair = (pi == real_t(0)) ? real_t(1) : real_t(2);
+      w += pair * (residues[2 * p] * e_re - residues[2 * p + 1] * e_im);
+    }
+  }
   sh.wake[lag] = w;
 }
 
@@ -428,7 +441,7 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
   // the first pole block adds the wake within the tiles, of all poles
   const bool add_wake = blockIdx.x == 0;
   if (add_wake)
-    pole_tile_wake(sh, wake);
+    pole_tile_wake(sh, wake, poles, residues, bin_dt, n_poles);
   __syncthreads();
   pole_tile_read_state(sh);
   __syncthreads();
