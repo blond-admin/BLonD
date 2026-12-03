@@ -172,14 +172,15 @@ __device__ static void pole_tile_fetch(PoleTileShared &sh,
   __syncthreads();
 }
 
-// The tile's own sum Z, one pole per POLE_THREADS / POLE_BLOCK threads.
-__device__ static void pole_tile_own(PoleTileShared &sh) {
+// The tile's own sum Z, one pole per POLE_THREADS / POLE_BLOCK threads;
+// only the block's `live_poles` poles.
+__device__ static void pole_tile_own(PoleTileShared &sh, const int live_poles) {
   const int tid = threadIdx.x;
   const int lanes = POLE_THREADS / POLE_BLOCK; // threads per pole
   const int j = tid / lanes, part = tid % lanes;
   const int length = sh.tile_length;
   real_t z_re = 0, z_im = 0;
-  for (int s = part; s < length; s += lanes) {
+  for (int s = part; j < live_poles && s < length; s += lanes) {
     const real_t h = sh.charges[s];
     z_re += h * sh.power_re[length - 1 - s][j];
     z_im += h * sh.power_im[length - 1 - s][j];
@@ -194,8 +195,9 @@ __device__ static void pole_tile_own(PoleTileShared &sh) {
   }
 }
 
-// The tile's read-outs, one per thread, added to `voltage`.
-__device__ static void pole_tile_read(PoleTileShared &sh,
+// The tile's read-outs, one per thread, added to `voltage`; the block's
+// first `live_poles` poles.
+__device__ static void pole_tile_read(PoleTileShared &sh, const int live_poles,
                                       const real_t *__restrict__ wake,
                                       const bool add_wake,
                                       const bool add_carried, const int first,
@@ -204,11 +206,11 @@ __device__ static void pole_tile_read(PoleTileShared &sh,
   if (k >= sh.tile_length)
     return;
   real_t v = 0;
-  for (int j = 0; j < POLE_BLOCK; ++j)
+  for (int j = 0; j < live_poles; ++j)
     v += sh.power_re[k][j] * sh.read_state_re[j] -
          sh.power_im[k][j] * sh.read_state_im[j];
   if (add_carried && k >= 1) // the carried charge sits at -1
-    for (int j = 0; j < POLE_BLOCK; ++j)
+    for (int j = 0; j < live_poles; ++j)
       v += sh.power_re[k - 1][j] * sh.read_carried_re[j] -
            sh.power_im[k - 1][j] * sh.read_carried_im[j];
   if (add_wake) // the poles' wake within the tile, summed over all poles
@@ -276,6 +278,8 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
         const int n_chunks, real_t *__restrict__ chunk_maps) {
   __shared__ PoleTileShared sh;
   const int first_pole = blockIdx.x * POLE_BLOCK;
+  // the block's live poles: the last block may have fewer than POLE_BLOCK
+  const int live_poles = min(POLE_BLOCK, n_poles - first_pole);
   const int chunk = blockIdx.y;
   if (chunk >= n_chunks - 1)
     return;
@@ -287,7 +291,7 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
   int first = start;
   while (first < stop) {
     pole_tile_fetch(sh, offsets, profile, factor, first, stop);
-    pole_tile_own(sh);
+    pole_tile_own(sh, live_poles);
     __syncthreads();
     const int next = first + sh.tile_length;
     pole_tile_step(sh, offsets[first], offsets[next], first == 0);
@@ -321,6 +325,8 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
         real_t *__restrict__ states, real_t *__restrict__ voltage) {
   __shared__ PoleTileShared sh;
   const int first_pole = blockIdx.x * POLE_BLOCK;
+  // the block's live poles: the last block may have fewer than POLE_BLOCK
+  const int live_poles = min(POLE_BLOCK, n_poles - first_pole);
   const int chunk = blockIdx.y;
   pole_tile_load(sh, poles, residues, signs, states, is_cr, carried_cr,
                  carried_charge[0], carried_lag_dt, state_lag_dt, bin_dt,
@@ -348,8 +354,8 @@ extern "C" __global__ void __launch_bounds__(POLE_THREADS)
   int first = start;
   while (first < stop) {
     pole_tile_fetch(sh, offsets, profile, factor, first, stop);
-    pole_tile_own(sh);
-    pole_tile_read(sh, wake, add_wake, first == 0, first, voltage);
+    pole_tile_own(sh, live_poles);
+    pole_tile_read(sh, live_poles, wake, add_wake, first == 0, first, voltage);
     __syncthreads();
     const int next = first + sh.tile_length;
     if (next == n_bins) { // hand over: one bin before the last bin
