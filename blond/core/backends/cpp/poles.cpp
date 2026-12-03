@@ -9,8 +9,7 @@
 // C++ implementation of the far field of a pole-residue (vector fitting)
 // wake, parallelized with OpenMP over time chunks or over poles (see
 // `run_split`) and vectorized over blocks of poles within each thread.
-// Mirrors
-// `PythonSpecials.wake_from_pole_residue`; see
+// Mirrors `PythonSpecials.wake_from_pole_residue`; see
 // `Specials.wake_from_pole_residue` in blond/core/backends/backend.py for
 // the contract.
 //
