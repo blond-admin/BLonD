@@ -283,9 +283,9 @@ struct TimeChunkStart {
 // `replay` replays the clock of `PythonSpecials.wake_from_pole_residue`
 // along the time axis, with the arithmetic and the comparisons of the
 // reference, so its decisions are the same, and hands every step to a
-// sink: `step(kind, delta, charge)` to decay and add a charge, `read()`
-// to read out the next bin. A sink can stop the replay when it is
-// `full()`; the next call resumes it.
+// sink: `step(kind, delta, charge)` to decay and add a charge,
+// `read(bin_i)` to read out bin `bin_i`. A sink can stop the replay when
+// it is `full()`; the next call resumes it.
 //
 // A step of one bin and one within the tolerance (no step) need nothing
 // per pole. Any other length becomes a kind, and every block tabulates
@@ -346,7 +346,7 @@ public:
         next_bin++;
       }
       decay(sink, clock, read_time);
-      sink.read();
+      sink.read(bin_i);
       if (bin_i == 0) {
         carried(sink, clock);
       }
@@ -701,6 +701,15 @@ BLOND_NOINLINE void prepare_rare_step(PoleBlock<V, W> &block,
   }
 }
 
+// The same, with the kinds of `stream`: the replay passes the stream it
+// holds anyway, so its loop keeps no pointer to the kinds alive.
+template <int V, int W>
+BLOND_NOINLINE void prepare_rare_step(PoleBlock<V, W> &block,
+                                      const StepStream &stream, const int kind,
+                                      const real_t delta) {
+  prepare_rare_step<V, W>(block, stream.kind_steps(), kind, delta);
+}
+
 // state = state * decay + injection * charge
 template <class vec>
 inline void decay_and_inject(vec &state_re, vec &state_im, const vec &decay_re,
@@ -778,7 +787,7 @@ struct ChunkSink {
   }
 
   // A bin without a step of its own reads after a step that does nothing.
-  void read() {
+  void read(int /*bin_i*/) {
     if (n_steps == 0 || steps[n_steps - 1].read) {
       step(kIdentity, 0, 0);
     }
@@ -825,11 +834,13 @@ template <int V, int W> struct BlockRegisters {
     }
   }
 
-  // Any other step; the registers are saved around the call.
-  BLOND_INLINE void other(PoleBlock<V, W> &block, const real_t *kind_steps,
+  // Any other step, with the kinds of `kinds` (a table or a stream); the
+  // registers are saved around the call.
+  template <class Kinds>
+  BLOND_INLINE void other(PoleBlock<V, W> &block, const Kinds &kinds,
                           const int kind, const real_t delta,
                           const real_t charge) {
-    prepare_rare_step<V, W>(block, kind_steps, kind, delta);
+    prepare_rare_step<V, W>(block, kinds, kind, delta);
     const vec charges = splat<vec>(charge);
     for (int v = 0; v < V; v++) {
       decay_and_inject(state_re[v], state_im[v], block.factor_re[v],
@@ -892,20 +903,44 @@ real_t *run_steps(PoleBlock<V, W> &block, const real_t *kind_steps,
 }
 
 // A sink of `StepStream::replay` that runs every step on one block right
-// away: with few poles, the replay and the arithmetic overlap. With
-// `kRead` it writes the read-outs to `vt`; without, it records the steps
-// to `recorder`.
-template <int V, int W, bool kRead> struct BlockSink {
+// away and writes the read-out of bin i to `voltage[i]`: with few poles,
+// the replay and the arithmetic overlap. Indexed by the replay's bin, not
+// through a pointer of its own: that one more live register made GCC
+// keep the one-pole loop's counters in memory (~5% slower).
+template <int V, int W> struct BlockSink {
+  BlockRegisters<V, W> registers;
+  PoleBlock<V, W> &block;
+  const StepStream &stream;
+  real_t *__restrict__ voltage;
+
+  BlockSink(PoleBlock<V, W> &block_, const StepStream &stream_,
+            real_t *voltage_)
+      : registers(block_), block(block_), stream(stream_), voltage(voltage_) {}
+
+  bool full() const { return false; }
+
+  void step(const int kind, const real_t delta, const real_t charge) {
+    if (BLOND_LIKELY(kind == kOneBin)) {
+      registers.one_bin(charge);
+    } else {
+      registers.other(block, stream, kind, delta, charge);
+    }
+  }
+
+  void read(const int bin_i) { voltage[bin_i] = registers.read(); }
+};
+
+// A sink of `StepStream::replay` that runs every step on one block right
+// away, without read-outs, and records the steps (pass 1).
+template <int V, int W> struct RecordingBlockSink {
   BlockRegisters<V, W> registers;
   PoleBlock<V, W> &block;
   const real_t *kind_steps;
-  real_t *__restrict__ vt;
   ChunkSink recorder;
 
-  BlockSink(PoleBlock<V, W> &block_, const StepStream &stream, real_t *vt_,
-            Step *record, SpanCounter *counter)
-      : registers(block_), block(block_), kind_steps(stream.kind_steps()),
-        vt(vt_) {
+  RecordingBlockSink(PoleBlock<V, W> &block_, const StepStream &stream,
+                     Step *record, SpanCounter *counter)
+      : registers(block_), block(block_), kind_steps(stream.kind_steps()) {
     recorder.steps = record;
     recorder.n_steps = 0;
     recorder.counter = counter;
@@ -914,9 +949,7 @@ template <int V, int W, bool kRead> struct BlockSink {
   bool full() const { return false; }
 
   void step(const int kind, const real_t delta, const real_t charge) {
-    if (!kRead) {
-      recorder.step(kind, delta, charge);
-    }
+    recorder.step(kind, delta, charge);
     if (BLOND_LIKELY(kind == kOneBin)) {
       registers.one_bin(charge);
     } else {
@@ -924,24 +957,25 @@ template <int V, int W, bool kRead> struct BlockSink {
     }
   }
 
-  void read() {
-    if (kRead) {
-      deposit<false>(vt, registers.read());
-      vt++;
-    } else {
-      recorder.read();
-    }
-  }
+  void read(const int bin_i) { recorder.read(bin_i); }
 };
 
-// Replay every step onto one block; without read-outs, record them to
-// `record`, count their span with `counter` and return how many there
-// are.
-template <int V, int W, bool kRead>
-BLOND_NOINLINE int replay_on_block(StepStream &stream, PoleBlock<V, W> &block,
-                                   real_t *vt, Step *record,
-                                   SpanCounter *counter) {
-  BlockSink<V, W, kRead> sink(block, stream, vt, record, counter);
+// Replay every step onto one block, reading out bin i to `voltage[i]`.
+template <int V, int W>
+BLOND_NOINLINE void replay_on_block(StepStream &stream, PoleBlock<V, W> &block,
+                                    real_t *voltage) {
+  BlockSink<V, W> sink(block, stream, voltage);
+  stream.replay(sink);
+  sink.registers.save(block);
+}
+
+// Replay every step onto one block without read-outs, record the steps
+// to `record`, count their span with `counter`; return how many steps
+// there are.
+template <int V, int W>
+BLOND_NOINLINE int record_on_block(StepStream &stream, PoleBlock<V, W> &block,
+                                   Step *record, SpanCounter *counter) {
+  RecordingBlockSink<V, W> sink(block, stream, record, counter);
   stream.replay(sink);
   sink.registers.save(block);
   return sink.recorder.n_steps;
@@ -1096,13 +1130,21 @@ BLOND_NOINLINE void wake_from_pole_range(const PoleKernelArgs &args,
     SpanCounter counter = {0, 0, stream.kind_steps()};
     SpanCounter *counting = kRead ? nullptr : &counter;
     int n_recorded = 0;
-    if (one_block) {
+    if (one_block && kRead) {
+      // indexed by bin: `vt` is the read-out of bin `start.bin`
+      real_t *voltage = vt - task.start.bin;
       if (n_full == 1) {
-        n_recorded = replay_on_block<kBlockVectors, kLanes, kRead>(
-            stream, full_block(memory, 0), vt, record, counting);
+        replay_on_block<kBlockVectors, kLanes>(stream, full_block(memory, 0),
+                                               voltage);
       } else {
-        n_recorded = replay_on_block<VP, WP, kRead>(stream, partial, vt, record,
-                                                    counting);
+        replay_on_block<VP, WP>(stream, partial, voltage);
+      }
+    } else if (one_block) {
+      if (n_full == 1) {
+        n_recorded = record_on_block<kBlockVectors, kLanes>(
+            stream, full_block(memory, 0), record, counting);
+      } else {
+        n_recorded = record_on_block<VP, WP>(stream, partial, record, counting);
       }
     } else {
       while (!stream.done()) {
