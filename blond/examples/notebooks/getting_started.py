@@ -24,7 +24,9 @@ def _(mo):
     mo.md(r"""
     # Getting Started
 
-    This guide walks you through setting up and running your first BLonD simulation using the EX_01_Acceleration example.
+    This guide walks you through the building blocks of a BLonD simulation, from defining the accelerator to running it and reading out the results.
+
+    > **Installing BLonD 3:** BLonD 3 is not on PyPI yet: `pip install blond` installs **BLonD 2**, whose API is different, so the code below will not work with it. For your own simulation study, start from the [BLonD 3 Simulation Template](https://gitlab.cern.ch/blond/blond3-simulation-template). To install BLonD 3 into an existing environment, see the [README](https://gitlab.cern.ch/blond/BLonD/-/tree/blonder#installation).
 
     ## Overview
 
@@ -36,13 +38,6 @@ def _(mo):
     4. Beam preparation
     5. Observations
     6. Simulation execution
-
-    ## Setting Up the Simulation
-
-    ### Creating the Ring
-
-    The ring defines the circumference of your accelerator and
-    holds all elements that are executed for simulating the beam behaviour:
     """)
     return
 
@@ -89,13 +84,12 @@ def _(blond, pytest_is_active):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### Setting Up the Energy Cycle
+    ## Setting Up the Simulation
 
-    The magnetic cycle defines how the beam energy evolves during the simulation. BLonD provides several types of cycles.
+    ### Creating the Ring
 
-    #### Constant Energy
-
-    For simulations with constant beam energy (no acceleration):
+    The ring defines the circumference of your accelerator and
+    holds all elements that are executed for simulating the beam behaviour:
     """)
     return
 
@@ -106,6 +100,20 @@ def _():
 
     ring = Ring(26658.883)  # circumference in meters
     return (ring,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Setting Up the Energy Cycle
+
+    The magnetic cycle defines how the beam energy evolves during the simulation. BLonD provides several types of cycles.
+
+    #### Constant Energy
+
+    For simulations with constant beam energy (no acceleration):
+    """)
+    return
 
 
 @app.cell
@@ -250,7 +258,7 @@ def _():
     rf_station1 = SingleHarmonicRFStation()
     rf_station1.harmonic = 35640  # harmonic number
     rf_station1.voltage = 6e6  # voltage in V
-    rf_station1.phi_rf_design = 0  # RF phase in radians
+    rf_station1.phi_rf_design = 0  # design RF phase in radians
     return (rf_station1,)
 
 
@@ -337,7 +345,27 @@ def _(mo):
     mo.md(r"""
     ### Assembling the Simulation
 
-    The ``Simulation.from_locals()`` method automatically discovers and connects all components defined in the local scope:
+    The elements are added to the ring in the order they are executed during one turn. The ``Simulation`` then links the ring and the magnetic cycle together:
+    """)
+    return
+
+
+@app.cell
+def _(Simulation, drift1, energy_cycle, rf_station1, ring, wakefield1):
+    ring.add_elements((wakefield1, rf_station1, drift1))
+    sim = Simulation(ring=ring, magnetic_cycle=energy_cycle)
+
+    # or alternatively to automatically discover the variables
+    # sim = Simulation.from_locals(locals())
+
+    sim.print_one_turn_execution_order()  # optional: print execution order
+    return (sim,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    The ``locals()`` function returns a dictionary of all variables in the current scope. ``Simulation.from_locals()`` inspects this dictionary and automatically detects the BLonD components (ring, RF stations, drifts, magnetic cycle, beams) without requiring you to pass each one explicitly. It requires exactly one ``Ring`` and exactly one magnetic cycle in scope. This notebook defines several magnetic cycles, so it passes them explicitly instead.
     """)
     return
 
@@ -359,26 +387,6 @@ def _(Beam, proton):
         particle_type=proton,  # particle type
     )
     return (beam1,)
-
-
-@app.cell
-def _(Simulation, drift1, energy_cycle, rf_station1, ring, wakefield1):
-    ring.add_elements((wakefield1, rf_station1, drift1))
-    sim = Simulation(ring=ring, magnetic_cycle=energy_cycle)
-
-    # or alternatively to automatically discover the variables
-    # sim = Simulation.from_locals(locals())
-
-    sim.print_one_turn_execution_order()  # optional: print execution order
-    return (sim,)
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    The ``locals()`` function returns a dictionary of all variables in the current scope. ``Simulation.from_locals()`` inspects this dictionary and automatically detects all BLonD components (ring, RF stations, drifts, beam, energy cycle) without requiring you to pass each one explicitly.
-    """)
-    return
 
 
 @app.cell(hide_code=True)
@@ -535,8 +543,8 @@ def _(mo):
     mo.md(r"""
     Access recorded data via:
 
-    - ``bunch_observation.dts``: Time coordinates [s] for all particles (shape: n_turns × n_macroparticles)
-    - ``bunch_observation.dEs``: Energy deviations [eV] for all particles (shape: n_turns × n_macroparticles)
+    - ``bunch_observation.dts``: Time coordinates [s] for all particles (shape: n_observations × n_macroparticles)
+    - ``bunch_observation.dEs``: Energy deviations [eV] for all particles (shape: n_observations × n_macroparticles)
     - ``bunch_observation.flags``: Particle status flags (e.g., lost particles)
     - ``bunch_observation.reference_time``: Reference time per turn [s]
     - ``bunch_observation.reference_total_energy``: Reference energy per turn [eV]
@@ -547,9 +555,9 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    #### BunchObservationMetaParams - Statistical Parameters
+    #### BeamStatisticsOncePerTurn - Statistical Parameters
 
-    Records mean and standard deviation of time and energy coordinates, plus the statistical emittance:
+    Records the mean and standard deviation of the time and energy coordinates, and the number of macroparticles:
     """)
     return
 
@@ -567,7 +575,7 @@ def _(callers_relative_path, os, pytest_is_active, tempfile):
         each_turn_i=1,  # record every turn
         folder=results_folder,
     )
-    return (stats_observation,)
+    return BeamStatisticsOncePerTurn, results_folder, stats_observation
 
 
 @app.cell(hide_code=True)
@@ -577,8 +585,11 @@ def _(mo):
 
     - ``stats_observation.bunch_position``: Mean time coordinate [s]
     - ``stats_observation.bunch_length``: Time coordinate standard deviation [s]
+    - ``stats_observation.mean_dE``: Mean energy deviation [eV]
     - ``stats_observation.energy_spread``: Energy deviation standard deviation [eV]
-    - ``stats_observation.reference_time``:  Reference total energy [eV]
+    - ``stats_observation.n_macroparticles``, ``stats_observation.n_active_macroparticles``: Total and not-lost macroparticles
+    - ``stats_observation.reference_time``: Reference time [s]
+    - ``stats_observation.reference_total_energy``: Reference total energy [eV]
     """)
     return
 
@@ -586,7 +597,7 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    #### RfStationPhaseObservation - RF Station Parameters
+    #### RFStationPhaseObservation - RF Station Parameters
 
     Tracks the evolution of RF station parameters (phase, frequency, voltage):
     """)
@@ -609,9 +620,9 @@ def _(mo):
     mo.md(r"""
     Access recorded data via:
 
-    - ``phase_observation.phases``: RF phase [rad] (shape: n_turns × n_harmonics)
-    - ``phase_observation.omegas``: Angular frequency [rad/s] (shape: n_turns × n_harmonics)
-    - ``phase_observation.voltages``: RF voltage [V] (shape: n_turns × n_harmonics)
+    - ``phase_observation.phases``: Actual RF phase ``phi_rf`` [rad], i.e. ``phi_rf_design`` plus any feedback correction (shape: n_observations)
+    - ``phase_observation.omegas``: RF angular frequency [rad/s] (shape: n_observations)
+    - ``phase_observation.voltages``: RF voltage [V] (shape: n_observations)
     """)
     return
 
@@ -633,6 +644,16 @@ def _(drift1):
         drift=drift1,
     )
     return (drift_observation,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    Access recorded data via:
+
+    - ``drift_observation.eta_0s``: Zeroth-order phase slip factor ``eta_0`` (shape: n_observations)
+    """)
+    return
 
 
 @app.cell(hide_code=True)
@@ -661,7 +682,8 @@ def _(mo):
     mo.md(r"""
     Access recorded data via:
 
-    - ``profile_obs.hist_y``: Histogram amplitudes (shape: n_observations × n_bins)
+    - ``profile_observation.hist_y``: Histogram amplitudes (shape: n_observations × n_bins)
+    - ``profile_observation.hist_x``: Bin centre positions [s] (shape: n_observations × n_bins)
     """)
     return
 
@@ -671,7 +693,7 @@ def _(mo):
     mo.md(r"""
     #### StaticMultiProfileObservation - Many Profiles
 
-    If you want to have acess to sucessive profiles via a common observation.
+    Observes several profiles (e.g. successive profiles along the ring) with one common observation:
     """)
     return
 
@@ -692,8 +714,8 @@ def _(mo):
     mo.md(r"""
     Access recorded data via:
 
-    - ``profile_obs.hist_y``: Histogram amplitudes (shape: n_turns × n_bins)
-    - ``profile_obs.hist_x``: Bin center positions [s] (shape: n_turns × n_bins)
+    - ``multi_profile_observation.hist_y``: Histogram amplitudes, one array per profile (shape: n_observations × n_bins)
+    - ``multi_profile_observation.hist_x``: Bin centre positions [s], one array per profile (shape: n_bins)
     """)
     return
 
@@ -724,7 +746,7 @@ def _(mo):
     mo.md(r"""
     Access recorded data via:
 
-    - ``wake_obs.induced_voltage``: Induced voltage [V] from wake fields (independent of solver type)
+    - ``wake_observation.induced_voltage``: Induced voltage [V] from wake fields, independent of solver type (shape: n_observations × n_bins)
     """)
     return
 
@@ -732,14 +754,12 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    Common Parameters
+    ### Common Parameters
 
     All observations support these common parameters:
 
-    - ``each_turn_i``: Controls recording frequency. Set to 1 to record every turn, 10 to record every 10th turn, etc.
+    - ``each_turn_i``: Controls recording frequency. Set to 1 to record every turn, 10 to record every 10th turn, etc. ``n_observations`` in the shapes above is the number of recorded turns.
     - ``folder``: Optional path prefix for saving/loading data to disk.
-     Some observation support also:
-    - ``obs_per_turn``: For observations that support it, allows multiple recordings per turn at different RF sections. Maximum value is the number of RF stations.
     """)
     return
 
@@ -751,11 +771,11 @@ def _(mo):
 
     If you need to observe quantities not provided by the existing observation classes, you can implement your own by:
 
-    1. Inheriting from ``ObservablesEndOfTurnBase`` (in ``blond.handle_results.observables``)
-    2. Implementing the required methods: ``on_run_simulation()`` and ``update()``
+    1. Inheriting from ``ObservablesOncePerTurnBase`` (in ``blond.handle_results.observables``)
+    2. Extending ``on_run_simulation()`` (call ``super().on_run_simulation(...)`` first) to allocate your recorders, and implementing ``_update()`` to write one entry per observed turn
     3. Using ``DenseArrayRecorder`` to efficiently store time-series data
 
-    We encourage you to **contribute your new observations to the main BLonD project** via a pull request on GitHub. This helps the entire community benefit from your work and ensures your observations are maintained and tested.
+    We encourage you to **contribute your new observations to the main BLonD project** via a merge request on [GitLab](https://gitlab.cern.ch/blond/BLonD). This helps the entire community benefit from your work and ensures your observations are maintained and tested.
 
     For examples, see the existing implementations in ``blond/handle_results/observables.py``.
     """)
@@ -852,20 +872,25 @@ def _(Beam, Simulation, beam1, deepcopy, energy_cycle, plt, ring):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### Loading Cached Results
+    ### Loading Saved Results
 
-    BLonD can cache simulation results. Use a try-except block to load cached results or run a new simulation:
+    Results written with ``sim.save_results(...)`` can be loaded into a fresh observation later, without re-running the simulation. The observation must be created with the same parameters, and ``n_turns`` must match the saved run. In a script, wrap the call in ``try``/``except FileNotFoundError`` and run and save the simulation when nothing has been saved yet.
     """)
     return
 
 
 @app.cell
-def _(N_TURNS, beam1, sim, stats_observation):
+def _(BeamStatisticsOncePerTurn, beam1, results_folder, sim):
+    loaded_stats_observation = BeamStatisticsOncePerTurn(
+        each_turn_i=1,
+        folder=results_folder,
+    )
     sim.load_results(
         beams=(beam1,),
-        n_turns=N_TURNS,
-        observe=(stats_observation,),
+        n_turns=15,  # must match the run that saved the results
+        observe=(loaded_stats_observation,),
     )
+    loaded_stats_observation.bunch_length
     return
 
 
@@ -882,7 +907,7 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### Plotting Phase Evolution
+    ### Plotting the Bunch Profiles
     """)
     return
 
@@ -901,10 +926,10 @@ def _(mo):
     mo.md(r"""
     ## Next Steps
 
-    - Explore other examples in the ``blond/examples/`` directory
-    - Learn about intensity effects and collective effects
-    - Understand different RF station types and RF programs
-    - Experiment with different beam preparation methods
+    - Start your own study from the [BLonD 3 Simulation Template](https://gitlab.cern.ch/blond/blond3-simulation-template): it sets up the installation, an example study with tests, and (at CERN) running on LXPlus/HTCondor
+    - Run the smallest complete simulation, ``blond/examples/scripts/EX_01_Minimum_working_example.py``, then explore the other ``EX_*`` scripts in [``blond/examples/scripts/``](https://gitlab.cern.ch/blond/BLonD/-/tree/blonder/blond/examples/scripts) (ramps, multi-bunch beams, wakefields, feedbacks, synchrotron radiation, ...)
+    - Browse the [documentation](https://blond-code.docs.cern.ch/) for the API reference and the physics background
+    - Let an AI coding assistant help you: the repository ships the ``blond-assistant`` skill in ``.agents/skills/`` (see the [README](https://gitlab.cern.ch/blond/BLonD/-/tree/blonder#blond-assistant-ai-helper))
     """)
     return
 
