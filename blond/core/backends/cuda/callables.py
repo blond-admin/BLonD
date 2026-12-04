@@ -907,9 +907,8 @@ class CudaSpecials(Specials):  # NOQA: D101
         # other backends they do not take bins off that grid: the caller,
         # `MultiPoleSparseSolve`, checks that its bins lie a whole number
         # of bins apart.
-        bin_offsets = cp.rint((profile_time - profile_time[0]) / bin_dt)
         wake_from_pole_residue_in_chunks(
-            bin_offsets=bin_offsets.astype(INDEX_DTYPE),
+            profile_time=profile_time,
             profile=profile,
             carried_charge=carried_charge,
             carried_is_counterrotating=carried_is_counterrotating,

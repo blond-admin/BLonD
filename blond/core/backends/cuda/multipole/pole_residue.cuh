@@ -13,7 +13,8 @@
 // Far field of a pole-residue (vector fitting) wake, fused and tiled.
 // Mirrors cpp/poles.cpp; see `Specials.wake_from_pole_residue` in
 // blond/core/backends/backend.py for the contract. Positions are in whole
-// bins from the first bin, `offsets` (the wrapper converts the times);
+// bins from the first bin, `offsets` (`pole_residue_bin_offsets` converts
+// the times);
 // complex arrays are interleaved [re0, im0, re1, im1, ...].
 //
 // The poles are a diagonal linear state-space model. The bins are walked in
@@ -40,7 +41,8 @@
 // ---------------------------------------------------------------------------
 #define POLE_TILE 64
 #define POLE_BLOCK 16
-#define POLE_THREADS 64 // == POLE_TILE: one thread per read-out of a tile
+#define POLE_THREADS 64       // == POLE_TILE: one thread per read-out of a tile
+#define POLE_WAKE_THREADS 256 // of `pole_residue_tile_wake`, whole warps
 static_assert(POLE_THREADS == POLE_TILE && POLE_THREADS % 32 == 0,
               "a thread per bin of a tile, in whole warps");
 
@@ -70,6 +72,18 @@ __device__ static inline void pole_cexp(const real_t re, const real_t im,
   const real_t e = exp(re);
   out_re = e * cos(im);
   out_im = e * sin(im);
+}
+
+// Pole p's term of the wake within a tile at `lag`: Re pair_p rho_p d_p^lag.
+__device__ static inline real_t
+pole_wake_term(const real_t *__restrict__ poles,
+               const real_t *__restrict__ residues, const int p,
+               const real_t bin_dt, const int lag) {
+  const real_t pr = poles[2 * p], pi = poles[2 * p + 1];
+  real_t e_re, e_im;
+  pole_cexp(pr * bin_dt * lag, pi * bin_dt * lag, e_re, e_im);
+  const real_t pair = (pi == real_t(0)) ? real_t(1) : real_t(2);
+  return pair * (residues[2 * p] * e_re - residues[2 * p + 1] * e_im);
 }
 
 // The powers d^m, m = 0..POLE_TILE, of the block's first `live_poles`
@@ -168,13 +182,8 @@ __device__ static void pole_tile_wake(PoleTileShared &sh,
     for (int j = 0; j < POLE_BLOCK; ++j)
       w += sh.injection[j] * (sh.readout_re[j] * sh.power_re[lag][j] -
                               sh.readout_im[j] * sh.power_im[lag][j]);
-    for (int p = POLE_BLOCK; p < n_poles; ++p) {
-      const real_t pr = poles[2 * p], pi = poles[2 * p + 1];
-      real_t e_re, e_im;
-      pole_cexp(pr * bin_dt * lag, pi * bin_dt * lag, e_re, e_im);
-      const real_t pair = (pi == real_t(0)) ? real_t(1) : real_t(2);
-      w += pair * (residues[2 * p] * e_re - residues[2 * p + 1] * e_im);
-    }
+    for (int p = POLE_BLOCK; p < n_poles; ++p)
+      w += pole_wake_term(poles, residues, p, bin_dt, lag);
   }
   sh.wake[lag] = w;
 }
@@ -356,6 +365,44 @@ __device__ static void pole_tile_step(PoleTileShared &sh,
   }
   sh.state_re[j] = n_re;
   sh.state_im[j] = n_im;
+}
+
+// The position of every bin, in whole bins from the first bin, rounded
+// from the bin times: the kernels step along the bin grid, and the caller
+// checks the bins lie on it.
+extern "C" __global__ void
+pole_residue_bin_offsets(const real_t *__restrict__ times, const real_t bin_dt,
+                         const int n_bins, index_t *__restrict__ offsets) {
+  const real_t first = times[0];
+  for (int bin = blockIdx.x * blockDim.x + threadIdx.x; bin < n_bins;
+       bin += blockDim.x * gridDim.x)
+    offsets[bin] = (index_t)rint((times[bin] - first) / bin_dt);
+}
+
+// The wake within a tile summed over all `n_poles` poles, into
+// wake[lag], lag < POLE_TILE: one block per lag, its threads over the
+// poles. For many poles, where pass 2's first block would take too long.
+extern "C" __global__ void __launch_bounds__(POLE_WAKE_THREADS)
+    pole_residue_tile_wake(const real_t *__restrict__ poles,
+                           const real_t *__restrict__ residues,
+                           const real_t bin_dt, const int n_poles,
+                           real_t *__restrict__ wake) {
+  __shared__ real_t warp_sums[POLE_WAKE_THREADS / 32];
+  const int lag = blockIdx.x;
+  real_t w = 0;
+  for (int p = threadIdx.x; p < n_poles; p += blockDim.x)
+    w += pole_wake_term(poles, residues, p, bin_dt, lag);
+  for (int offset = 16; offset > 0; offset /= 2)
+    w += __shfl_down_sync(0xffffffffu, w, offset);
+  if (threadIdx.x % 32 == 0)
+    warp_sums[threadIdx.x / 32] = w;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    real_t total = 0;
+    for (int warp = 0; warp < POLE_WAKE_THREADS / 32; ++warp)
+      total += warp_sums[warp];
+    wake[lag] = total;
+  }
 }
 
 // Pass 1: L_c and P_c of every chunk but the last.
