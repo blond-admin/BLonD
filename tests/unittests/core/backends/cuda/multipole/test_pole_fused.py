@@ -19,6 +19,16 @@ from blond.testing.backend_testing import (
 from .test_pole_gemm import BIN_DT, _grid, _poles
 
 
+def _trains(n_runs, run_length, last_run_length, gaps=(7, 40, 300)):
+    """Runs as `_grid`, but cycling through few gaps (few step types)."""
+    lengths = [run_length] * (n_runs - 1) + [last_run_length]
+    offsets, position = [], 0
+    for i, length in enumerate(lengths):
+        offsets.append(position + np.arange(length))
+        position += length + gaps[i % len(gaps)]
+    return np.concatenate(offsets)
+
+
 @pytest.mark.cupy
 class TestPoleFused(BLonDTestCase):
     """The fused far field equals `CudaSpecials.wake_from_pole_residue`."""
@@ -34,7 +44,9 @@ class TestPoleFused(BLonDTestCase):
         self.specials = CudaSpecials
         self.pole_fused = pole_fused
 
-    def _check(self, offsets, n_poles, seed, use_graph=True):
+    def _check(
+        self, offsets, n_poles, seed, use_graph=True, prepare=None, **plan_args
+    ):
         cp = self.cp
         rng = np.random.default_rng(seed)
         poles, residues, signs = _poles(rng, n_poles)
@@ -45,8 +57,12 @@ class TestPoleFused(BLonDTestCase):
             counterrotating_pole_signs=cp.asarray(signs),
             bin_dt=BIN_DT,
             use_graph=use_graph,
+            **plan_args,
         )
         self.assertIsNotNone(plan)
+        self.plan = plan
+        if prepare is not None:
+            prepare(plan)
         states_in = rng.normal(size=n_poles) + 1j * rng.normal(size=n_poles)
         kernel_states = cp.asarray(states_in)
         fused_states = cp.asarray(states_in)
@@ -140,3 +156,42 @@ class TestPoleFused(BLonDTestCase):
         with mock.patch.object(self.pole_fused, "_FUSED_CHUNK_BINS", (1024,)):
             rng = np.random.default_rng(22)
             self._check(_grid(rng, 200, 32, 32), n_poles=45, seed=23)
+
+    def test_few_step_types(self) -> None:
+        """The step coefficients from shared memory (at most 4 types)."""
+        self._check(_trains(120, 64, 40), n_poles=70, seed=24)
+        self.assertGreater(self.plan.n_types_smem, 0)
+
+    def test_split_buffers(self) -> None:
+        """F and E loaded ahead into their own buffers (512-bin chunks)."""
+        with mock.patch.object(self.pole_fused, "_FUSED_CHUNK_BINS", (512,)):
+            for offsets in (
+                _trains(200, 16, 16),
+                _grid(np.random.default_rng(25), 200, 16, 16),
+            ):
+                with self.subTest(n_runs=len(offsets)):
+                    self._check(offsets, n_poles=75, seed=26)
+                    self.assertTrue(self.plan.split)
+
+    def test_slices(self) -> None:
+        """The poles cut into slices: voltage zeroed, then added up."""
+        for n_slices in (1, 2, 4):
+            with self.subTest(n_slices=n_slices):
+                self._check(
+                    _trains(150, 32, 32),
+                    n_poles=100,
+                    seed=27,
+                    n_slices=n_slices,
+                )
+                self.assertEqual(self.plan.n_slices, n_slices)
+
+    def test_phase_profile(self) -> None:
+        """Profiling the phases changes nothing and counts cycles."""
+        self._check(
+            _trains(60, 32, 32),
+            n_poles=40,
+            seed=28,
+            prepare=self.pole_fused.enable_phase_profile,
+        )
+        cycles = self.plan.phase_cycles
+        self.assertTrue(bool((cycles[:, :, 2] > 0).all()))

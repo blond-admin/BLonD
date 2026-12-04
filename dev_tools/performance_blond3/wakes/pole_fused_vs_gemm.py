@@ -6,10 +6,18 @@ On an LHC-like grid (bunches of 32 bins every 800 bins), per pole count:
    (and, from 20 poles on, the GEMM path's) voltage, so that the FP64
    tensor-core path of sm_80+ GPUs is verified where it runs;
 2. times every far field per call, and cuFFT on the dense grid over the
-   same span as the reference, up to ``--max-exponent`` (2**e bunches).
+   same span as the reference, up to ``--max-exponent`` (2**e bunches);
+3. ``phase_profile``: the fused passes' clock64 cycles per block in each
+   phase (waiting for F, first GEMM, scan, waiting for E, read-out GEMM).
 
     python dev_tools/performance_blond3/wakes/pole_fused_vs_gemm.py \
         --max-exponent 18 --out fused.json
+
+With ``--ncu-case P N`` it only runs the fused far field of P poles and
+N bunches three times, without graphs, for Nsight Compute to profile:
+
+    ncu -k regex:pole_fused_ --launch-skip 2 --launch-count 2 --set full \
+        python .../pole_fused_vs_gemm.py --ncu-case 1000 32768
 """
 
 from __future__ import annotations
@@ -30,6 +38,9 @@ MAX_CALL_S = 1.0
 MIN_TOTAL_S = 0.3
 MIN_REPEATS = 3
 CHECK_BUNCHES = (1, 3, 64, 1000)
+#: (poles, bunches) of `phase_profile`: the GPU full of chunks, and few
+#: chunks (poles in slices).
+PHASE_CASES = ((1000, 2**15), (100, 2**15), (1000, 2**6))
 #: The largest relative deviation (to the largest voltage) accepted.
 CHECK_TOLERANCE = 1e-9
 
@@ -101,11 +112,10 @@ class Case:
             gemm = self.specials.no_parity.wake_from_pole_residue_gemm
             return lambda: gemm(plan=plan, **self.common())
         if kernel == "cuda_fused":
-            plan = self.pole_fused.pole_fused_plan(**plan_args)
+            plan = self.fused_plan()
             if plan is None:
                 return None
-            fused = self.pole_fused.wake_from_pole_residue_fused
-            return lambda: fused(plan=plan, **self.common())
+            return self.fused_call(plan)
         assert kernel == "cuda"
         threaded = cp.zeros((1, len(self.offsets)))
         return lambda: self.specials.wake_from_pole_residue(
@@ -117,6 +127,22 @@ class Case:
             voltage_threaded=threaded,
             **self.common(),
         )
+
+    def fused_plan(self, use_graph: bool = True):
+        """The fused far field's plan, or None."""
+        return self.pole_fused.pole_fused_plan(
+            bin_offsets=self.offsets.astype(np.int64),
+            poles=self.poles,
+            residues=self.residues,
+            counterrotating_pole_signs=self.signs,
+            bin_dt=BIN_DT,
+            use_graph=use_graph,
+        )
+
+    def fused_call(self, plan):
+        """The fused far field's call with `plan`."""
+        fused = self.pole_fused.wake_from_pole_residue_fused
+        return lambda: fused(plan=plan, **self.common())
 
     def voltage_of(self, kernel: str):
         """``kernel``'s voltage from zero states, or None without a plan."""
@@ -148,6 +174,51 @@ def check(n_poles: int) -> dict:
                 f"{deviation:.2e} {status}",
                 flush=True,
             )
+    return out
+
+
+def phase_profile(n_poles: int, n_bunches: int, repeats: int = 5) -> dict:
+    """The fused passes' mean cycles per block in each phase."""
+    from blond.core.backends.cuda.multipole import pole_fused
+
+    case = Case(n_bunches, n_poles)
+    plan = case.fused_plan()
+    cycles = pole_fused.enable_phase_profile(plan)
+    call = case.fused_call(plan)
+    samples = []
+    for _ in range(repeats):
+        call()
+        cp.cuda.Device().synchronize()
+        samples.append(cp.asnumpy(cycles))
+    median = np.median(samples, axis=0)  # [pass, block, phase]
+    out = {
+        "n_poles": n_poles,
+        "n_bunches": n_bunches,
+        "tile_length": plan.tile_length,
+        "chunk_tiles": plan.chunk_tiles,
+        "n_chunks": plan.n_chunks,
+        "split": plan.split,
+        "n_types_smem": plan.n_types_smem,
+        "n_slices": plan.n_slices,
+        "groups_per_slice": plan.groups_per_slice,
+        "sm_clock_khz": cp.cuda.runtime.getDeviceProperties(0)["clockRate"],
+    }
+    for i, name in enumerate(("reduce", "write")):
+        mean = median[i].mean(axis=0)
+        out[name] = {
+            phase: float(mean[j])
+            for j, phase in enumerate(pole_fused.FUSED_PHASE_NAMES)
+        }
+        cells = " ".join(
+            f"{phase} {mean[j] / plan.groups_per_slice:8.0f}"
+            for j, phase in enumerate(pole_fused.FUSED_PHASE_NAMES)
+        )
+        print(
+            f"phases P={n_poles} n={n_bunches} {name:6s} cycles per block "
+            f"and group ({plan.groups_per_slice} groups, "
+            f"{plan.n_slices} slices): {cells}",
+            flush=True,
+        )
     return out
 
 
@@ -260,7 +331,23 @@ def main() -> None:
         "--poles", type=int, nargs="*", default=list(POLE_COUNTS)
     )
     parser.add_argument("--out", default=None)
+    parser.add_argument(
+        "--ncu-case", type=int, nargs=2, metavar=("POLES", "BUNCHES")
+    )
+    parser.add_argument("--phases", action="store_true")
     args = parser.parse_args()
+    if args.ncu_case:
+        n_poles, n_bunches = args.ncu_case
+        case = Case(n_bunches, n_poles)
+        call = case.fused_call(case.fused_plan(use_graph=False))
+        for _ in range(3):
+            call()
+        cp.cuda.Device().synchronize()
+        return
+    if args.phases:
+        for n_poles, n_bunches in PHASE_CASES:
+            phase_profile(n_poles, n_bunches)
+        return
     data = run(args.max_exponent, tuple(args.poles))
     if args.out:
         with open(args.out, "w") as file:

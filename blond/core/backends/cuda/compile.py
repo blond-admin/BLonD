@@ -80,6 +80,7 @@ def compile_cuda_library(  # NOQA: PLR0915
         "--cubin",
         "-O3",
         "--use_fast_math",
+        "-lineinfo",  # source lines for Nsight Compute; no code change
         "-maxrregcount",
         "32",
     ]
