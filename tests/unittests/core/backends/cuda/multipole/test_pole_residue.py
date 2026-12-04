@@ -44,6 +44,51 @@ class TestPoleChunkCount(BLonDTestCase):
         self.assertEqual(self.chunk_count(1, 1, 6), 1)
 
 
+@pytest.mark.cupy
+class TestPoleTileWake(BLonDTestCase):
+    """The poles' wake within a tile, built on the GPU in one launch."""
+
+    def setUp(self) -> None:
+        skip_if_cuda_unusable(self)
+        from blond.core.backends.cuda.multipole import pole_residue
+
+        self.pole_residue = pole_residue
+
+    def test_matches_the_sum_over_the_poles(self) -> None:
+        import cupy as cp
+
+        rng = np.random.default_rng(5)
+        bin_dt = 1e-10
+        for n_poles in (1, 33, 1000):
+            with self.subTest(n_poles=n_poles):
+                poles = -rng.uniform(5e6, 2e9, n_poles) + 1j * rng.uniform(
+                    1e8, 3e9, n_poles
+                )
+                poles[::5] = poles[::5].real
+                residues = rng.normal(size=n_poles) + 1j * rng.normal(
+                    size=n_poles
+                )
+                pair = np.where(poles.imag == 0, 1.0, 2.0)
+                lags = np.arange(64)
+                expected = (
+                    (
+                        (residues * pair)[None, :]
+                        * np.exp(lags[:, None] * (poles * bin_dt)[None, :])
+                    )
+                    .sum(axis=1)
+                    .real
+                )
+                wake = self.pole_residue.pole_tile_wake(
+                    cp.asarray(poles), cp.asarray(residues), bin_dt
+                )
+                np.testing.assert_allclose(
+                    cp.asnumpy(wake),
+                    expected,
+                    rtol=1e-12,
+                    atol=1e-12 * float(np.max(np.abs(expected))),
+                )
+
+
 GRIDS = ("bunches", "dense", "single bins", "mixed gaps")
 
 
@@ -90,9 +135,8 @@ class TestChunkedPoleKernel(BLonDTestCase):
         profile = 1.0 + np.cos(index / 23.0) ** 2
         states = cp.asarray(states_in)
         voltage = cp.zeros(len(index))
-        bin_offsets = np.rint((profile_time - profile_time[0]) / bin_dt)
         self.pole_residue.wake_from_pole_residue_in_chunks(
-            bin_offsets=cp.asarray(bin_offsets, dtype=np.int64),
+            profile_time=cp.asarray(profile_time),
             profile=cp.asarray(profile),
             carried_charge=cp.asarray([0.8]),
             carried_is_counterrotating=False,

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import cupy as cp  # type: ignore
 import numpy as np
 
+from blond.core.backends.backend import INDEX_DTYPE
 from blond.core.backends.cuda.gpu_module import FLOAT, gpu_module
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -23,6 +24,8 @@ if TYPE_CHECKING:  # pragma: no cover
 
 _pole_residue_chunk_maps = gpu_module.get_function("pole_residue_chunk_maps")
 _wake_from_pole_residue = gpu_module.get_function("wake_from_pole_residue")
+_pole_residue_tile_wake = gpu_module.get_function("pole_residue_tile_wake")
+_pole_residue_bin_offsets = gpu_module.get_function("pole_residue_bin_offsets")
 
 
 # Shape of the pole kernels; must match POLE_TILE, POLE_BLOCK and
@@ -30,6 +33,8 @@ _wake_from_pole_residue = gpu_module.get_function("wake_from_pole_residue")
 _POLE_TILE = 64  # bins per tile, at most
 _POLE_BLOCK = 16  # poles per block
 _POLE_THREADS = 64  # threads per block
+_POLE_WAKE_THREADS = 256  # threads per block of the in-tile wake
+_OFFSET_THREADS = 256  # threads per block of the bin offsets
 # Most poles whose wake within a tile the kernel builds itself: the first
 # block's from its powers, the others' with an exp each, per thread.
 _MAX_KERNEL_WAKE_POLES = 2 * _POLE_BLOCK
@@ -80,8 +85,47 @@ def pole_chunk_count(
     return max(n_chunks, 1)
 
 
+def pole_tile_wake(
+    poles: CupyArray, residues: CupyArray, bin_dt: float
+) -> CupyArray:
+    """
+    Return the poles' wake within a tile, summed over all poles.
+
+    ``Re sum_p pair_p rho_p d_p^lag`` at every lag below a tile, built in
+    one launch: per call, as the poles may change between calls.
+
+    Parameters
+    ----------
+    poles
+        Complex poles, in [rad/s].
+    residues
+        Complex residues, as for `Specials.wake_from_pole_residue`.
+    bin_dt
+        Bin width, in [s].
+
+    Returns
+    -------
+    wake
+        The wake by lag, `_POLE_TILE` values.
+    """
+    # From CuPy's memory pool, so no allocation after the first call.
+    wake = cp.empty(_POLE_TILE, dtype=FLOAT)
+    _pole_residue_tile_wake(
+        args=(
+            poles.view(FLOAT),
+            residues.view(FLOAT),
+            FLOAT(bin_dt),
+            np.int32(poles.shape[0]),
+            wake,
+        ),
+        block=(_POLE_WAKE_THREADS, 1, 1),
+        grid=(_POLE_TILE, 1, 1),
+    )
+    return wake
+
+
 def wake_from_pole_residue_in_chunks(
-    bin_offsets: CupyArray,
+    profile_time: CupyArray,
     profile: CupyArray,
     carried_charge: CupyArray,
     carried_is_counterrotating: bool,
@@ -105,9 +149,9 @@ def wake_from_pole_residue_in_chunks(
 
     Parameters
     ----------
-    bin_offsets
-        Position of each bin in whole bins from the first bin, of type
-        `INDEX_DTYPE`; replaces ``profile_time``.
+    profile_time
+        Bin times, in [s]; a whole number of bins apart. Each is rounded
+        to its position in whole bins from the first bin.
     n_chunks
         Number of time chunks, run in parallel; 1 walks all bins in one
         pass.
@@ -122,21 +166,10 @@ def wake_from_pole_residue_in_chunks(
     # The poles' wake within a tile, summed over all poles, at lags below
     # a tile: Re sum_p rho_p pair_p d_p^lag (the counter-rotation flips of
     # injection and read-out cancel). For few poles the kernel builds it
-    # itself (None): that saves these launches, which dominate a call on
-    # a short profile. Contiguous: `.real` of a complex array is a strided
-    # view, and the kernel reads the raw buffer.
+    # itself (None): that saves a launch, which counts on a short profile.
     wake = None
     if n_poles > _MAX_KERNEL_WAKE_POLES:
-        pair_factors = cp.where(poles.imag == 0, 1.0, 2.0)
-        lags = cp.arange(_POLE_TILE, dtype=FLOAT)
-        wake = cp.ascontiguousarray(
-            (
-                (residues * pair_factors)[None, :]
-                * cp.exp(lags[:, None] * (poles * bin_dt)[None, :])
-            )
-            .sum(axis=1)
-            .real
-        )
+        wake = pole_tile_wake(poles, residues, bin_dt)
     # From CuPy's memory pool, so no allocation after the first call.
     chunk_maps = cp.empty(max(n_chunks - 1, 1) * n_poles * 4, dtype=FLOAT)
 
@@ -144,6 +177,17 @@ def wake_from_pole_residue_in_chunks(
     grid = (-(-n_poles // _POLE_BLOCK), n_chunks, 1)
     # Both kernels start with these arguments; see pole_residue.cuh. Complex
     # arrays are viewed as interleaved real/imag float arrays, no copy.
+    # The bins' positions, from CuPy's memory pool.
+    bin_offsets = cp.empty(n_bins, dtype=INDEX_DTYPE)
+    _pole_residue_bin_offsets(
+        args=(profile_time, FLOAT(bin_dt), np.int32(n_bins), bin_offsets),
+        block=(_OFFSET_THREADS, 1, 1),
+        grid=(
+            min(-(-n_bins // _OFFSET_THREADS), 4 * _N_MULTIPROCESSORS),
+            1,
+            1,
+        ),
+    )
     shared_args = (
         bin_offsets,
         profile,
