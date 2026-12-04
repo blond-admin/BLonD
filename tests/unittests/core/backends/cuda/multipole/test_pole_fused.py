@@ -163,15 +163,25 @@ class TestPoleFused(BLonDTestCase):
         self.assertGreater(self.plan.n_types_smem, 0)
 
     def test_split_buffers(self) -> None:
-        """F and E loaded ahead into their own buffers (512-bin chunks)."""
+        """
+        F and E loaded ahead into their own buffers (512-bin chunks).
+
+        Also with one group per slice, so that slices start at odd groups
+        (the other coefficient buffer).
+        """
+        grids = {
+            "trains": _trains(200, 16, 16),
+            "gaps": _grid(np.random.default_rng(25), 200, 16, 16),
+        }
         with mock.patch.object(self.pole_fused, "_FUSED_CHUNK_BINS", (512,)):
-            for offsets in (
-                _trains(200, 16, 16),
-                _grid(np.random.default_rng(25), 200, 16, 16),
-            ):
-                with self.subTest(n_runs=len(offsets)):
-                    self._check(offsets, n_poles=75, seed=26)
-                    self.assertTrue(self.plan.split)
+            for name, offsets in grids.items():
+                for n_slices in (1, 3):
+                    with self.subTest(grid=name, n_slices=n_slices):
+                        self._check(
+                            offsets, n_poles=75, seed=26, n_slices=n_slices
+                        )
+                        self.assertTrue(self.plan.split)
+                        self.assertEqual(self.plan.n_slices, n_slices)
 
     def test_slices(self) -> None:
         """The poles cut into slices: voltage zeroed, then added up."""

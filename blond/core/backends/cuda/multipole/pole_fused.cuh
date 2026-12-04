@@ -311,8 +311,10 @@ __device__ static __forceinline__ void pole_fused_pass(
   };
 
   if (split && g_begin < g_end) {
-    fused_stage_f<K, B>(wf, cf, n_types_smem, f, g_begin * FUSED_POLES, n_poles,
-                        a_re, a_im, g_re, g_im, lb_re, lb_im);
+    // into the coefficient buffer the loop reads for g_begin
+    fused_stage_f<K, B>(wf, cf + (g_begin & 1) * n_types_smem * FUSED_CS,
+                        n_types_smem, f, g_begin * FUSED_POLES, n_poles, a_re,
+                        a_im, g_re, g_im, lb_re, lb_im);
     fused_commit();
   }
   for (int i = tid; i < B * S::HS; i += FUSED_THREADS) {
