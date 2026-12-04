@@ -295,6 +295,13 @@ def run(max_exponent: int, pole_counts=POLE_COUNTS) -> dict:
         "check": {},
         "results": {"cufft": {}},
     }
+    from blond.core.backends.cuda.multipole.pole_fused import (
+        fused_mma_selftest,
+    )
+
+    data["mma_selftest"] = fused_mma_selftest()
+    status = "ok" if data["mma_selftest"] < 1e-14 else "FAILED"  # noqa: PLR2004
+    print(f"mma selftest: {data['mma_selftest']:.2e} {status}", flush=True)
     n_bunches_list = [2**e for e in range(max_exponent + 1)]
     for n_poles in pole_counts:
         data["check"][str(n_poles)] = check(n_poles)

@@ -86,6 +86,27 @@ _SMEM_PER_SM = _DEVICE["sharedMemPerMultiprocessor"]
 _N_SM = _DEVICE["multiProcessorCount"]
 
 
+def fused_mma_selftest(seed: int = 0) -> float:
+    """
+    Largest relative error of the fused kernels' warp MMA on this GPU.
+
+    `pole_fused_mma_selftest` computes a 16 x 36 by 36 x 32 product with
+    the fragment layouts the fused passes use (m16n8k16 and m16n8k4 on
+    sm_90, m8n8k4 on sm_80, FMAs before); this compares it to NumPy.
+    """
+    rng = np.random.default_rng(seed)
+    a = rng.normal(size=(16, 36))
+    b = rng.normal(size=(36, 32))
+    c = cp.zeros((16, 32))
+    gpu_module.get_function("pole_fused_mma_selftest")(
+        (1,), (128,), (cp.asarray(a), cp.asarray(b), c)
+    )
+    expected = a @ b
+    return float(
+        np.max(np.abs(cp.asnumpy(c) - expected)) / np.max(np.abs(expected))
+    )
+
+
 @functools.cache
 def _fused_kernels(k: int, b: int) -> tuple:
     """The reduce and write kernels of tiles of `k` bins, `b` per chunk."""
@@ -548,6 +569,7 @@ __all__ = [
     "FUSED_PHASE_NAMES",
     "PoleFusedPlan",
     "enable_phase_profile",
+    "fused_mma_selftest",
     "pole_fused_plan",
     "wake_from_pole_residue_fused",
 ]

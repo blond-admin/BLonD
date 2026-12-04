@@ -91,12 +91,20 @@ template <int K, int B> struct FusedShape {
 
 // c += A[m0.., k] B[k, n0..] over k < KDIM, for a warp tile of MF x NF
 // fragments of 8 x 8; A row-major with rows of LDA doubles skewed by 2 per
-// SKB rows, B row-major with rows of LDB. Fragment layout of
-// mma.m8n8k4.f64: lane = 4 g + q holds C[g][2q], C[g][2q + 1].
+// SKB rows, B row-major with rows of LDB. c[i][j][h] is C[m0 + 8 i + g]
+// [n0 + 8 j + 2 q + h], lane = 4 g + q: the accumulator layout of
+// mma.m8n8k4.f64, and with MF = 2 also of m16n8k*.f64 (c0, c1 on row g,
+// c2, c3 on row g + 8).
+//
+// sm_90: m16n8k16 (A: a[v + 2u] = A[g + 8v][q + 4u], B: b[u] =
+// B[q + 4u][g]; CUTLASS's SM90_16x8x16_F64F64F64F64_TN) over the k in
+// steps of 16, m16n8k4 (a[v] = A[g + 8v][q], b = B[q][g]) for the rest;
+// sm_80: m8n8k4; older: the same fragments by FMAs.
 template <int MF, int NF, int LDA, int SKB, int LDB, int KDIM>
 __device__ static __forceinline__ void
 fused_mma(const real_t *__restrict__ a, const real_t *__restrict__ b,
           const int m0, const int n0, real_t (&c)[MF][NF][2]) {
+  static_assert(KDIM % 4 == 0, "k in steps of 4");
   const int lane = threadIdx.x & 31;
   const int g = lane >> 2, q = lane & 3;
   int arow[MF];
@@ -105,7 +113,47 @@ fused_mma(const real_t *__restrict__ a, const real_t *__restrict__ b,
     const int r = m0 + 8 * i + g;
     arow[i] = r * LDA + 2 * (r / SKB);
   }
-#if __CUDA_ARCH__ >= 800
+#if __CUDA_ARCH__ >= 900
+  static_assert(MF == 2, "m16 tiles");
+  constexpr int K16 = KDIM / 16 * 16;
+#pragma unroll
+  for (int k0 = 0; k0 < K16; k0 += 16) {
+    real_t af[8];
+#pragma unroll
+    for (int u = 0; u < 4; ++u) {
+      af[2 * u] = a[arow[0] + k0 + q + 4 * u];
+      af[2 * u + 1] = a[arow[1] + k0 + q + 4 * u];
+    }
+#pragma unroll
+    for (int j = 0; j < NF; ++j) {
+      real_t bf[4];
+#pragma unroll
+      for (int u = 0; u < 4; ++u)
+        bf[u] = b[(k0 + q + 4 * u) * LDB + n0 + 8 * j + g];
+      asm volatile("mma.sync.aligned.m16n8k16.row.col.f64.f64.f64.f64 "
+                   "{%0, %1, %2, %3}, {%4, %5, %6, %7, %8, %9, %10, %11}, "
+                   "{%12, %13, %14, %15}, {%0, %1, %2, %3};"
+                   : "+d"(c[0][j][0]), "+d"(c[0][j][1]), "+d"(c[1][j][0]),
+                     "+d"(c[1][j][1])
+                   : "d"(af[0]), "d"(af[1]), "d"(af[2]), "d"(af[3]), "d"(af[4]),
+                     "d"(af[5]), "d"(af[6]), "d"(af[7]), "d"(bf[0]), "d"(bf[1]),
+                     "d"(bf[2]), "d"(bf[3]));
+    }
+  }
+#pragma unroll
+  for (int k0 = K16; k0 < KDIM; k0 += 4) {
+    const real_t a0 = a[arow[0] + k0 + q], a1 = a[arow[1] + k0 + q];
+#pragma unroll
+    for (int j = 0; j < NF; ++j) {
+      const real_t b0 = b[(k0 + q) * LDB + n0 + 8 * j + g];
+      asm volatile("mma.sync.aligned.m16n8k4.row.col.f64.f64.f64.f64 "
+                   "{%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};"
+                   : "+d"(c[0][j][0]), "+d"(c[0][j][1]), "+d"(c[1][j][0]),
+                     "+d"(c[1][j][1])
+                   : "d"(a0), "d"(a1), "d"(b0));
+    }
+  }
+#elif __CUDA_ARCH__ >= 800
 #pragma unroll
   for (int k0 = 0; k0 < KDIM; k0 += 4) {
     real_t af[MF], bf[NF];
@@ -141,6 +189,31 @@ fused_mma(const real_t *__restrict__ a, const real_t *__restrict__ b,
 #endif
 }
 
+// A check of `fused_mma` (its fragment layouts on this GPU): one warp,
+// C [16][32] = A [16][36] B [36][32], all row-major and dense.
+#define FUSED_TEST_K 36
+extern "C" __global__ void __launch_bounds__(128)
+    pole_fused_mma_selftest(const real_t *__restrict__ a,
+                            const real_t *__restrict__ b,
+                            real_t *__restrict__ c) {
+  constexpr int LDA = FUSED_TEST_K, LDB = 32 + 4;
+  __shared__ real_t sa[16 * LDA], sb[FUSED_TEST_K * LDB];
+  for (int i = threadIdx.x; i < 16 * LDA; i += blockDim.x)
+    sa[i] = a[i];
+  for (int i = threadIdx.x; i < FUSED_TEST_K * 32; i += blockDim.x)
+    sb[(i / 32) * LDB + i % 32] = b[i];
+  __syncthreads();
+  if (threadIdx.x >= 32)
+    return;
+  real_t acc[2][4][2] = {};
+  fused_mma<2, 4, LDA, 1024, LDB, FUSED_TEST_K>(sa, sb, 0, 0, acc);
+  const int g = threadIdx.x >> 2, q = threadIdx.x & 3;
+  for (int i = 0; i < 2; ++i)
+    for (int j = 0; j < 4; ++j)
+      for (int h = 0; h < 2; ++h)
+        c[(8 * i + g) * 32 + 8 * j + 2 * q + h] = acc[i][j][h];
+}
+
 // An 8-byte copy global -> shared, asynchronous on sm_80+ (zero if not
 // `valid`; `src` must still be a valid address).
 __device__ static __forceinline__ void
@@ -167,38 +240,157 @@ template <int N> __device__ static __forceinline__ void fused_wait() {
 #endif
 }
 
-// The step coefficients of a pole by type: element `type * stride` of
-// each array.
-struct FusedCoef {
-  const real_t *ar, *ai, *gr, *gi, *lr, *li;
-  int stride;
+// What the scan of a group reads and writes.
+struct FusedScan {
+  real_t *z;
+  const real_t *h;
+  const int *types;
+  const real_t *cg; // the group's coefficients in shared memory, if any
+  const real_t *a_re, *a_im, *g_re, *g_im, *lb_re, *lb_im;
+  const real_t *injection, *carry_re, *carry_im;
+  real_t *edge_re, *edge_im;
+  int n_poles, p0, t0, n_tiles, chunk;
 };
 
-// One step of the scan out of chunk tile t (global tile gt): y <- a y +
-// g z_t + inj h_last lb, plus the carried charge after tile 0; also the
-// map's factor, big_a <- a big_a. Nothing past the last step.
-__device__ static __forceinline__ void fused_scan_step(
-    real_t &yr, real_t &yi, real_t &big_ar, real_t &big_ai, const real_t zr,
-    const real_t zi, const real_t h_last, const int type, const int gt,
-    const int n_tiles, const FusedCoef &co, const real_t inj, const int p,
-    const real_t *__restrict__ carry_re, const real_t *__restrict__ carry_im) {
-  if (gt >= n_tiles - 1)
-    return;
-  const int k = type * co.stride;
-  const real_t ar = co.ar[k], ai = co.ai[k];
-  const real_t gr = co.gr[k], gi = co.gi[k];
-  const real_t charge = inj * h_last;
-  real_t nr = ar * yr - ai * yi + gr * zr - gi * zi + charge * co.lr[k];
-  real_t ni = ar * yi + ai * yr + gr * zi + gi * zr + charge * co.li[k];
-  if (gt == 0) {
-    nr += carry_re[p];
-    ni += carry_im[p];
+// The scan of a group: FUSED_SCAN_LANES lanes per pole, a run of PL tiles
+// each, from zero; the lanes' maps y -> A y + b composed by shuffles.
+// Reduce: the chunk's end state. Write: from the chunk's true start, the
+// state Y at every tile into z. Step out of tile t: y <- a y + g z_t +
+// inj h_last lb, plus the carried charge after the grid's tile 0, and
+// nothing past the grid's last step.
+//
+// kSmem: the coefficients from shared memory (else global). kChecked: the
+// chunk holds the grid's tile 0 or last step; else no step needs a check
+// and the first one starts the chain (y = b, A = a).
+template <int K, int B, bool kWrite, bool kSmem, bool kChecked>
+__device__ static __forceinline__ void fused_scan(const FusedScan &a) {
+  using S = FusedShape<K, B>;
+  const int tid = threadIdx.x;
+  const int pp = tid / FUSED_SCAN_LANES; // the scan's pole in the group
+  const int sl = tid % FUSED_SCAN_LANES; // and lane
+  const int p = a.p0 + pp;
+  const bool live = p < a.n_poles;
+  const real_t inj = live ? a.injection[p] : (real_t)0;
+  // the coefficients of step type `type`: a, g, lb (re, im)
+  auto coefficients = [&](const int type, real_t(&co)[FUSED_COEFS]) {
+    if constexpr (kSmem) {
+      const real_t *base = a.cg + type * FUSED_CS + pp;
+#pragma unroll
+      for (int w = 0; w < FUSED_COEFS; ++w)
+        co[w] = base[w * FUSED_POLES];
+    } else {
+      const size_t k = (size_t)type * a.n_poles + p;
+      co[0] = __ldg(a.a_re + k);
+      co[1] = __ldg(a.a_im + k);
+      co[2] = __ldg(a.g_re + k);
+      co[3] = __ldg(a.g_im + k);
+      co[4] = __ldg(a.lb_re + k);
+      co[5] = __ldg(a.lb_im + k);
+    }
+  };
+  // the step's part not depending on y: u = g z + inj h_last lb (+ carry)
+  auto drive = [&](const int t, const real_t(&co)[FUSED_COEFS], const real_t zr,
+                   const real_t zi, real_t &ur, real_t &ui) {
+    const real_t charge = inj * a.h[S::hrow(t) + K];
+    ur = co[2] * zr - co[3] * zi + charge * co[4];
+    ui = co[2] * zi + co[3] * zr + charge * co[5];
+    if constexpr (kChecked) {
+      if (a.t0 + t == 0) {
+        ur += a.carry_re[p];
+        ui += a.carry_im[p];
+      }
+    }
+  };
+  auto skipped = [&](const int t) {
+    return kChecked && a.t0 + t >= a.n_tiles - 1;
+  };
+
+  real_t big_ar = 1, big_ai = 0, br = 0, bi = 0;
+  if (live) {
+#pragma unroll
+    for (int s = 0; s < S::PL; ++s) {
+      const int t = sl * S::PL + s;
+      if (skipped(t))
+        continue;
+      const real_t *zt = a.z + S::zrow(t);
+      real_t co[FUSED_COEFS], ur, ui;
+      coefficients(a.types[S::tix(t)], co);
+      drive(t, co, zt[pp], zt[FUSED_POLES + pp], ur, ui);
+      if (!kChecked && s == 0) {
+        br = ur;
+        bi = ui;
+        big_ar = co[0];
+        big_ai = co[1];
+      } else {
+        const real_t nr = co[0] * br - co[1] * bi + ur;
+        bi = co[0] * bi + co[1] * br + ui;
+        br = nr;
+        const real_t mr = co[0] * big_ar - co[1] * big_ai;
+        big_ai = co[0] * big_ai + co[1] * big_ar;
+        big_ar = mr;
+      }
+    }
   }
-  yr = nr;
-  yi = ni;
-  const real_t mr = ar * big_ar - ai * big_ai;
-  big_ai = ar * big_ai + ai * big_ar;
-  big_ar = mr;
+  // inclusive scan of the lanes' maps y -> A y + b
+  const unsigned all = 0xffffffffu;
+#pragma unroll
+  for (int offset = 1; offset < FUSED_SCAN_LANES; offset *= 2) {
+    const real_t qr = __shfl_up_sync(all, big_ar, offset, FUSED_SCAN_LANES);
+    const real_t qi = __shfl_up_sync(all, big_ai, offset, FUSED_SCAN_LANES);
+    const real_t fr = __shfl_up_sync(all, br, offset, FUSED_SCAN_LANES);
+    const real_t fi = __shfl_up_sync(all, bi, offset, FUSED_SCAN_LANES);
+    if (sl >= offset) {
+      br += big_ar * fr - big_ai * fi;
+      bi += big_ar * fi + big_ai * fr;
+      const real_t nr = big_ar * qr - big_ai * qi;
+      big_ai = big_ar * qi + big_ai * qr;
+      big_ar = nr;
+    }
+  }
+  if constexpr (!kWrite) {
+    if (live && sl == FUSED_SCAN_LANES - 1) {
+      a.edge_re[(size_t)a.chunk * a.n_poles + p] = br;
+      a.edge_im[(size_t)a.chunk * a.n_poles + p] = bi;
+    }
+    return;
+  }
+  // the map of the lanes before this one, then the true start
+  const real_t xr = __shfl_up_sync(all, big_ar, 1, FUSED_SCAN_LANES);
+  const real_t xi = __shfl_up_sync(all, big_ai, 1, FUSED_SCAN_LANES);
+  const real_t yr0 = __shfl_up_sync(all, br, 1, FUSED_SCAN_LANES);
+  const real_t yi0 = __shfl_up_sync(all, bi, 1, FUSED_SCAN_LANES);
+  if (!live) {
+#pragma unroll
+    for (int s = 0; s < S::PL; ++s) {
+      const int t = sl * S::PL + s;
+      a.z[S::zrow(t) + pp] = 0;
+      a.z[S::zrow(t) + FUSED_POLES + pp] = 0;
+    }
+    return;
+  }
+  const real_t sr = a.edge_re[(size_t)a.chunk * a.n_poles + p];
+  const real_t si = a.edge_im[(size_t)a.chunk * a.n_poles + p];
+  real_t yr = sr, yi = si;
+  if (sl > 0) {
+    yr = xr * sr - xi * si + yr0;
+    yi = xr * si + xi * sr + yi0;
+  }
+#pragma unroll
+  for (int s = 0; s < S::PL; ++s) {
+    const int t = sl * S::PL + s;
+    real_t *zt = a.z + S::zrow(t);
+    const real_t zr = zt[pp], zi = zt[FUSED_POLES + pp];
+    zt[pp] = yr; // Y: the state at tile t
+    zt[FUSED_POLES + pp] = yi;
+    if (skipped(t))
+      continue;
+    real_t co[FUSED_COEFS], ur, ui;
+    coefficients(a.types[S::tix(t)], co);
+    drive(t, co, zr, zi, ur, ui);
+    const real_t nr = co[0] * yr - co[1] * yi + ur;
+    yi = co[0] * yi + co[1] * yr + ui;
+    yr = nr;
+  }
 }
 
 // F_g (rows r <= K of F, columns [re | im] of the group's poles) into
@@ -353,8 +545,8 @@ __device__ static __forceinline__ void pole_fused_pass(
   const int vm0 = (warp / V_COLS) * 16, vn0 = (warp % V_COLS) * 16;
   real_t v[2][2][2] = {};
 
-  const int pp = tid / FUSED_SCAN_LANES; // the scan's pole in the group
-  const int sl = tid % FUSED_SCAN_LANES; // and lane
+  // no step of this chunk is the grid's first or past its last
+  const bool interior = t0 > 0 && t0 + B < n_tiles;
   for (int grp = g_begin; grp < g_end; ++grp) {
     const int p0 = grp * FUSED_POLES;
     real_t *cg = cf + (grp & 1) * n_types_smem * FUSED_CS;
@@ -395,91 +587,21 @@ __device__ static __forceinline__ void pole_fused_pass(
                           a_im, g_re, g_im, lb_re, lb_im);
       fused_commit();
     }
-    // the scan: FUSED_SCAN_LANES lanes per pole, a run of PL tiles each
     {
-      const int p = p0 + pp;
-      const bool live = p < n_poles;
-      FusedCoef co;
+      const FusedScan scan{z,         h,        types,    cg,      a_re,
+                           a_im,      g_re,     g_im,     lb_re,   lb_im,
+                           injection, carry_re, carry_im, edge_re, edge_im,
+                           n_poles,   p0,       t0,       n_tiles, chunk};
       if (n_types_smem > 0) {
-        const real_t *base = cg + pp;
-        co = {base,
-              base + FUSED_POLES,
-              base + 2 * FUSED_POLES,
-              base + 3 * FUSED_POLES,
-              base + 4 * FUSED_POLES,
-              base + 5 * FUSED_POLES,
-              FUSED_CS};
+        if (interior)
+          fused_scan<K, B, kWrite, true, false>(scan);
+        else
+          fused_scan<K, B, kWrite, true, true>(scan);
       } else {
-        co = {a_re + p,  a_im + p,  g_re + p, g_im + p,
-              lb_re + p, lb_im + p, n_poles};
-      }
-      const real_t inj = live ? injection[p] : (real_t)0;
-      real_t big_ar = 1, big_ai = 0, br = 0, bi = 0;
-      if (live) {
-#pragma unroll
-        for (int s = 0; s < S::PL; ++s) {
-          const int t = sl * S::PL + s;
-          const real_t *zt = z + S::zrow(t);
-          fused_scan_step(br, bi, big_ar, big_ai, zt[pp], zt[FUSED_POLES + pp],
-                          h[S::hrow(t) + K], types[S::tix(t)], t0 + t, n_tiles,
-                          co, inj, p, carry_re, carry_im);
-        }
-      }
-      // inclusive scan of the lanes' maps y -> A y + b
-      const unsigned all = 0xffffffffu;
-#pragma unroll
-      for (int offset = 1; offset < FUSED_SCAN_LANES; offset *= 2) {
-        const real_t qr = __shfl_up_sync(all, big_ar, offset, FUSED_SCAN_LANES);
-        const real_t qi = __shfl_up_sync(all, big_ai, offset, FUSED_SCAN_LANES);
-        const real_t fr = __shfl_up_sync(all, br, offset, FUSED_SCAN_LANES);
-        const real_t fi = __shfl_up_sync(all, bi, offset, FUSED_SCAN_LANES);
-        if (sl >= offset) {
-          br += big_ar * fr - big_ai * fi;
-          bi += big_ar * fi + big_ai * fr;
-          const real_t nr = big_ar * qr - big_ai * qi;
-          big_ai = big_ar * qi + big_ai * qr;
-          big_ar = nr;
-        }
-      }
-      if (!kWrite) {
-        if (live && sl == FUSED_SCAN_LANES - 1) {
-          edge_re[(size_t)chunk * n_poles + p] = br;
-          edge_im[(size_t)chunk * n_poles + p] = bi;
-        }
-      } else {
-        // the map of the lanes before this one, then the true start
-        const real_t xr = __shfl_up_sync(all, big_ar, 1, FUSED_SCAN_LANES);
-        const real_t xi = __shfl_up_sync(all, big_ai, 1, FUSED_SCAN_LANES);
-        const real_t yr0 = __shfl_up_sync(all, br, 1, FUSED_SCAN_LANES);
-        const real_t yi0 = __shfl_up_sync(all, bi, 1, FUSED_SCAN_LANES);
-        if (live) {
-          const real_t sr = edge_re[(size_t)chunk * n_poles + p];
-          const real_t si = edge_im[(size_t)chunk * n_poles + p];
-          real_t yr = sr, yi = si;
-          if (sl > 0) {
-            yr = xr * sr - xi * si + yr0;
-            yi = xr * si + xi * sr + yi0;
-          }
-          real_t dr = 1, di = 0; // unused map factor
-#pragma unroll
-          for (int s = 0; s < S::PL; ++s) {
-            const int t = sl * S::PL + s;
-            real_t *zt = z + S::zrow(t);
-            const real_t zr = zt[pp], zi = zt[FUSED_POLES + pp];
-            zt[pp] = yr; // Y: the state at tile t
-            zt[FUSED_POLES + pp] = yi;
-            fused_scan_step(yr, yi, dr, di, zr, zi, h[S::hrow(t) + K],
-                            types[S::tix(t)], t0 + t, n_tiles, co, inj, p,
-                            carry_re, carry_im);
-          }
-        } else {
-#pragma unroll
-          for (int s = 0; s < S::PL; ++s) {
-            const int t = sl * S::PL + s;
-            z[S::zrow(t) + pp] = 0;
-            z[S::zrow(t) + FUSED_POLES + pp] = 0;
-          }
-        }
+        if (interior)
+          fused_scan<K, B, kWrite, false, false>(scan);
+        else
+          fused_scan<K, B, kWrite, false, true>(scan);
       }
     }
     __syncthreads();

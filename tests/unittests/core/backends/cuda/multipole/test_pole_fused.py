@@ -205,3 +205,14 @@ class TestPoleFused(BLonDTestCase):
         )
         cycles = self.plan.phase_cycles
         self.assertTrue(bool((cycles[:, :, 2] > 0).all()))
+
+    def test_mma_fragments(self) -> None:
+        """The warp MMA's fragment layouts give the product."""
+        self.assertLess(self.pole_fused.fused_mma_selftest(), 1e-14)
+
+    def test_edge_chunks(self) -> None:
+        """Chunks with and without the grid's first and last step."""
+        with mock.patch.object(self.pole_fused, "_FUSED_CHUNK_BINS", (512,)):
+            for n_runs in (16, 17, 47, 48, 49):
+                with self.subTest(n_runs=n_runs):
+                    self._check(_trains(n_runs, 32, 32), n_poles=33, seed=29)
