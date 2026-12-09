@@ -24,6 +24,7 @@ import sys
 from importlib.metadata import version as get_version
 
 from intersphinx_registry import get_intersphinx_mapping
+from numpy.typing import NDArray as _NUMPY_NDARRAY
 
 print(">>> Sphinx loaded THIS conf.py:", __file__)
 
@@ -237,6 +238,47 @@ autodoc_preserve_defaults = True  # optional
 # autodoc_inherit_docstrings = False
 autodoc_typehints = "signature"  # or 'description'
 
+try:
+    from cupy.typing import NDArray as _CUPY_NDARRAY
+except ImportError:  # cupy is optional; without it there is nothing to fix
+    _CUPY_NDARRAY = None
+
+
+def format_array_types(annotation, config):
+    """
+    Render the NumPy and CuPy ``NDArray`` aliases as their array classes.
+
+    Signatures show ``numpy.ndarray | cupy.ndarray`` instead of the
+    ambiguous ``NDArray | ndarray``, each linking to its own library.
+
+    This also keeps the docs parseable: cupy's ``NDArray`` is a bare
+    ``GenericAlias`` with an unbound TypeVar and renders by default as
+    ``cupy.ndarray[Any, dtype[+_ScalarType_co]]``. Its ``+`` variance
+    marker is no valid Python, so Sphinx cannot parse any annotation
+    containing it and emits the whole union as one unresolvable
+    ``py:class`` reference.
+
+    Parameters
+    ----------
+    annotation : object
+        The type hint being rendered.
+    config : sphinx.config.Config
+        The Sphinx configuration (unused).
+
+    Returns
+    -------
+    str or None
+        The reST to render, or None to keep the default rendering.
+    """
+    if annotation is _NUMPY_NDARRAY:
+        return ":py:class:`numpy.ndarray`"
+    if _CUPY_NDARRAY is not None and annotation == _CUPY_NDARRAY:
+        return ":py:class:`cupy.ndarray`"
+    return None
+
+
+typehints_formatter = format_array_types
+
 autodoc_search_path = [os.path.abspath("../")]
 
 # The name of the Pygments (syntax highlighting) style to use.
@@ -368,8 +410,6 @@ nitpicky = True
 # emitted from autodoc-rendered type hints, so they cannot be fixed in our
 # own docstrings.
 nitpick_ignore_regex = [
-    # cupy ships no intersphinx inventory at all.
-    (r"py:.*", r"cupy\..*"),
     # numpy's private typing internals leak through generic type aliases.
     (r"py:.*", r"numpy\._typing.*"),
     # numpy scalar types are not exposed as cross-reference targets.
@@ -383,14 +423,6 @@ nitpick_ignore_regex = [
     # (NumpyArray = numpy.typing.NDArray, CupyArray = cupy.ndarray). They are
     # spelled as bare names in annotations/docstrings and have no own page.
     (r"py:.*", r"(NumpyArray|CupyArray)"),
-    # sphinx-autodoc-typehints >= 3.17 emits a whole union of array aliases
-    # (e.g. ``numpy.typing.NDArray | cupy.ndarray[...]``) as one ``py:class``
-    # target, and NDArray is ``py:data`` in numpy's inventory, not a class.
-    (r"py:class", r"numpy\.(typing\.NDArray|ndarray\[).*"),
-    # sphinx-autodoc-typehints >= 3.17.10 shortens ``~numpy.typing.NDArray``
-    # to a bare ``NDArray`` in type text it cannot parse, so the same union
-    # now arrives as ``NDArray | cupy.ndarray[...]``.
-    (r"py:class", r"NDArray \| cupy\.ndarray\[.*"),
     # numpydoc/napoleon type-vocabulary words that are not cross-references
     # (e.g. ``x : int, optional`` or ``flag : bool, default=False``); they leak
     # in as bogus ``py:class`` targets.
@@ -520,5 +552,13 @@ def setup(app):
 
 # Example configuration for intersphinx: refer to the Python standard library.
 intersphinx_mapping = get_intersphinx_mapping(
-    packages=["python", "numpy", "scipy", "sklearn", "matplotlib", "sympy"]
+    packages=[
+        "python",
+        "numpy",
+        "scipy",
+        "sklearn",
+        "matplotlib",
+        "sympy",
+        "cupy",
+    ]
 )
