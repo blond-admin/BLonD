@@ -350,6 +350,42 @@ python3 dev_tools/copy_copyright_to_all_files.py
 
 ---
 
+## Known Issues
+### 1. Pylance Can't Resolve BLonD Imports in VSCode (Windows)
+
+If VSCode underlines your `BLonD` imports even though the code runs fine, Pylance simply can't find the package. This guide shows how to fix it in a minute.
+
+#### Why This Happens
+
+Your virtual environment doesn't actually contain `BLonD`. It only holds a pointer to wherever `BLonD` lives on your machine. On Windows, Pylance often fails to follow that pointer, so it reports the imports as unresolved.
+
+The fix is to tell Pylance the folder location directly using the `python.analysis.extraPaths` setting.
+
+#### Choose Where to Apply the Setting
+
+| | **Applies to** | **Choose if** |
+|---|---|---|
+| User Settings | Every project you open as this user | `BLonD` is in the same place for all your projects |
+| Workspace Settings | Only the folder(s) open in the current VSCode window | Different projects use different `BLonD` folders |
+
+
+#### Steps
+
+1. Press `Ctrl+Shift+P` to open the Command Palette, then choose one of:
+   - **Preferences: Open User Settings (JSON)**
+   - **Preferences: Open Workspace Settings (JSON)**
+
+2. Add the path to your `BLonD` folder:
+
+   ```json
+   {
+       "python.analysis.extraPaths": ["C:\\path\\to\\BLonD"]
+   }
+   ```
+
+3. Save the file. Pylance should now recognize your imports.
+
+---
 
 ## Documentation
 > Automatically done in GitLab CI Pipeline
