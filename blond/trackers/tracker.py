@@ -472,47 +472,52 @@ class RingAndRFTracker:
 
     def _linear_interp_kick_sparse(self, index: int):
         """Interpolated kick with a sparse profile, each window of the
-        profile being paired with its slice of the total voltage."""
-        number_of_bins = len(self.profile.profiles_list[0].n_macroparticles)
+        profile being kicked from its left to its right edge with the
+        voltage on the grid of _sparse_profile_kick_grid."""
+        kick_times, kick_voltages = self._sparse_profile_kick_grid()
+        n_points = kick_times.shape[1]
 
         if (
             cavity_loop_kernels.NUMBA_AVAILABLE
             and isinstance(self.beam.dt, np.ndarray)
             and isinstance(self.beam.dE, np.ndarray)
-            and isinstance(self.total_voltage, np.ndarray)
         ):
-            bin_centers = self.profile.bin_centers
-            window_first = bin_centers[::number_of_bins]
-            window_last = bin_centers[number_of_bins - 1 :: number_of_bins]
+            window_first = kick_times[:, 0]
+            window_last = kick_times[:, -1]
             # Windows in time order (injected profiles are appended to
             # profiles_list, so list order is not necessarily time order)
             window = np.argsort(window_first)
             # A single pass over the particles, instead of one pass per
             # window, is the same kick only if no particle can be in two
-            # windows
-            if np.all(window_last[window[:-1]] < window_first[window[1:]]):
+            # windows. Windows may touch: a particle belongs to the last
+            # window starting before it.
+            tolerance = (
+                1e-6 * (window_last[0] - window_first[0]) / (n_points - 1)
+            )
+            if np.all(
+                window_last[window[:-1]]
+                <= window_first[window[1:]] + tolerance
+            ):
                 tracker_kernels.sparse_linear_interp_kick(
                     self.beam.dt,
                     self.beam.dE,
-                    self.total_voltage,
-                    bin_centers,
-                    number_of_bins,
+                    kick_voltages.ravel(),
+                    kick_times.ravel(),
+                    n_points,
                     window_first[window],
                     window,
-                    (number_of_bins - 1) / (window_last - window_first),
+                    (n_points - 1) / (window_last - window_first),
                     float(self.beam.particle.charge),
                     float(self.acceleration_kick[index]),
                 )
                 return
 
-        for i, profile in enumerate(self.profile.profiles_list):
+        for i in range(len(kick_times)):
             bm.linear_interp_kick(
                 dt=self.beam.dt,
                 dE=self.beam.dE,
-                voltage=self.total_voltage[
-                    i * number_of_bins : (i + 1) * number_of_bins
-                ],
-                bin_centers=profile.bin_centers,
+                voltage=kick_voltages[i],
+                bin_centers=kick_times[i],
                 charge=self.beam.particle.charge,
                 acceleration_kick=self.acceleration_kick[index],
             )
@@ -682,6 +687,74 @@ class RingAndRFTracker:
 
         # Increment by one the turn counter
         self.counter[0] += 1
+
+    def _sparse_profile_kick_grid(self):
+        """Grid on which the interpolated kick of a sparse profile is applied.
+
+        The voltage is known at the bin centres, so interpolating between
+        them would leave the outer half bin on each side of a window without
+        kick, although its particles are in the histogram. The voltage is
+        therefore given on a grid of half the bin size running from the left
+        to the right edge of each window: bin centres keep their voltage, the
+        edges between two bins take the mean of the two bins (which leaves
+        the interpolation inside the window unchanged) and the two outer
+        edges are
+
+        * the mean of the bins on either side, where another window starts
+          at that edge, so that the kick is continuous across touching
+          windows and equal to the one of a profile covering both;
+        * extrapolated from the two outermost bins otherwise.
+
+        Each window then kicks the particles in [cut_left, cut_right), the
+        ones it counts.
+
+        Returns
+        -------
+        kick_times : 2D array
+            Times of the grid points, one row of 2 * n_bins + 1 per window
+        kick_voltages : 2D array
+            Voltage at the grid points, same shape
+
+        """
+        profiles = self.profile.profiles_list
+        n_windows = len(profiles)
+        n_bins = len(profiles[0].n_macroparticles)
+        voltage = np.asarray(self.total_voltage).reshape(n_windows, n_bins)
+        cut_left = np.array([profile.cut_left for profile in profiles])
+        cut_right = np.array([profile.cut_right for profile in profiles])
+
+        if n_bins > 1:
+            left = 1.5 * voltage[:, 0] - 0.5 * voltage[:, 1]
+            right = 1.5 * voltage[:, -1] - 0.5 * voltage[:, -2]
+        else:
+            left = voltage[:, 0].copy()
+            right = voltage[:, 0].copy()
+
+        # Windows that touch share the voltage at their common edge
+        order = np.argsort(cut_left)
+        before, after = order[:-1], order[1:]
+        bin_size = (cut_right[0] - cut_left[0]) / n_bins
+        touching = (
+            np.abs(cut_left[after] - cut_right[before]) < 1e-6 * bin_size
+        )
+        before, after = before[touching], after[touching]
+        shared = 0.5 * (voltage[before, -1] + voltage[after, 0])
+        right[before] = shared
+        left[after] = shared
+
+        kick_voltages = np.empty(
+            (n_windows, 2 * n_bins + 1), dtype=voltage.dtype
+        )
+        kick_voltages[:, 1::2] = voltage
+        kick_voltages[:, 2:-1:2] = 0.5 * (voltage[:, :-1] + voltage[:, 1:])
+        kick_voltages[:, 0] = left
+        kick_voltages[:, -1] = right
+
+        kick_times = np.linspace(
+            cut_left, cut_right, 2 * n_bins + 1, axis=1
+        ).astype(voltage.dtype, copy=False)
+
+        return kick_times, kick_voltages
 
     def _kickdrift_considering_periodicity(self, turn: int):
         """Kick&drift considering t_rev for continuity

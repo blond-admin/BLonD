@@ -763,6 +763,7 @@ class SparseBatch(SparseProfileBaseClass):
         )
         self._update_profile_lists(_additional_indices=additional_batches)
 
+
 def SparseSlices(
     rf_station: RFStation,
     beam: Beam,
@@ -808,6 +809,7 @@ def SparseSlices(
         do_track_on_init=do_track_on_init,
     )
 
+
 class SparseBunch(SparseProfileBaseClass):
     """
     This class instantiates a Profile object for each filled bucket according
@@ -825,6 +827,18 @@ class SparseBunch(SparseProfileBaseClass):
       bin lattice (edges at integer multiples of the bin size);
     - number_of_slices_per_profile: that many bins per window, the bin size
       following from the window width.
+
+    The windows never overlap: when two bunches are closer than the window
+    width (bunches in neighbouring buckets displaced towards each other),
+    their windows, which keep the common width, are moved apart about the
+    middle of their overlap so that they touch there (a chain of such
+    bunches gets a row of touching windows centred on the chain). Every
+    particle is
+    then in one window at most (histogrammed and kicked once) and the time
+    span covered is kept, but these windows are no longer centred on
+    their bunches and may hold the tail of the neighbouring bunch. This is
+    reported with a warning when windows are set (initialisation,
+    injection, widening), not when they are re-centred.
 
     With recenter_every, after every recenter_every-th track() each window
     is moved onto the centroid of its own histogram by a whole number of
@@ -939,7 +953,9 @@ class SparseBunch(SparseProfileBaseClass):
                 "window), not both."
             )
         if recenter_every is not None and recenter_every < 1:
-            raise ValueError("recenter_every must be a positive number of turns.")
+            raise ValueError(
+                "recenter_every must be a positive number of turns."
+            )
         if resize_factor <= 1:
             raise ValueError("resize_factor must be larger than 1.")
         self.resize_windows = bool(resize_windows)
@@ -948,7 +964,8 @@ class SparseBunch(SparseProfileBaseClass):
         # read by _set_cuts, which the base-class initialisation calls
         self.length_in_sigma = float(length_in_sigma)
         self.number_of_slices_per_bucket = (
-            None if number_of_slices_per_bucket is None
+            None
+            if number_of_slices_per_bucket is None
             else int(number_of_slices_per_bucket)
         )
         self.recenter_every = (
@@ -1000,12 +1017,15 @@ class SparseBunch(SparseProfileBaseClass):
         valid = bucket_of >= 0
         bucket_of = bucket_of[valid]
         relative = dt[valid] - (bucket_of + 0.5) * t_rf
-        n_buckets = int(max(bucket_of.max(initial=0),
-                            bucket_indices.max(initial=0))) + 1
+        n_buckets = (
+            int(max(bucket_of.max(initial=0), bucket_indices.max(initial=0)))
+            + 1
+        )
         counts = np.bincount(bucket_of, minlength=n_buckets)
         sums = np.bincount(bucket_of, weights=relative, minlength=n_buckets)
-        squares = np.bincount(bucket_of, weights=relative**2,
-                              minlength=n_buckets)
+        squares = np.bincount(
+            bucket_of, weights=relative**2, minlength=n_buckets
+        )
         n = counts[bucket_indices]
         centers = (bucket_indices + 0.5) * t_rf
         sigmas = np.zeros(len(bucket_indices))
@@ -1013,8 +1033,11 @@ class SparseBunch(SparseProfileBaseClass):
         if filled.any():
             mean = sums[bucket_indices[filled]] / n[filled]
             centers[filled] += mean
-            sigmas[filled] = np.sqrt(np.maximum(
-                squares[bucket_indices[filled]] / n[filled] - mean**2, 0.0))
+            sigmas[filled] = np.sqrt(
+                np.maximum(
+                    squares[bucket_indices[filled]] / n[filled] - mean**2, 0.0
+                )
+            )
         if not filled.all():
             warnings.warn(
                 f"{np.count_nonzero(~filled)} SparseBunch window(s) have no "
@@ -1041,12 +1064,91 @@ class SparseBunch(SparseProfileBaseClass):
         """
         Edges of windows of the common width centred on `centers`; on the
         bucket grid the left edges are moved to the nearest lattice point,
-        so the centre is within half a bin of the centroid.
+        so the centre is within half a bin of the centroid. Windows that
+        would overlap are moved apart (see _separation_shifts), with a
+        warning.
         """
         cut_left = np.asarray(centers, dtype=float) - 0.5 * self.window_width
         if self.number_of_slices_per_bucket is not None:
-            cut_left = np.rint(cut_left / self.window_bin_size) * self.window_bin_size
+            cut_left = (
+                np.rint(cut_left / self.window_bin_size) * self.window_bin_size
+            )
+        shifts = self._separation_shifts(cut_left)
+        self._warn_moved_apart(shifts)
+        cut_left = cut_left + shifts
         return cut_left, cut_left + self.window_width
+
+    def _separation_shifts(self, cut_left):
+        """
+        Shifts [s] that keep windows of the common width starting at
+        `cut_left` from overlapping; zero for the windows that do not
+        overlap. The windows are moved as little as possible (least sum of
+        squared shifts): two overlapping windows are moved apart by half
+        their overlap each, so that they touch at the middle of the
+        overlap and cover the same time span; a chain of bunches closer
+        than the window width gets a row of touching windows centred on
+        the chain. On the bucket grid the shifts are whole bins.
+        """
+        cut_left = np.asarray(cut_left, dtype=float)
+        shifts = np.zeros(len(cut_left))
+        if len(cut_left) < 2:
+            return shifts
+        on_grid = self.number_of_slices_per_bucket is not None
+        unit = self.window_bin_size if on_grid else 1.0
+        order = np.argsort(cut_left, kind="stable")
+        start = cut_left[order] / unit
+        width = self.window_width / unit
+        if on_grid:
+            start = np.rint(start)
+            width = np.rint(width)
+        tolerance = 0.0 if on_grid else 1e-9 * width
+        if np.all(np.diff(start) >= width - tolerance):
+            return shifts
+        # Starts at least a width apart <=> start[k] - k * width does not
+        # decrease: closest such sequence by pooling the adjacent values
+        # that decrease (isotonic regression)
+        reduced = start - np.arange(len(start)) * width
+        sums, counts = [], []
+        for value in reduced:
+            sums.append(value)
+            counts.append(1)
+            while (
+                len(sums) > 1
+                and sums[-2] / counts[-2] > sums[-1] / counts[-1] + tolerance
+            ):
+                last_sum, last_count = sums.pop(), counts.pop()
+                sums[-1] += last_sum
+                counts[-1] += last_count
+        pooled = np.repeat(np.array(sums) / np.array(counts), counts)
+        if on_grid:
+            pooled = np.floor(pooled + 0.5)
+        moved = np.where(np.abs(pooled - reduced) > tolerance, pooled, reduced)
+        shifts[order] = (moved - reduced) * unit
+        return shifts
+
+    def _warn_moved_apart(self, shifts):
+        """Report windows that were moved apart when they were set."""
+        n_moved = int(np.count_nonzero(shifts))
+        if n_moved:
+            warnings.warn(
+                f"{n_moved} SparseBunch windows would overlap (bunches "
+                f"closer than the window width, {self.window_width:.3e} s) "
+                "and were moved apart: they touch and are not centred on "
+                "their bunches.",
+                UserWarning,
+                stacklevel=4,
+            )
+
+    def _shift_window(self, i: int, delta: float):
+        """Move window i (its Profile object and its cuts) by delta [s];
+        its histogram is to be taken again."""
+        profile = self.profiles_list[i]
+        profile.cut_left += delta
+        profile.cut_right += delta
+        profile.edges += delta
+        profile.bin_centers += delta
+        self.cut_left_array[i] += delta
+        self.cut_right_array[i] += delta
 
     def _bunch_windows(self, bucket_indices, new_particles=None):
         """
@@ -1104,7 +1206,9 @@ class SparseBunch(SparseProfileBaseClass):
         t_rf = self.rf_station.t_rf[0, self.rf_station.counter[0]]
         bucket_indices = np.where(self._filling_pattern != 0)[0]
         centers, sigmas = self._bunch_statistics(bucket_indices)
-        width = 2 * self.length_in_sigma * np.max(sigmas) if sigmas.size else 0.0
+        width = (
+            2 * self.length_in_sigma * np.max(sigmas) if sigmas.size else 0.0
+        )
         if width <= 0:
             # no particles yet: one RF bucket per window
             width = t_rf
@@ -1140,11 +1244,15 @@ class SparseBunch(SparseProfileBaseClass):
     def _tail_fractions(self):
         """Fraction of the particles of every window found in the outer
         tenth of its bins on either side (nan for an empty window)."""
-        histogram = self.n_macroparticles_array
+        histogram = np.array(
+            [profile.n_macroparticles for profile in self.profiles_list]
+        )
         n_bins = histogram.shape[1]
         edge = max(1, int(round(0.1 * n_bins)))
         totals = histogram.sum(axis=1)
-        tails = histogram[:, :edge].sum(axis=1) + histogram[:, -edge:].sum(axis=1)
+        tails = histogram[:, :edge].sum(axis=1) + histogram[:, -edge:].sum(
+            axis=1
+        )
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.where(totals > 0, tails / totals, np.nan)
 
@@ -1166,13 +1274,26 @@ class SparseBunch(SparseProfileBaseClass):
             tails = self._tail_fractions()
             if not np.any(tails > self.resize_tail_fraction):
                 break
-            n_bins = int(np.ceil(self.number_of_slices_per_profile * self.resize_factor))
+            n_bins = int(
+                np.ceil(self.number_of_slices_per_profile * self.resize_factor)
+            )
             # never wider than the distance between neighbouring windows
-            centers = np.sort(0.5 * (np.asarray(self.cut_left_array)
-                                     + np.asarray(self.cut_right_array)))
+            centers = np.sort(
+                0.5
+                * (
+                    np.asarray(self.cut_left_array)
+                    + np.asarray(self.cut_right_array)
+                )
+            )
             if len(centers) > 1:
-                n_bins = min(n_bins, int(np.floor(
-                    np.min(np.diff(centers)) / self.window_bin_size)))
+                n_bins = min(
+                    n_bins,
+                    int(
+                        np.floor(
+                            np.min(np.diff(centers)) / self.window_bin_size
+                        )
+                    ),
+                )
             if n_bins <= self.number_of_slices_per_profile:
                 warnings.warn(
                     "SparseBunch windows cannot be widened further without "
@@ -1213,7 +1334,9 @@ class SparseBunch(SparseProfileBaseClass):
             )
         self.number_of_slices_per_profile = n_bins
         self.window_width = n_bins * self.window_bin_size
-        self.cut_left_array, self.cut_right_array = self._windows_around(centers)
+        self.cut_left_array, self.cut_right_array = self._windows_around(
+            centers
+        )
         self.profiles_list = [
             Profile(
                 self.beam,
@@ -1234,7 +1357,9 @@ class SparseBunch(SparseProfileBaseClass):
         moved windows again. The centroid of a bunch that drifted partly
         out of its window is biased towards the window, so the step is
         repeated on the moved windows until none moves (at most
-        max_iterations times). Windows without particles stay.
+        max_iterations times). Windows without particles stay. Windows
+        that would overlap once moved are kept apart (see
+        _separation_shifts): they stop where they touch.
 
         Returns
         -------
@@ -1243,8 +1368,10 @@ class SparseBunch(SparseProfileBaseClass):
         """
         moved_at_all = set()
         candidates = range(len(self.profiles_list))
+        bin_size = self.window_bin_size
         for _ in range(max_iterations):
-            moved = []
+            current = np.array(self.cut_left_array, dtype=float)
+            wanted = current.copy()
             for i in candidates:
                 profile = self.profiles_list[i]
                 weights = profile.n_macroparticles
@@ -1253,17 +1380,16 @@ class SparseBunch(SparseProfileBaseClass):
                     continue
                 centroid = float(np.dot(profile.bin_centers, weights)) / total
                 shift = centroid - 0.5 * (profile.cut_left + profile.cut_right)
-                n_bins = int(np.rint(shift / self.window_bin_size))
-                if n_bins == 0:
-                    continue
-                delta = n_bins * self.window_bin_size
-                profile.cut_left += delta
-                profile.cut_right += delta
-                profile.edges += delta
-                profile.bin_centers += delta
-                self.cut_left_array[i] += delta
-                self.cut_right_array[i] += delta
-                moved.append(i)
+                wanted[i] += int(np.rint(shift / bin_size)) * bin_size
+            shifts = wanted + self._separation_shifts(wanted) - current
+            if self.number_of_slices_per_bucket is not None:
+                shifts = np.rint(shifts / bin_size) * bin_size
+            moved = [
+                int(i)
+                for i in np.flatnonzero(np.abs(shifts) > 1e-6 * bin_size)
+            ]
+            for i in moved:
+                self._shift_window(i, shifts[i])
             self._histogram_windows(moved)
             moved_at_all.update(moved)
             if not moved:
@@ -1331,10 +1457,10 @@ class SparseBunch(SparseProfileBaseClass):
             )
 
     def _set_additional_cuts(
-            self,
-            _updated_filling_pattern: NumpyArray,
-            injection_ordered_indices: NumpyArray | None = None,
-            new_particles=None,
+        self,
+        _updated_filling_pattern: NumpyArray,
+        injection_ordered_indices: NumpyArray | None = None,
+        new_particles=None,
     ):
         """
         Internal method to update the cut array properties of the Sparse
@@ -1403,7 +1529,7 @@ class SparseBunch(SparseProfileBaseClass):
                 injection_ordered_indices, dtype=int
             ).ravel()
             if not np.array_equal(
-                    np.sort(injection_ordered_indices), masked_indices
+                np.sort(injection_ordered_indices), masked_indices
             ):
                 raise ValueError(
                     f"The ordered new indices {injection_ordered_indices} do not "
@@ -1426,6 +1552,17 @@ class SparseBunch(SparseProfileBaseClass):
         updated_cut_left, updated_cut_right = self._bunch_windows(
             masked_indices, new_particles=new_particles
         )
+        # Keep the new windows and the present ones apart: the present
+        # windows that are moved are histogrammed at the next track()
+        n_present = len(self.cut_left_array)
+        shifts = self._separation_shifts(
+            np.concatenate((self.cut_left_array, updated_cut_left))
+        )
+        self._warn_moved_apart(shifts)
+        for i in np.flatnonzero(shifts[:n_present]):
+            self._shift_window(int(i), shifts[i])
+        updated_cut_left = updated_cut_left + shifts[n_present:]
+        updated_cut_right = updated_cut_right + shifts[n_present:]
 
         self.cut_left_array = np.append(self.cut_left_array, updated_cut_left)
         self.cut_right_array = np.append(
@@ -1465,6 +1602,10 @@ class SparseBunch(SparseProfileBaseClass):
             of beam.dt) per new bunch, in injection order, or one block for
             all of them, split by RF bucket. Default: all the particles of
             the buckets.
+
+        A new window that would overlap a present one is kept apart from
+        it, which can move the present window: track() before the
+        histograms are read again.
         """
         additional_filled_buckets = self._set_additional_cuts(
             _updated_filling_pattern=updated_bunch_list,

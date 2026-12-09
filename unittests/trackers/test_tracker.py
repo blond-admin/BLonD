@@ -15,6 +15,7 @@ Unittest for trackers.tracker.py
 
 import time
 import unittest
+import warnings
 from copy import deepcopy
 from unittest import mock, skipIf
 
@@ -572,7 +573,7 @@ class TestSparseInterpolatedKick(unittest.TestCase):
     window), on a SparseBucket (one bucket per window), on a
     SparseBatch (two buckets per window) and on a SparseBunch (one
     window centred on each bunch, narrower than its bucket, on the bin
-    lattice of the buckets).
+    lattice of the buckets), the latter with both of its histogram modes.
     """
 
     # Machine and RF parameters
@@ -594,6 +595,7 @@ class TestSparseInterpolatedKick(unittest.TestCase):
         "SparseBucket",
         "SparseBatch",
         "SparseBunch",
+        "SparseBunch_C",
     )
 
     def setUp(self):
@@ -688,8 +690,16 @@ class TestSparseInterpolatedKick(unittest.TestCase):
                 bunch_list=filling_pattern,
                 tracker_mode="onebyone",
             )
-        if profile_kind == "SparseBunch":
-            return self._make_sparse_bunch(rf_station, beam, filling_pattern)
+        if profile_kind in ("SparseBunch", "SparseBunch_C"):
+            return self._make_sparse_bunch(
+                rf_station,
+                beam,
+                filling_pattern,
+                tracker_mode=(
+                    "C" if profile_kind == "SparseBunch_C" else "onebyone"
+                ),
+                warn_outside_fraction=0.0,
+            )
         return SparseBatch(
             rf_station=rf_station,
             beam=beam,
@@ -700,18 +710,26 @@ class TestSparseInterpolatedKick(unittest.TestCase):
             tracker_mode="onebyone",
         )
 
-    def _make_sparse_bunch(self, rf_station, beam, bunch_list):
+    def _make_sparse_bunch(
+        self,
+        rf_station,
+        beam,
+        bunch_list,
+        tracker_mode="onebyone",
+        warn_outside_fraction=None,
+    ):
         """A SparseBunch with one window around each bunch of bunch_list,
-        on the bin lattice of the standard profile. Particles without a
-        window (test_kernel_windows_out_of_time_order) are not reported."""
+        on the bin lattice of the standard profile. By default particles
+        without a window (test_kernel_windows_out_of_time_order) are not
+        reported."""
         return SparseBunch(
             rf_station=rf_station,
             beam=beam,
             number_of_slices_per_bucket=self.n_slices_per_bucket,
             bunch_list=bunch_list,
             length_in_sigma=self.length_in_sigma,
-            tracker_mode="onebyone",
-            warn_outside_fraction=None,
+            tracker_mode=tracker_mode,
+            warn_outside_fraction=warn_outside_fraction,
         )
 
     def _bunch_slice(self, i):
@@ -748,6 +766,88 @@ class TestSparseInterpolatedKick(unittest.TestCase):
                         0.1 * self.V,
                         f"bunch {i} was not kicked",
                     )
+
+    def test_sparse_bunch_windows_narrower_than_the_bucket(self):
+        """The SparseBunch checks above are not a SparseBucket in disguise:
+        the windows are narrower than the RF bucket, hold every particle
+        and sit on the bin lattice of the standard profile."""
+        for profile_kind in ("SparseBunch", "SparseBunch_C"):
+            with self.subTest(profile=profile_kind):
+                ring, rf_station = self._make_ring_and_rf()
+                beam = Beam(ring, len(self.dt_init), 1e9)
+                beam.dt = self.dt_init.copy()
+                beam.dE = self.dE_init.copy()
+                profile = self._make_sparse_profile(
+                    profile_kind, rf_station, beam
+                )
+                profile.track()
+                self.assertLess(
+                    profile.number_of_slices_per_profile,
+                    self.n_slices_per_bucket,
+                )
+                self.assertEqual(profile.n_macroparticles_outside, 0)
+                self.assertEqual(
+                    profile.n_macroparticles.sum(), len(self.dt_init)
+                )
+                lattice = profile.cut_left_array / (
+                    self.t_rf / self.n_slices_per_bucket
+                )
+                np.testing.assert_allclose(
+                    lattice, np.rint(lattice), rtol=0, atol=1e-6
+                )
+
+    def test_particles_outside_the_sparse_bunch_windows_are_not_kicked(self):
+        """A particle in no SparseBunch window is counted in
+        n_macroparticles_outside and keeps its energy, whereas a standard
+        profile kicks it: the two profiles differ for that particle only."""
+        for profile_kind in ("SparseBunch", "SparseBunch_C"):
+            with self.subTest(profile=profile_kind):
+                dE = {}
+                for kind in (profile_kind, "standard"):
+                    ring, rf_station = self._make_ring_and_rf()
+                    beam = Beam(ring, len(self.dt_init), 1e9)
+                    beam.dt = self.dt_init.copy()
+                    beam.dE = self.dE_init.copy()
+                    if kind == "standard":
+                        n_buckets = max(self.bucket_indices) + 1
+                        profile = Profile(
+                            beam,
+                            CutOptions(
+                                cut_left=0.0,
+                                cut_right=n_buckets * self.t_rf,
+                                n_slices=n_buckets * self.n_slices_per_bucket,
+                            ),
+                        )
+                    else:
+                        profile = self._make_sparse_profile(
+                            kind, rf_station, beam
+                        )
+                    # Halfway between the two bunches, after the windows
+                    # were set
+                    beam.dt[0] = 10.3 * self.t_rf
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        profile.track()
+                    if kind != "standard":
+                        self.assertEqual(profile.n_macroparticles_outside, 1)
+                        self.assertTrue(
+                            any(
+                                "outside the SparseBunch windows"
+                                in str(w.message)
+                                for w in caught
+                            )
+                        )
+                    RingAndRFTracker(
+                        rf_station, beam, profile=profile, interpolation=True
+                    ).track()
+                    dE[kind] = beam.dE.copy()
+                self.assertEqual(dE[profile_kind][0], self.dE_init[0])
+                self.assertGreater(
+                    abs(dE["standard"][0] - self.dE_init[0]), 0.1 * self.V
+                )
+                np.testing.assert_allclose(
+                    dE[profile_kind][1:], dE["standard"][1:], rtol=0, atol=1e-5
+                )
 
     def test_close_to_exact_kick(self):
         dE_exact = self._track_one_turn(None, interpolation=False)
