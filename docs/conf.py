@@ -387,6 +387,10 @@ nitpick_ignore_regex = [
     # (e.g. ``numpy.typing.NDArray | cupy.ndarray[...]``) as one ``py:class``
     # target, and NDArray is ``py:data`` in numpy's inventory, not a class.
     (r"py:class", r"numpy\.(typing\.NDArray|ndarray\[).*"),
+    # sphinx-autodoc-typehints >= 3.17.10 shortens ``~numpy.typing.NDArray``
+    # to a bare ``NDArray`` in type text it cannot parse, so the same union
+    # now arrives as ``NDArray | cupy.ndarray[...]``.
+    (r"py:class", r"NDArray \| cupy\.ndarray\[.*"),
     # numpydoc/napoleon type-vocabulary words that are not cross-references
     # (e.g. ``x : int, optional`` or ``flag : bool, default=False``); they leak
     # in as bogus ``py:class`` targets.
