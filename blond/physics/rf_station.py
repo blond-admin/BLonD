@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import warnings
 from abc import ABC, abstractmethod
-from copy import deepcopy
+from copy import copy
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -461,13 +461,17 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         """Design angular phase, in [rad]."""
 
         self.delta_phi_rf: NumpyArray | float | None = None
-        """Correction term for phi_rf_design, used by feedbacks, in [rad]."""
+        """Correction term for phi_rf_design, used by feedbacks, in [rad].
 
-        # `_dphi_rf_next` is used to apply
-        # the phase shift that was caused in
-        # last turn to this turn before beam and
-        # cavity feedbacks get updated.
-        self._dphi_rf_next: NumpyArray | float | None = None
+        Overwritten at every passage of the beam with the integral of
+        ``delta_omega_rf`` over time."""
+
+        # Integral of `delta_omega_rf` over time, in [rad], up to
+        # `_time_of_last_passage`, in [s]. `_held_delta_omega_rf`, in
+        # [rad/s], is the `delta_omega_rf` the RF has run at since then.
+        self._integrated_delta_phi_rf: NumpyArray | float | None = None
+        self._held_delta_omega_rf: NumpyArray | float | None = None
+        self._time_of_last_passage: float | None = None
 
         self.voltage: NumpyArray | float | None = None
         """Voltage/s, in [V]."""
@@ -1064,35 +1068,69 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         if self._local_wakefield is not None:
             self._local_wakefield.track(beam=beam)
 
-        delta_omega_rf = self.delta_omega_rf
-        # plain `!=` for the usual scalar; `np.any` costs ~2 us per turn
-        if (
-            delta_omega_rf != 0
-            if isinstance(delta_omega_rf, float)
-            else np.any(delta_omega_rf != 0)
-        ):
-            self._update_delta_phi_rf_from_beam_feedback()
+        if not isinstance(beam, ProbeBeam):
+            # the frequency of this passage holds until the next one
+            self._held_delta_omega_rf = copy(self.delta_omega_rf)
 
-    def _update_delta_phi_rf_from_beam_feedback(self):
+    def _integrate_frequency_correction(self, beam: BeamBaseClass) -> None:
+        r"""
+        Set ``delta_phi_rf`` to the integral of ``delta_omega_rf`` up to now.
+
+        Parameters
+        ----------
+        beam
+            The beam passing the RF station; its reference time is the
+            time of this passage, in [s].
+
+        Notes
+        -----
+        The RF phase at time :math:`t` is :math:`\int \omega_{rf}\,dt`. The
+        design RF :math:`\omega_{rf,d}` gains :math:`2\pi h` per
+        revolution, which is what keeps the reference particle synchronous,
+        so relative to it the RF gains
+
+        .. math::
+            \Delta\varphi_{rf}(t_{k+1}) = \Delta\varphi_{rf}(t_k)
+            + \Delta\omega_{rf,k}\,(t_{k+1} - t_k)
+
+        between the passages :math:`k` and :math:`k + 1` of the beam, with
+        :math:`\Delta\omega_{rf,k}` the ``delta_omega_rf`` of passage
+        :math:`k`, which holds until the next passage (as a feedback
+        updating the frequency once per turn does). This is exact. The time
+        is that of the reference particle, so it uses the revolution period
+        at the energy after the kick, whatever the element order; BLonD 2
+        used the revolution period at the energy before the kick,
+        :math:`2\pi h / \omega_{rf,d}` with ``omega_rf_d[turn]``.
+
+        On a ramp the two differ by :math:`\Delta E_{turn} / (\beta^2
+        \gamma^2 E)` of the phase gained per turn (about 1e-5 at PSB
+        injection); at constant energy they agree.
+
+        The phase belongs to the cavity: counter-rotating beams pass at
+        different times, each sees the phase at its own passage, and the
+        phase grows once per revolution, not once per beam. Passages of a
+        `ProbeBeam` read the phase but do not advance it. When the
+        reference time goes back (a warmup rewinds it, or a new beam starts
+        at an earlier time), the integration restarts from that time and
+        keeps the phase reached.
+
+        The time between passages is a difference of absolute times, with
+        a relative rounding error of about :math:`10^{-16}\, t / T_{rev}`,
+        e.g. 1e-8 of the phase gained per turn after 1e8 turns.
         """
-        Update the phase slip for the next turn depending on the frequency change from the beam feedback.
-
-        Update the RF phase of all systems for the next turn
-        Accumulated phase offset due to beam phase loop or frequency offset.
-        """
-        # The revolution period 2 pi h / omega_rf_design is set by the beam,
-        # not by the RF: dividing by omega_rf would add a second-order error
-        # -delta_omega_rf**2 / omega_rf_design per turn that never averages
-        # out.
-        phi_increment = (
-            2.0
-            * np.pi
-            * self.harmonic
-            * self.delta_omega_rf
-            / self.omega_rf_design
-        )
-
-        self._dphi_rf_next += phi_increment
+        if not isinstance(beam, ProbeBeam):
+            time = float(beam.reference.time)
+            if (
+                self._time_of_last_passage is not None
+                and time > self._time_of_last_passage
+            ):
+                self._integrated_delta_phi_rf = (
+                    self._integrated_delta_phi_rf
+                    + self._held_delta_omega_rf
+                    * (time - self._time_of_last_passage)
+                )
+            self._time_of_last_passage = time
+        self.delta_phi_rf = copy(self._integrated_delta_phi_rf)
 
     def track_reference(
         self,
@@ -1307,7 +1345,8 @@ class SingleHarmonicRFStation(
 
         self.delta_phi_rf: float = 0.0
         self.delta_omega_rf: float = 0.0
-        self._dphi_rf_next: float = 0.0
+        self._integrated_delta_phi_rf: float = 0.0
+        self._held_delta_omega_rf: float = 0.0
 
         if self._delayed_kick is not None and self.any_feedback_not_none:
             assert delayed_kick_time_axis is None, (
@@ -1450,9 +1489,9 @@ class SingleHarmonicRFStation(
         beam
             Beam class to interact with this element.
         """
-        # Apply phase shift that was caused in last turn
-        # to this turn before beam and cavity feedbacks get updated.
-        self.delta_phi_rf = deepcopy(self._dphi_rf_next)
+        # the RF phase of this passage, before beam and cavity feedbacks
+        # get updated
+        self._integrate_frequency_correction(beam=beam)
 
         super()._track(beam=beam)
 
@@ -1853,7 +1892,8 @@ class MultiHarmonicRFStation(
 
         self.delta_phi_rf: NumpyArray = np.zeros(n_harmonics)
         self.delta_omega_rf: NumpyArray = np.zeros(n_harmonics)
-        self._dphi_rf_next: NumpyArray = np.zeros(n_harmonics)
+        self._integrated_delta_phi_rf: NumpyArray = np.zeros(n_harmonics)
+        self._held_delta_omega_rf: NumpyArray = np.zeros(n_harmonics)
 
         if self._delayed_kick is not None and self.any_feedback_not_none:
             assert delayed_kick_time_axis is None, (
@@ -2029,9 +2069,9 @@ class MultiHarmonicRFStation(
         beam
             Beam class to interact with this element.
         """
-        # Apply phase shift that was caused in last turn
-        # to this turn before beam and cavity feedbacks get updated.
-        self.delta_phi_rf = np.copy(self._dphi_rf_next)
+        # the RF phase of this passage, before beam and cavity feedbacks
+        # get updated
+        self._integrate_frequency_correction(beam=beam)
 
         super()._track(beam=beam)
 

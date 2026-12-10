@@ -568,6 +568,15 @@ class RingAndRFTracker:
         # Accumulated phase offset due to beam phase loop or frequency offset
         if self.rf_params.phi_modulation is None:
             # phi_modulation already adjusts the phase internally
+            # FIXME claude: 2 pi h / omega_rf_d[turn] is T_rev at the energy
+            # before the kick, but the phase accrues during the drift below,
+            # which uses t_rev[turn + 1]. The documented phase (Eq. (1-0-1),
+            # docs/modules_old/equations_of_motion.rst) is the integral, so
+            # this should be (omega_rf - omega_rf_d)[turn] * t_rev[turn + 1].
+            # Differs by dE_turn / (beta^2 gamma^2 E) per turn on a ramp; see
+            # RFStationBaseClass._integrate_frequency_correction in
+            # blond/physics/rf_station.py and
+            # tests/unittests/physics/test_rf_phase_slip.py.
             self.rf_params.dphi_rf += (
                 2.0
                 * np.pi

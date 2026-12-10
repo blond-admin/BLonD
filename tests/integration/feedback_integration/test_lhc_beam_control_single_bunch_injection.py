@@ -256,22 +256,31 @@ class TestSingleBunchInjectionWithPhaseLoop(BLonDTestCase):
         omega_rf = np.zeros(n_turns)
         phi_rf = np.zeros(n_turns)
 
+        # BLonD 2 records `dphi_rf` after turn i, which is the phase offset
+        # it applies in turn i + 1. BLonD 3 integrates the phase offset at
+        # each passage, so the same value is `delta_phi_rf` of passage
+        # i + 1: track one turn more.
         simulation.finalize(
             (beam,),
-            n_turns,
+            n_turns + 1,
         )
 
-        for i in range(n_turns):
+        for i in range(n_turns + 1):
             simulation.turn_counter.value = i
 
-            omega_rf[i] = cavity.omega_rf[0]
+            if i < n_turns:
+                omega_rf[i] = cavity.omega_rf[0]
 
             for element in ring.elements.elements:
                 element.track(beam)
 
-            phi_rf[i] = cavity.phi_rf[0]
-            beam_loop_error[i] = beam_control.dphi * 180 / np.pi
-            synchro_loop_error[i] = cavity._dphi_rf_next[0] * 180 / np.pi
+            if i > 0:
+                synchro_loop_error[i - 1] = (
+                    cavity.delta_phi_rf[0] * 180 / np.pi
+                )
+            if i < n_turns:
+                phi_rf[i] = cavity.phi_rf[0]
+                beam_loop_error[i] = beam_control.dphi * 180 / np.pi
 
         return beam_loop_error, synchro_loop_error, omega_rf, phi_rf
 

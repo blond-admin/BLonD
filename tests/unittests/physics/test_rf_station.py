@@ -791,18 +791,26 @@ class TestMultiHarmonicCavity(BLonDTestCase):
         self.assertTrue(delayed_kick_mock.register.called)
 
     def test_track_increments(self) -> None:
-        self.multi_harmonic_cavity
-        self.multi_harmonic_cavity.delta_omega_rf = (
-            0.1 * self.multi_harmonic_cavity.omega_rf_design
+        # The phase grows by delta_omega_rf times the time that passed
+        # since the last passage; the frequency of a passage acts from the
+        # next one on.
+        delta_omega_rf = 0.1 * self.multi_harmonic_cavity.omega_rf_design
+        self.multi_harmonic_cavity.delta_omega_rf = delta_omega_rf
+        elapsed_time = 1e-6  # [s]
+
+        self.multi_harmonic_cavity.track(beam=self.beam)
+        phi_first_passage = self.multi_harmonic_cavity.delta_phi_rf.copy()
+        self.multi_harmonic_cavity.track(beam=self.beam)
+        phi_same_time = self.multi_harmonic_cavity.delta_phi_rf.copy()
+        self.beam.reference.time += elapsed_time
+        self.multi_harmonic_cavity.track(beam=self.beam)
+        phi_later = self.multi_harmonic_cavity.delta_phi_rf.copy()
+
+        np.testing.assert_array_equal(phi_first_passage, 0.0)
+        np.testing.assert_array_equal(phi_same_time, 0.0)
+        np.testing.assert_allclose(
+            phi_later, delta_omega_rf * elapsed_time, rtol=1e-12
         )
-        phi_a = self.multi_harmonic_cavity.delta_phi_rf.copy()
-        self.multi_harmonic_cavity.track(beam=self.beam)
-        phi_b = self.multi_harmonic_cavity.delta_phi_rf.copy()
-        self.multi_harmonic_cavity.track(beam=self.beam)
-        phi_c = self.multi_harmonic_cavity.delta_phi_rf.copy()
-        print(phi_a, phi_b, phi_c)
-        self.assertTrue(phi_a[0] == phi_b[0] < phi_c[0])
-        # since the change will act on the next turn, the first two will be equivalent
 
     def test_track(self) -> None:
         self.multi_harmonic_cavity.track(beam=self.beam)
