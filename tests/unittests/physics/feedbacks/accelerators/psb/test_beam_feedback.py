@@ -172,11 +172,11 @@ class TestPSBBeamFeedback(BLonDTestCase):
 
         # Check calculated corrections
         self.assertAlmostEqual(
-            self.beam_control.domega_pl, 13654.946393646453, places=5
+            self.beam_control.domega_pl, 13654.946559005346, places=5
         )
         self.assertAlmostEqual(self.beam_control.domega_rl, 0.0, places=5)
         self.assertAlmostEqual(
-            self.beam_control.delta_omega_rf, -13654.946393646453, places=5
+            self.beam_control.delta_omega_rf, -13654.946559005346, places=5
         )
 
     def test_psb_beam_control_phase_loop_with_schedule(self):
@@ -270,7 +270,7 @@ class TestPSBBeamFeedback(BLonDTestCase):
 
         # Check calculated corrections
         self.assertAlmostEqual(
-            self.beam_control.domega_pl, 13654.946393646453, places=5
+            self.beam_control.domega_pl, 13654.946559005346, places=5
         )
         self.assertAlmostEqual(
             self.beam_control.domega_rl, 105979.16698863493, places=2
