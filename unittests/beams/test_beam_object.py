@@ -511,6 +511,10 @@ class testBeamClass(unittest.TestCase):
             self.beam._set_beam_info(n_macroparticles = None,
                                      intensity = 1, ratio = 1)
 
+        with self.assertRaises(ValueError):
+            self.beam._set_beam_info(n_macroparticles = 1,
+                                     intensity = 1, ratio = 1)
+
         # Set private variables first to force 0s
         self.beam._intensity = 0
         self.beam._ratio = 0

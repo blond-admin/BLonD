@@ -477,6 +477,10 @@ class Beam:
                 self._n_macroparticles = n_mac
                 self._set_ratio(rat)
 
+            case _:
+                raise ValueError("Setting n_macroparticles, intensity and"
+                                 + " ratio together is not a valid option")
+
     def _set_n_macroparticles(self, n_macroparticles: int):
         self._n_macroparticles = n_macroparticles
         self._ratio = self._intensity / self._n_macroparticles
@@ -501,7 +505,8 @@ class Beam:
             self.dE = bm.ascontiguousarray(
                 self.dE[select_alive], dtype=bm.precision.real_t
             )
-            self.n_macroparticles = len(self.dt)
+            self._set_beam_info(n_macroparticles=len(self.dt),
+                                ratio=self.ratio)
             self.id = bm.arange(1, self.n_macroparticles + 1, dtype=int)
         else:
             # AllParticlesLost
@@ -743,6 +748,7 @@ class Beam:
 
         self._set_beam_info(n_macroparticles=len(self.dt), ratio=self.ratio)
         # ratio needs to be kept constant for induced voltage calculations
+        # TODO: intensity is now per-worker; check nothing reads beam.intensity expecting the total while split
         self._mpi_is_splitted = True
 
     def gather(self, all_gather: bool = False):
