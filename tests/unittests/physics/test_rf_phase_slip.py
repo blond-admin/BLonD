@@ -3,13 +3,18 @@ r"""Phase slip of an RF station from an RF frequency correction.
 An RF station running at :math:`\omega_{rf} = \omega_{rf,d} +
 \Delta\omega_{rf}` instead of its design frequency :math:`\omega_{rf,d} =
 2\pi h / T_{rev}` gains, relative to the design RF, the phase
+:math:`\Delta\omega_{rf} T_{rev}` per turn. BLonD tracks turn by turn, so
+in turn :math:`k` the beam sees the sum over the turns before:
 
 .. math::
-    \Delta\varphi_{rf}(t) = \int \Delta\omega_{rf}\, dt
+    \Delta\varphi_{rf,k} = \sum_{j=0}^{k-1} \Delta\omega_{rf,j}
+    T_{rev,j} = \sum_{j=0}^{k-1} \frac{2\pi h\,
+    \Delta\omega_{rf,j}}{\omega_{rf,d,j}}
 
-which the beam samples each time the reference particle passes the
-station. The tests check that phase in full simulation runs against values
-computed here from the reference momentum, not from the RF station.
+where :math:`T_{rev,j}` is the revolution period of the reference particle
+in turn :math:`j`, given by its momentum and the circumference. The tests
+check that phase in full simulation runs against values computed here from
+the reference momentum, not from the RF station.
 """
 
 import unittest
@@ -94,8 +99,9 @@ class TestPhaseSlipAtConstantEnergy(BLonDTestCase):
 
     A constant :math:`\Delta\omega_{rf}` then adds :math:`\Delta\omega_{rf}
     T_{rev} = 2\pi h \Delta\omega_{rf} / \omega_{rf,d}` per turn. The
-    revolution period is set by the beam, so the divisor is the design
-    frequency, never :math:`\omega_{rf}` itself: that would make the slip
+    revolution period belongs to the reference particle, not to the RF, so
+    the divisor is the design frequency, never :math:`\omega_{rf}` itself:
+    that would make the slip
     :math:`\Delta\omega_{rf} T_{rev} (1 - \Delta\omega_{rf} /
     \omega_{rf,d} + \ldots)`, an error of second order that has the same
     sign every turn and so grows without bound.
