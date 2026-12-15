@@ -308,7 +308,7 @@ class Resonators(
         * ``+R`` -- symmetric coupling between the directions: two
           counter-rotating beams of the **same charge** drive the mode
           constructively (add up);
-        * ``-R`` -- the behaviour of an **asymmetric fundamental mode**: two
+        * ``-R`` -- the behaviour of an **asymmetric mode**: two
           counter-rotating beams of **opposite charge** (the collider pair)
           add up and receive the same kick, while same-charge beams cancel.
           The sign is a property of the mode's field symmetry, not of
@@ -638,7 +638,7 @@ class Resonators(
                     # integration direction through the mode field; the
                     # extra direction sign is absorbed here. R_CR = +R then
                     # means two counter-rotating beams of the SAME charge
-                    # add up, and an *asymmetric* fundamental mode (opposite
+                    # add up, and an *asymmetric* mode (opposite
                     # charges add up / receive the same kick) has
                     # R_CR = -R.
                     -self._shunt_impedances_counter_rotating[res_ind]

@@ -1100,14 +1100,14 @@ class MultiPassResonatorSolver(WakeFieldSolver):
 
         # Direction-signed charge: the deposited (persisted) gap current of a
         # counter-rotating beam has the same sign as the co-rotating one
-        # (for an asymmetric fundamental mode, R_CR = -R, the loading of
+        # (for an asymmetric mode, R_CR = -R, the loading of
         # both beams then adds constructively) and each beam's self-wake
         # decelerates it. Direction-dependent mode geometry beyond this
         # universal factor is carried per mode by
         # ``shunt_impedances_counter_rotating`` (the co/counter wake
         # selection below; the parameter is the shunt the counter-rotating
         # witness experiences, its direction sign included -- the sign is a
-        # property of the mode's field symmetry, an *asymmetric* fundamental
+        # property of the mode's field symmetry, an *asymmetric*
         # mode has R_CR = -R). Plain particle charge for co-rotating
         # beams.
         _charge_per_macroparticle = (
@@ -1336,10 +1336,7 @@ class MultiPoleSparseSolve(WakeFieldSolver):
         # counter rotation feature for muon collider
         self._counterrotating_pole_signs: NumpyArray | CupyArray | None = None
         # Whether any contributing source left its counter-rotating shunt
-        # (R_CR) unset. Such a source silently defaults its per-pole cross
-        # sign to +1; tracking a counter-rotating beam through it would give
-        # a silently-wrong cross-beam coupling, so we fail fast instead (see
-        # calc_induced_voltage). Set once the sources are finalized.
+        # (R_CR) unset. Set once the sources are finalized.
         self._any_source_missing_shunt_cr: bool = False
 
     def on_wakefield_init_simulation(

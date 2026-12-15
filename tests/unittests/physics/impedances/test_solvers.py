@@ -3364,16 +3364,16 @@ beam_profile = np.array(
 
 class TestCounterRotatingBeamKickSymmetry(BLonDTestCase):
     """
-    Asymmetric-fundamental-mode wake symmetry for counter-rotating beams.
+    Asymmetric-mode wake symmetry for counter-rotating beams.
 
     In the symmetric collider ring the counter-rotating mu-minus beam has
     opposite charge *and* opposite direction, so its gap current -- the
     direction-signed charge -- has the same sign as the co-rotating mu-plus
-    beam. With an *asymmetric* fundamental mode's counter-rotating shunt
+    beam. With an *asymmetric* mode's counter-rotating shunt
     (``shunt_impedances_counter_rotating = -R``: the parameter is the shunt
     the counter-rotating witness *experiences*, its direction sign included
     -- the sign is a property of the mode's field symmetry, not of
-    fundamental modes in general; source and kick carry the signed
+    modes in general; source and kick carry the signed
     charges), the *kick* a particle
     receives from its own
     wake is identical in all four charge x direction corners
@@ -3639,7 +3639,7 @@ class TestCounterRotatingBeamKickSymmetry(BLonDTestCase):
         v_single, v_both = self._coincident_two_beam_voltage(+r)
         scale = float(np.max(np.abs(v_single)))
         self.assertGreater(scale, 0.0)
-        self.assertLess(float(np.max(np.abs(v_both))), 1e-9 * scale)
+        np.testing.assert_array_equal(v_both, 0.0)
 
     def test_equal_shunts_cross_kicks_are_opposite(self):
         """
@@ -3686,9 +3686,12 @@ class TestCounterRotatingBeamKickSymmetry(BLonDTestCase):
         for particle_type, is_cr in (
             (mu_plus, False),
             (mu_minus, True),
+            (mu_minus, False),
+            (mu_plus, True),
         ):
-            _, de = self._self_wake(particle_type, is_cr)
-            self.assertLess(float(np.sum(de)), 0.0)
+            with self.subTest(particle_type=particle_type, is_cr=is_cr):
+                _, de = self._self_wake(particle_type, is_cr)
+                self.assertLess(float(np.max(de)), 0.0)
 
     def test_voltage_tracks_the_signed_charge(self):
         """
