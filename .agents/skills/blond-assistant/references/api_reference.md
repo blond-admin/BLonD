@@ -198,6 +198,14 @@ beam = make_multibunch_beam(n_bunches=4, intensity_per_bunch=1e9, particle_type=
 from blond import proton, electron, positron, mu_plus, mu_minus, uranium_29
 ```
 
+The muons carry their decay rate, but the decay is off by default:
+```python
+beam = Beam(intensity=2.7e12, particle_type=mu_plus.with_decay_active())
+```
+Every element that advances the reference time (e.g. a drift) then scales
+`beam.intensity` by `exp(-time_elapsed * decay_rate / gamma)`. The number of
+macroparticles is unchanged.
+
 ### EmptyBeam
 
 Beam with no particles (useful for testing machine setup):

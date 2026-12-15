@@ -7,7 +7,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from blond import Beam, Simulation, backend, copy_to_cpu, proton, uranium_29
+from blond import (
+    Beam,
+    Simulation,
+    backend,
+    copy_to_cpu,
+    mu_plus,
+    proton,
+    uranium_29,
+)
 from blond.core.backends.mpi_distributed.distributed_array import (
     DistributedArray,
 )
@@ -735,6 +743,47 @@ class TestObjectWalkSkipsReductions(BLonDTestCase):
             find_instances_with_method(beam, "on_run_simulation")
         for name, reduction in reductions.items():
             self.assertEqual(reduction.call_count, 0, name)
+
+
+class TestBeamDecay(BLonDTestCase):
+    INTENSITY = 2.7e12
+    GAMMA = 10.0
+
+    def _beam(self, particle_type) -> Beam:
+        beam = Beam(intensity=self.INTENSITY, particle_type=particle_type)
+        beam.setup_beam(
+            dt=backend.zeros(100),
+            dE=backend.zeros(100),
+            reference_total_energy=self.GAMMA * particle_type.mass,
+        )
+        return beam
+
+    def test_active_decay_scales_the_intensity(self):
+        beam = self._beam(mu_plus.with_decay_active())
+        beam.decay(time_elapsed=1e-6)
+        # 1 us in the laboratory is 0.1 us in the rest frame
+        expected = self.INTENSITY * np.exp(-1e-7 * mu_plus.user_decay_rate)
+        self.assertAlmostEqual(beam.intensity / expected, 1.0, places=12)
+        self.assertLess(beam.intensity, 0.96 * self.INTENSITY)
+        self.assertEqual(beam.common_array_size, 100)
+
+    def test_no_decay(self):
+        for particle_type, time_elapsed in (
+            (mu_plus, 1e-6),  # decay not switched on
+            (proton.with_decay_active(), 1e-6),  # stable
+            (mu_plus.with_decay_active(), 0.0),
+        ):
+            with self.subTest(
+                particle_type=particle_type, time_elapsed=time_elapsed
+            ):
+                beam = self._beam(particle_type)
+                beam.decay(time_elapsed=time_elapsed)
+                self.assertEqual(beam.intensity, self.INTENSITY)
+
+    def test_negative_time_raises(self):
+        beam = self._beam(mu_plus.with_decay_active())
+        with self.assertRaisesRegex(ValueError, "backwards"):
+            beam.decay(time_elapsed=-1e-9)
 
 
 if __name__ == "__main__":

@@ -11,10 +11,12 @@ from unittest import mock
 
 import numpy as np
 
+from blond import Beam, proton
 from blond.beam_preparation import filamentation_matcher
 from blond.beam_preparation.filamentation_matcher import (
     FilamentationMatcher,
 )
+from blond.core.beam.particle_types import ParticleType
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.testing.backend_testing import BLonDTestCase
 from blond.testing.simulation import ExampleSimulation01
@@ -134,6 +136,27 @@ class TestFilamentationMatcher(BLonDTestCase):
         matcher.prepare_beam(simulation=self.sim, beam=self.beam)
 
         self.assertEqual(self.beam.intensity, initial_intensity)
+
+    def test_matching_does_not_decay_the_beam(self):
+        particle_type = ParticleType(
+            mass=proton.mass,
+            charge=proton.charge,
+            user_decay_rate=1e4,
+            decay_active=True,
+        )
+        beam = Beam(intensity=1e9, particle_type=particle_type)
+        matcher = FilamentationMatcher(
+            time_limit=self.time_limit,
+            energy_limit=self.energy_limit,
+            n_macroparticles=100,
+            n_iter=3,
+            animate=False,
+        )
+
+        matcher.prepare_beam(simulation=self.sim, beam=beam)
+
+        self.assertEqual(beam.intensity, 1e9)
+        self.assertEqual(beam.particle_type, particle_type)
 
     def test_converges_towards_matched_bunch(self):
         simulation_1 = ExampleSimulation01()
