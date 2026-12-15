@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from blond import backend
+from blond import Beam, backend
 from blond.core.beam.beams import ProbeBeam
-from blond.core.beam.particle_types import lead_82
+from blond.core.beam.particle_types import lead_82, mu_minus, mu_plus
 from blond.experimental import PooledInterpolationKick
 from blond.experimental.physics.kick_pooling import (
     SupportsPooledInterpolationKickMixIn,
@@ -69,6 +69,29 @@ class TestPooledInterpolationKick(BLonDTestCase):
             beam_dt_copy_as_numpy_pinned,
             rtol=1e-12,
         )
+
+    def test__track_uses_direction_signed_charge(self):
+        """The kick has the sign of charge x direction, as in `WakeField`."""
+        time_axis = backend.linspace(0, 1, 100)
+        voltage = backend.ones(100)
+        for particle_type, is_cr, kick in (
+            (mu_plus, False, 1.0),
+            (mu_minus, True, 1.0),
+            (mu_minus, False, -1.0),
+            (mu_plus, True, -1.0),
+        ):
+            with self.subTest(charge=particle_type.charge, is_cr=is_cr):
+                beam = Beam(
+                    intensity=1.0,
+                    particle_type=particle_type,
+                    is_counter_rotating=is_cr,
+                )
+                beam.setup_beam(dt=np.array([0.25, 0.5]), dE=np.zeros(2))
+                self.pooled_kick.register(time_axis=time_axis, voltage=voltage)
+                self.pooled_kick._track(beam=beam)
+                np.testing.assert_allclose(
+                    beam.dE.copy_as_numpy(), kick, rtol=1e-12
+                )
 
     def test_register_and_track_with_sparse_metadata(self):
         # minimal 2-bucket sparse layout, bucket 0 and 1 both filled

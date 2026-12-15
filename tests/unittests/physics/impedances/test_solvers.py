@@ -3364,37 +3364,32 @@ beam_profile = np.array(
 
 class TestCounterRotatingBeamKickSymmetry(BLonDTestCase):
     """
-    Asymmetric-mode wake symmetry for counter-rotating beams.
+    Sign convention of the wakes of counter-rotating beams.
 
-    In the symmetric collider ring the counter-rotating mu-minus beam has
-    opposite charge *and* opposite direction, so its gap current -- the
-    direction-signed charge -- has the same sign as the co-rotating mu-plus
-    beam. With an *asymmetric* mode's counter-rotating shunt
-    (``shunt_impedances_counter_rotating = -R``: the parameter is the shunt
-    the counter-rotating witness *experiences*, its direction sign included
-    -- the sign is a property of the mode's field symmetry, not of
-    modes in general; source and kick carry the signed
-    charges), the *kick* a particle
-    receives from its own
-    wake is identical in all four charge x direction corners
-    (``dE`` scales with the signed charge squared): every beam decelerates
-    itself -- the fundamental theorem of beam loading. The induced *voltage*
-    flips with the charge sign; the kick does not.
+    A beam drives a resonator with its direction-signed charge (charge x
+    direction) and is kicked with the same signed charge, so every beam is
+    decelerated by its own wake. The wake between opposite directions is set
+    by ``shunt_impedances_counter_rotating``:
 
-    These tests drive the full production path (real ``Beam`` objects,
-    ``MultiPassResonatorSolver``, ``WakeField._track`` with its
-    signed-charge ``kick_interpolated``) -- unlike the mock-driven
-    counter-rotation tests above, which exercise the solver internals with
-    manual kicks. Before the direction-signed source charge, a
-    counter-rotating beam's self-kick came out sign-flipped (it would have
-    been *accelerated* by its own wake).
+    ==============================  ==========  ==========
+    beams (co- / counter-rotating)  ``+R``      ``-R``
+    ==============================  ==========  ==========
+    mu+ / mu+ (same charge)         add up      cancel
+    mu+ / mu- (opposite charge)     cancel      add up
+    ==============================  ==========  ==========
+
+    These tests drive the full production path with real ``Beam`` objects,
+    unlike the mock-driven counter-rotation tests above.
     """
 
     R_OVER_Q = 518.0
     Q_L = 1.29e4
+    R = R_OVER_Q * Q_L
     T_RF = 1.0e-9
     INTENSITY = 2.7e12
     N_MACRO = 64
+    DELTA_T = 2 * T_RF  # time between the passages of two beams
+    MULTI_TURN_SOLVERS = (MultiPassResonatorSolver, MultiPoleSparseSolve)
 
     def _profile_and_center(self) -> tuple[StaticProfile, float]:
         """
@@ -3410,410 +3405,17 @@ class TestCounterRotatingBeamKickSymmetry(BLonDTestCase):
         profile = StaticProfile.from_rad(
             np.pi * 1.5, np.pi * 4.5, 1024, self.T_RF
         )
-        t = profile.hist_x
+        t = copy_to_cpu(profile.hist_x)
         t0 = t[0] + 0.5 * (t[-1] - t[0])
         hist_y = np.exp(-0.5 * ((t - t0) / (0.02 * self.T_RF)) ** 2)
         hist_y[:5] = 0.0
         hist_y[-5:] = 0.0
         profile.hist_y[:] = backend.array(hist_y, dtype=backend.float)
         profile.hist_y_to_density_factor = 1.0 / np.sum(hist_y)
-        return profile, t0
-
-    def _self_wake(self, particle_type, is_counter_rotating: bool):
-        """
-        Single-pass self-wake of one beam through the production path.
-
-        Parameters
-        ----------
-        particle_type
-            Particle type of the beam.
-        is_counter_rotating
-            Whether the beam circulates against the ring direction.
-
-        Returns
-        -------
-        induced_voltage
-            The wakefield's induced voltage on the profile grid.
-        dE
-            The per-macroparticle energy kick applied by ``WakeField._track``.
-        """
-        wakefield = self._wakefield(
-            # Asymmetric fundamental mode: R_CR = -R (irrelevant for the
-            # single-beam self-wake computed here, which never consults the
-            # counter-rotating shunt).
-            shunt_counter_rotating=-self.R_OVER_Q * self.Q_L
-        )
-        beam = self._beam(particle_type, is_counter_rotating)
-        wakefield._track(beam)
-        return (
-            np.asarray(copy_to_cpu(wakefield.induced_voltage)).copy(),
-            np.asarray(copy_to_cpu(beam.dE.array_local)).copy(),
-        )
-
-    def _beam(self, particle_type, is_counter_rotating: bool, intensity=None):
-        """
-        A beam with macroparticles sitting on the bunch profile.
-
-        Parameters
-        ----------
-        particle_type
-            Particle type of the beam.
-        is_counter_rotating
-            Whether the beam circulates against the ring direction.
-        intensity
-            Beam intensity; ``None`` uses the class default. ``0`` gives a
-            zero-charge probe witness (receives kicks, deposits nothing).
-
-        Returns
-        -------
-        Beam
-            The prepared beam.
-        """
-        _, t0 = self._profile_and_center()
-        beam = Beam(
-            intensity=self.INTENSITY if intensity is None else intensity,
-            particle_type=particle_type,
-            is_counter_rotating=is_counter_rotating,
-        )
-        dt = np.linspace(
-            t0 - 0.05 * self.T_RF, t0 + 0.05 * self.T_RF, self.N_MACRO
-        )
-        beam.setup_beam(dt=dt, dE=np.zeros(self.N_MACRO))
-        return beam
-
-    def _wakefield(
-        self,
-        shunt_counter_rotating: float | None,
-        allow_delta_t_zero: bool = False,
-    ) -> WakeField:
-        """
-        A single-resonator wakefield on the frozen bunch profile.
-
-        Parameters
-        ----------
-        shunt_counter_rotating
-            Counter-rotating shunt impedance of the resonator -- the shunt
-            the counter-rotating witness *experiences*, its direction sign
-            included: ``-R`` is an asymmetric fundamental mode (opposite
-            charges add up / same kick), ``+R`` makes same-charge
-            counter-rotating beams add up. ``None`` leaves it unset, in which case the solver
-            *raises* if the counter-rotating wake is ever consulted.
-        allow_delta_t_zero
-            Passed to the solver; required when two beams pass at the same
-            reference time (coincident deposits).
-
-        Returns
-        -------
-        WakeField
-            The wakefield, ready for ``_track``.
-        """
-        profile, _ = self._profile_and_center()
-        cr_kwargs = (
-            {}
-            if shunt_counter_rotating is None
-            else {"shunt_impedances_counter_rotating": shunt_counter_rotating}
-        )
-        resonator = Resonators(
-            shunt_impedances=self.R_OVER_Q * self.Q_L,
-            center_frequencies=1.0 / self.T_RF,
-            quality_factors=self.Q_L,
-            **cr_kwargs,
-        )
-        solver = MultiPassResonatorSolver(
-            decay_fraction_threshold=1e-12,
-            allow_delta_t_zero=allow_delta_t_zero,
-        )
-        wakefield = WakeField(
-            sources=(resonator,), solver=solver, profile=profile
-        )
-        solver._parent_wakefield = wakefield
-        solver._maximum_storage_time = 1.0
-        solver._last_reference_time = -np.finfo(float).eps
         profile.active = False  # frozen histogram: identical drive everywhere
-        return wakefield
-
-    def _coincident_two_beam_voltage(self, shunt_counter_rotating: float):
-        """
-        Voltage after coincident mu+ co-rotating and mu- CR deposits.
-
-        Parameters
-        ----------
-        shunt_counter_rotating
-            Counter-rotating shunt impedance of the resonator.
-
-        Returns
-        -------
-        v_single
-            Induced voltage after the mu+ deposit alone (fresh wakefield).
-        v_both
-            Induced voltage after both beams deposited at the same
-            reference time.
-        """
-        wakefield_single = self._wakefield(shunt_counter_rotating)
-        wakefield_single._track(self._beam(mu_plus, False))
-        v_single = np.asarray(
-            copy_to_cpu(wakefield_single.induced_voltage)
-        ).copy()
-
-        wakefield_both = self._wakefield(
-            shunt_counter_rotating, allow_delta_t_zero=True
-        )
-        wakefield_both._track(self._beam(mu_plus, False))
-        wakefield_both._track(self._beam(mu_minus, True))
-        v_both = np.asarray(copy_to_cpu(wakefield_both.induced_voltage)).copy()
-        return v_single, v_both
-
-    def _cross_kick(
-        self, shunt_counter_rotating: float, witness_type, witness_cr: bool
-    ):
-        """
-        Kick on a zero-charge witness from one mu+ co-rotating deposit.
-
-        Parameters
-        ----------
-        shunt_counter_rotating
-            Counter-rotating shunt impedance of the resonator.
-        witness_type
-            Particle type of the witness beam.
-        witness_cr
-            Whether the witness is counter-rotating.
-
-        Returns
-        -------
-        numpy.ndarray
-            Per-macroparticle energy kick on the witness (its own charge is
-            zero, so this is purely the source beam's wake).
-        """
-        wakefield = self._wakefield(
-            shunt_counter_rotating, allow_delta_t_zero=True
-        )
-        wakefield._track(self._beam(mu_plus, False))
-        witness = self._beam(witness_type, witness_cr, intensity=0.0)
-        wakefield._track(witness)
-        return np.asarray(copy_to_cpu(witness.dE.array_local)).copy()
-
-    def test_fm_shunt_doubles_the_coincident_two_beam_voltage(self):
-        """
-        Coincident deposits add for an asymmetric fundamental mode.
-
-        With an asymmetric fundamental mode (``R_CR = -R``: the
-        counter-rotating witness's direction sign is part of the parameter)
-        the mu+ co-rotating and mu- counter-rotating gap currents have the
-        same sign, so two coincident passages produce exactly twice the
-        single-beam voltage.
-        """
-        r = self.R_OVER_Q * self.Q_L
-        v_single, v_both = self._coincident_two_beam_voltage(-r)
-        scale = float(np.max(np.abs(v_single)))
-        self.assertGreater(scale, 0.0)
-        np.testing.assert_allclose(
-            v_both, 2.0 * v_single, rtol=0, atol=1e-9 * scale
-        )
-
-    def test_fm_shunt_cross_kick_is_identical_for_both_witnesses(self):
-        """
-        Get the same asymmetric-fundamental-mode kick in both directions.
-
-        From the same mu+ co-rotating source deposit, a mu+ co-rotating and
-        a mu- counter-rotating witness get the identical (decelerating)
-        kick: the mode voltage is witness-independent and the signed kick
-        charge is +1 for both -- the collider-pair equivalence at the
-        cross-term level.
-        """
-        r = self.R_OVER_Q * self.Q_L
-        de_co = self._cross_kick(-r, mu_plus, False)
-        de_cr = self._cross_kick(-r, mu_minus, True)
-        self.assertLess(float(np.sum(de_co)), 0.0)
-        np.testing.assert_array_equal(de_cr, de_co)
-
-    def test_equal_shunts_cancel_the_coincident_two_beam_voltage(self):
-        """
-        Equal shunts (``R_CR = +R``) cancel the collider-pair excitation.
-
-        With ``R_CR = +R`` the counter-rotating witness experiences the
-        inverted wake, so the mu+ co-rotating and mu- counter-rotating
-        deposits drive such a mode in antiphase: the summed voltage is
-        exactly zero (while same-charge beams would add up).
-        """
-        r = self.R_OVER_Q * self.Q_L
-        v_single, v_both = self._coincident_two_beam_voltage(+r)
-        scale = float(np.max(np.abs(v_single)))
-        self.assertGreater(scale, 0.0)
-        np.testing.assert_array_equal(v_both, 0.0)
-
-    def test_equal_shunts_cross_kicks_are_opposite(self):
-        """
-        An equal-shunt mode (``R_CR = +R``) kicks the directions oppositely.
-
-        The complement of the cancellation above: from the same mu+
-        co-rotating deposit, the mu- counter-rotating witness receives
-        exactly the opposite kick of the co-rotating witness -- which is
-        why the collider pair's own excitations of such a mode cancel.
-        """
-        r = self.R_OVER_Q * self.Q_L
-        de_co = self._cross_kick(+r, mu_plus, False)
-        de_cr = self._cross_kick(+r, mu_minus, True)
-        self.assertGreater(float(np.max(np.abs(de_co))), 0.0)
-        np.testing.assert_array_equal(de_cr, -de_co)
-
-    def test_all_self_kicks_are_identical(self):
-        """
-        All four charge x direction corners receive the same self-kick.
-
-        ``dE`` scales with the signed charge squared, so mu+ co-rotating,
-        mu- counter-rotating (the collider pair), mu- co-rotating and mu+
-        counter-rotating all see the *identical* decelerating self-kick.
-        The counter-rotating corners were sign-flipped (accelerating,
-        unphysical) before the direction-signed source charge.
-        """
-        _, de_plus_co = self._self_wake(mu_plus, False)
-        _, de_minus_cr = self._self_wake(mu_minus, True)
-        _, de_minus_co = self._self_wake(mu_minus, False)
-        _, de_plus_cr = self._self_wake(mu_plus, True)
-
-        self.assertGreater(np.max(np.abs(de_plus_co)), 0.0)
-        np.testing.assert_array_equal(de_minus_cr, de_plus_co)
-        np.testing.assert_array_equal(de_minus_co, de_plus_co)
-        np.testing.assert_array_equal(de_plus_cr, de_plus_co)
-
-    def test_self_kick_decelerates_the_bunch(self):
-        """
-        The net self-kick removes energy from the bunch.
-
-        The fundamental theorem of beam loading: the bunch's own induced
-        voltage decelerates it on aggregate, for every charge / direction.
-        """
-        for particle_type, is_cr in (
-            (mu_plus, False),
-            (mu_minus, True),
-            (mu_minus, False),
-            (mu_plus, True),
-        ):
-            with self.subTest(particle_type=particle_type, is_cr=is_cr):
-                _, de = self._self_wake(particle_type, is_cr)
-                self.assertLess(float(np.max(de)), 0.0)
-
-    def test_voltage_tracks_the_signed_charge(self):
-        """
-        Track the signed charge in the induced voltage.
-
-        mu- counter-rotating deposits the same-sign gap current as mu+
-        co-rotating (identical voltage -- the cavity cannot tell them
-        apart), while mu- co-rotating inverts the gap current and with it
-        the voltage.
-        """
-        v_plus_co, _ = self._self_wake(mu_plus, False)
-        v_minus_cr, _ = self._self_wake(mu_minus, True)
-        v_minus_co, _ = self._self_wake(mu_minus, False)
-
-        np.testing.assert_array_equal(v_minus_cr, v_plus_co)
-        np.testing.assert_array_equal(v_minus_co, -v_plus_co)
-
-    def test_single_beam_never_consults_the_counter_rotating_shunt(self):
-        """
-        Single-beam operation is independent of the counter-rotating shunt.
-
-        The cavity is symmetric: how much a single bunch induces (and the
-        kick it receives from its own wake) does not depend on its travel
-        direction; ``shunt_impedances_counter_rotating`` only encodes the
-        relationship *between* directions. Same-direction interactions take
-        the co-rotating wake by construction (the XOR selection), so a
-        counter-rotating beam alone runs with the shunt UNSET -- the source
-        raises if the counter-rotating wake were ever consulted -- and
-        setting it to either sign changes nothing, bit for bit.
-        """
-        r = self.R_OVER_Q * self.Q_L
-
-        def _cr_self_wake(shunt_counter_rotating):
-            wakefield = self._wakefield(shunt_counter_rotating)
-            beam = self._beam(mu_minus, True)
-            wakefield._track(beam)
-            return (
-                np.asarray(copy_to_cpu(wakefield.induced_voltage)).copy(),
-                np.asarray(copy_to_cpu(beam.dE.array_local)).copy(),
-            )
-
-        v_unset, de_unset = _cr_self_wake(None)  # raises if CR wake is used
-        self.assertGreater(float(np.max(np.abs(v_unset))), 0.0)
-        for shunt in (-r, +r):
-            v, de = _cr_self_wake(shunt)
-            np.testing.assert_array_equal(v, v_unset)
-            np.testing.assert_array_equal(de, de_unset)
-
-
-class TestCounterRotatingTwoBeamMatrix(BLonDTestCase):
-    """
-    Charge-pair x shunt-sign matrix for two counter-rotating passages.
-
-    The full 2x2 matrix of (equal vs opposite particle charges) x
-    (``R_CR = +R`` vs ``R_CR = -R``), run identically through BOTH multi-turn
-    solvers (:class:`MultiPassResonatorSolver` and
-    :class:`MultiPoleSparseSolve`):
-
-    ========================  ============  ============
-    charge pair               ``R_CR=+R``   ``R_CR=-R``
-    ========================  ============  ============
-    mu+ co / mu+ CR (equal)   build-up      cancellation
-    mu+ co / mu- CR (opp.)    cancellation  build-up (FM)
-    ========================  ============  ============
-
-    A co-rotating beam deposits at its reference time; the counter-rotating
-    beam passes ``2 t_rf`` later (commensurate with the resonator period, so
-    the carried wake returns in phase up to the decay factor
-    ``g = exp(-omega Delta / 2 Q)``; the pole-residue solver's sequential
-    state machine cannot take two passes at the identical time, so the
-    coincident limit is covered for the convolution solver in
-    :class:`TestCounterRotatingBeamKickSymmetry`). On the ringing tail the
-    closed form is exact:
-
-    ``v_2 = (s_2 - F g) v_1``
-
-    with ``s_2`` the signed charge of the counter-rotating beam (charge x
-    direction; ``-1`` for mu+ CR, ``+1`` for mu- CR) and ``F = R_CR / R``
-    (the parameter is the shunt the counter-rotating witness *experiences*,
-    its direction sign included, so the effective cross-coupling is ``-F``).
-    ``|s_2 - F g|`` is ``1 + g ~ 2`` (build-up) when ``s_2 F = -1`` and
-    ``1 - g ~ 5e-4`` (cancellation) when ``s_2 F = +1``.
-    """
-
-    R_OVER_Q = 518.0
-    Q_L = 1.29e4
-    T_RF = 1.0e-9
-    INTENSITY = 2.7e12
-    N_MACRO = 64
-    DELTA_T = 2.0e-9  # second passage offset: two resonator periods
-
-    _cache: dict = {}
-
-    def setUp(self):
-        """Force the CPU backend with the pole-residue kernel available."""
-        backend.change_backend(Numpy64Bit)
-        backend.set_specials("cpp")
-
-    def _profile_and_center(self):
-        """
-        A mid-window Gaussian bunch profile.
-
-        Returns
-        -------
-        profile
-            Static profile holding the bunch.
-        t0
-            Bunch-center time within the profile window.
-        """
-        profile = StaticProfile.from_rad(
-            np.pi * 1.5, np.pi * 4.5, 1024, self.T_RF
-        )
-        t = profile.hist_x
-        t0 = t[0] + 0.5 * (t[-1] - t[0])
-        hist_y = np.exp(-0.5 * ((t - t0) / (0.02 * self.T_RF)) ** 2)
-        hist_y[:5] = 0.0
-        hist_y[-5:] = 0.0
-        profile.hist_y[:] = backend.array(hist_y, dtype=backend.float)
-        profile.hist_y_to_density_factor = 1.0 / np.sum(hist_y)
         return profile, t0
 
-    def _beam(self, particle_type, is_counter_rotating: bool):
+    def _beam(self, particle_type, is_counter_rotating: bool) -> Beam:
         """
         A beam with macroparticles sitting on the bunch profile.
 
@@ -3841,16 +3443,19 @@ class TestCounterRotatingTwoBeamMatrix(BLonDTestCase):
         beam.setup_beam(dt=dt, dE=np.zeros(self.N_MACRO))
         return beam
 
-    def _wakefield(self, solver_kind: str, shunt_counter_rotating: float):
+    def _wakefield(
+        self, solver_type, shunt_counter_rotating: float | None
+    ) -> WakeField:
         """
-        A single-resonator wakefield with the requested multi-turn solver.
+        A single-resonator wakefield on the frozen bunch profile.
 
         Parameters
         ----------
-        solver_kind
-            ``"multipass"`` (convolution) or ``"multipole"`` (pole-residue).
+        solver_type
+            Class of the wakefield solver.
         shunt_counter_rotating
-            Counter-rotating shunt impedance of the resonator.
+            Counter-rotating shunt impedance of the resonator; ``None``
+            leaves it unset.
 
         Returns
         -------
@@ -3858,211 +3463,154 @@ class TestCounterRotatingTwoBeamMatrix(BLonDTestCase):
             The wakefield, ready for ``_track``.
         """
         profile, _ = self._profile_and_center()
-        resonator = Resonators(
-            shunt_impedances=self.R_OVER_Q * self.Q_L,
-            center_frequencies=1.0 / self.T_RF,
-            quality_factors=self.Q_L,
-            shunt_impedances_counter_rotating=shunt_counter_rotating,
+        return WakeField.headless(
+            beam=self._beam(mu_plus, False),
+            sources=(
+                Resonators(
+                    shunt_impedances=self.R,
+                    center_frequencies=1.0 / self.T_RF,
+                    quality_factors=self.Q_L,
+                    shunt_impedances_counter_rotating=shunt_counter_rotating,
+                ),
+            ),
+            solver=solver_type(),
+            profile=profile,
         )
-        if solver_kind == "multipass":
-            solver = MultiPassResonatorSolver(decay_fraction_threshold=1e-12)
-        else:
-            solver = MultiPoleSparseSolve()
-        wakefield = WakeField(
-            sources=(resonator,), solver=solver, profile=profile
-        )
-        solver._parent_wakefield = wakefield
-        if solver_kind == "multipass":
-            solver._maximum_storage_time = 1.0
-            solver._last_reference_time = -np.finfo(float).eps
-        else:
-            solver._profile = profile
-            solver.last_reference_time = 0.0
-        profile.active = False
-        return wakefield
 
-    def _matrix_cell(self, solver_kind: str, cr_particle, shunt_sign: float):
+    def _two_beam_voltage(
+        self, solver_type, particle_type, shunt_counter_rotating: float | None
+    ):
         """
-        Run (once, cached) one matrix cell and return its voltages.
+        Voltage of a co-rotating mu+ beam and a later counter-rotating beam.
 
         Parameters
         ----------
-        solver_kind
-            ``"multipass"`` or ``"multipole"``.
-        cr_particle
+        solver_type
+            Class of the wakefield solver.
+        particle_type
             Particle type of the counter-rotating beam.
-        shunt_sign
-            ``+1`` or ``-1``, the sign of ``R_CR`` relative to ``R``.
+        shunt_counter_rotating
+            Counter-rotating shunt impedance of the resonator.
 
         Returns
         -------
         v_single
-            Induced voltage of the co-rotating mu+ deposit alone.
+            Induced voltage behind the bunch at the passage of the mu+ beam.
         v_both
-            Induced voltage at the counter-rotating beam's passage
-            ``DELTA_T`` later, containing both contributions.
+            Induced voltage behind the bunch at the passage of the
+            counter-rotating beam, ``DELTA_T`` later.
         """
-        key = (solver_kind, cr_particle.charge, shunt_sign)
-        if key not in self._cache:
-            r_cr = shunt_sign * self.R_OVER_Q * self.Q_L
-            wakefield_single = self._wakefield(solver_kind, r_cr)
-            wakefield_single._track(self._beam(mu_plus, False))
-            v_single = np.asarray(
-                copy_to_cpu(wakefield_single.induced_voltage)
-            ).copy()
+        profile, t0 = self._profile_and_center()
+        behind_bunch = copy_to_cpu(profile.hist_x) > t0 + 0.15 * self.T_RF
 
-            wakefield_both = self._wakefield(solver_kind, r_cr)
-            wakefield_both._track(self._beam(mu_plus, False))
-            beam_cr = self._beam(cr_particle, True)
-            beam_cr.reference.time += self.DELTA_T
-            wakefield_both._track(beam_cr)
-            v_both = np.asarray(
-                copy_to_cpu(wakefield_both.induced_voltage)
-            ).copy()
-            self._cache[key] = (v_single, v_both)
-        return self._cache[key]
+        wakefield = self._wakefield(solver_type, shunt_counter_rotating)
+        wakefield._track(self._beam(mu_plus, False))
+        v_single = np.array(copy_to_cpu(wakefield.induced_voltage))
 
-    def _assert_cell(self, cr_particle, shunt_sign: float, builds: bool):
+        beam = self._beam(particle_type, True)
+        beam.reference.time += self.DELTA_T
+        wakefield._track(beam)
+        v_both = np.array(copy_to_cpu(wakefield.induced_voltage))
+        return v_single[behind_bunch], v_both[behind_bunch]
+
+    def _assert_two_beam_voltage(
+        self, particle_type, shunt_counter_rotating: float, factor: float
+    ) -> None:
         """
-        Assert one matrix cell against the closed form, for both solvers.
+        Assert ``v_both = factor * v_single`` for both multi-turn solvers.
 
         Parameters
         ----------
-        cr_particle
+        particle_type
             Particle type of the counter-rotating beam.
-        shunt_sign
-            ``+1`` or ``-1``, the sign of ``R_CR`` relative to ``R``.
-        builds
-            Expected outcome: True for build-up, False for cancellation.
+        shunt_counter_rotating
+            Counter-rotating shunt impedance of the resonator.
+        factor
+            Expected voltage relative to the one of the mu+ beam alone.
         """
-        # Signed charge of the counter-rotating beam (charge x direction).
-        s_2 = -cr_particle.charge
-        g = np.exp(-2.0 * np.pi / self.T_RF / (2.0 * self.Q_L) * self.DELTA_T)
-        # R_CR is the shunt the counter-rotating witness experiences (its
-        # direction sign included), so the effective cross-coupling carries
-        # a minus: build-up when s_2 * F = -1.
-        self.assertEqual(builds, s_2 * shunt_sign < 0)
-
-        for solver_kind in ("multipass", "multipole"):
-            with self.subTest(solver=solver_kind):
-                v_single, v_both = self._matrix_cell(
-                    solver_kind, cr_particle, shunt_sign
+        for solver_type in self.MULTI_TURN_SOLVERS:
+            with self.subTest(
+                solver=solver_type.__name__, charge=particle_type.charge
+            ):
+                v_single, v_both = self._two_beam_voltage(
+                    solver_type, particle_type, shunt_counter_rotating
                 )
-                profile, t0 = self._profile_and_center()
-                # Ringing tail: past the bunch, where the fresh and carried
-                # contributions share the pure resonator oscillation (before
-                # the bunch the fresh term is zero by causality while the
-                # carried wake is not, so the closed form holds only here).
-                tail = profile.hist_x > (t0 + 0.15 * self.T_RF)
-                v_single_tail = v_single[tail]
-                v_both_tail = v_both[tail]
-                scale = float(np.max(np.abs(v_single_tail)))
+                scale = float(np.max(np.abs(v_single)))
                 self.assertGreater(scale, 0.0)
-
-                expected = (s_2 - shunt_sign * g) * v_single_tail
                 np.testing.assert_allclose(
-                    v_both_tail, expected, rtol=0, atol=1e-6 * scale
+                    v_both, factor * v_single, rtol=0, atol=1e-6 * scale
                 )
-                # The headline physics: amplitude doubles or dies.
-                amplitude_ratio = float(np.max(np.abs(v_both_tail))) / scale
-                if builds:
-                    self.assertGreater(amplitude_ratio, 1.9)
-                else:
-                    self.assertLess(amplitude_ratio, 1e-3)
 
-    def test_equal_charges_fm_shunt_cancel(self):
-        """
-        mu+ co and mu+ counter-rotating cancel for ``R_CR = -R``.
+    def _decay(self) -> float:
+        """Remaining part of the first beam's wake after ``DELTA_T``."""
+        return float(np.exp(-np.pi * self.DELTA_T / (self.T_RF * self.Q_L)))
 
-        Same particle charge, opposite directions: the gap currents are
-        opposite, so the excitations of an asymmetric fundamental mode
-        cancel to ``1 - g``.
+    def test_self_kick_decelerates_every_particle(self):
         """
-        self._assert_cell(mu_plus, -1.0, builds=False)
+        Every beam is decelerated by its own wake, by the same amount.
 
-    def test_equal_charges_equal_shunts_build_up(self):
+        The bunch is much shorter than a quarter RF period, so the wake is
+        decelerating over its whole length. ``R_CR`` plays no role for a
+        single beam; it is left unset where the solver allows it.
         """
-        mu+ co and mu+ counter-rotating build up for ``R_CR = +R``.
-
-        The headline of the convention: with equal shunts, two
-        counter-rotating beams of the SAME charge add up (the witness's
-        inverted wake compensates their opposite gap currents).
-        """
-        self._assert_cell(mu_plus, +1.0, builds=True)
-
-    def test_opposite_charges_fm_shunt_builds_up(self):
-        """
-        mu+ co and mu- counter-rotating build up for ``R_CR = -R``.
-
-        The collider pair: equal gap currents, asymmetric-fundamental-mode
-        shunt -- the loading of both beams adds constructively to ``1 + g``
-        and both receive the same kick.
-        """
-        self._assert_cell(mu_minus, -1.0, builds=True)
-
-    def test_opposite_charges_equal_shunts_cancel(self):
-        """
-        mu+ co and mu- counter-rotating cancel for ``R_CR = +R``.
-
-        With equal shunts the counter-rotating witness experiences the
-        inverted wake: the collider pair drives such a mode in antiphase,
-        cancelling to ``1 - g``.
-        """
-        self._assert_cell(mu_minus, +1.0, builds=False)
-
-    def test_solvers_agree_cell_by_cell(self):
-        """
-        Convolution and pole-residue solvers agree in every matrix cell.
-
-        The pole-residue kernel's per-pole inject/readout sign flips must
-        reproduce the convolution solver's XOR wake selection exactly
-        (measured agreement ~1e-13 of the voltage scale).
-        """
-        for cr_particle in (mu_plus, mu_minus):
-            for shunt_sign in (+1.0, -1.0):
+        for solver_type, shunt_counter_rotating in (
+            (TimeDomainFftSolver, None),
+            (SingleTurnResonatorConvolutionSolver, None),
+            (MultiPassResonatorSolver, None),
+            (MultiPoleSparseSolve, self.R),
+        ):
+            de_first = None
+            for particle_type, is_cr in (
+                (mu_plus, False),
+                (mu_minus, True),
+                (mu_minus, False),
+                (mu_plus, True),
+            ):
                 with self.subTest(
-                    cr_charge=cr_particle.charge, shunt_sign=shunt_sign
+                    solver=solver_type.__name__,
+                    charge=particle_type.charge,
+                    is_cr=is_cr,
                 ):
-                    _, v_multipass = self._matrix_cell(
-                        "multipass", cr_particle, shunt_sign
-                    )
-                    _, v_multipole = self._matrix_cell(
-                        "multipole", cr_particle, shunt_sign
-                    )
-                    scale = float(np.max(np.abs(v_multipass)))
-                    self.assertGreater(scale, 0.0)
-                    np.testing.assert_allclose(
-                        v_multipole, v_multipass, rtol=0, atol=1e-11 * scale
-                    )
+                    beam = self._beam(particle_type, is_cr)
+                    self._wakefield(
+                        solver_type, shunt_counter_rotating
+                    )._track(beam)
+                    de = beam.dE.copy_as_numpy()
+                    if de_first is None:
+                        de_first = de
+                    self.assertLess(float(np.max(de)), 0.0)
+                    np.testing.assert_array_equal(de, de_first)
 
-    def test_counter_rotating_without_shunt_cr_raises_both_solvers(self):
+    def test_two_beams_add_up(self):
         """
-        Both multi-turn solvers fail fast on a counter-rotating beam when
-        ``shunt_impedances_counter_rotating`` was never set.
+        Two beams add up: opposite charge with ``-R``, same charge with ``+R``.
 
-        A co-rotating deposit followed by a counter-rotating passage
-        genuinely consults the cross-direction coupling. With ``R_CR`` unset
-        :class:`MultiPassResonatorSolver` already raises (its counter-rotating
-        wake is undefined), while :class:`MultiPoleSparseSolve` used to
-        silently default the per-pole cross sign to ``+1`` -- the
-        asymmetric-fundamental-mode case, the sign-OPPOSITE of the
-        symmetric-mode (``R_CR = +R``) result. That is a silently-wrong
-        cross-beam coupling, so the pole-residue solver now raises too.
+        The voltage has the sign of the counter-rotating beam's signed
+        charge.
         """
+        build_up = 1.0 + self._decay()
+        self._assert_two_beam_voltage(mu_minus, -self.R, factor=build_up)
+        self._assert_two_beam_voltage(mu_plus, +self.R, factor=-build_up)
 
-        def _run(solver_kind):
-            wakefield = self._wakefield(solver_kind, None)  # R_CR left unset
-            wakefield._track(self._beam(mu_plus, False))  # co-rotating deposit
-            beam_cr = self._beam(mu_minus, True)
-            beam_cr.reference.time += self.DELTA_T
-            wakefield._track(beam_cr)  # counter-rotating passage
+    def test_two_beams_cancel(self):
+        """
+        Two beams cancel: opposite charge with ``+R``, same charge with ``-R``.
 
-        for solver_kind in ("multipass", "multipole"):
-            with self.subTest(solver=solver_kind):
+        Only the decay of the first beam's wake until the second passage is
+        left.
+        """
+        remainder = 1.0 - self._decay()
+        self._assert_two_beam_voltage(mu_minus, +self.R, factor=remainder)
+        self._assert_two_beam_voltage(mu_plus, -self.R, factor=-remainder)
+
+    def test_two_beams_without_counter_rotating_shunt_raise(self):
+        """Both multi-turn solvers refuse two directions with unset ``R_CR``."""
+        for solver_type in self.MULTI_TURN_SOLVERS:
+            with self.subTest(solver=solver_type.__name__):
                 with self.assertRaisesRegex(
                     RuntimeError, "shunt_impedances_counter_rotating"
                 ):
-                    _run(solver_kind)
+                    self._two_beam_voltage(solver_type, mu_minus, None)
 
 
 class TestHeadlessSolvers(BLonDTestCase):

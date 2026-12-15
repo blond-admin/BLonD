@@ -1486,21 +1486,9 @@ class MultiPoleSparseSolve(WakeFieldSolver):
         )
 
         # Fail fast on a counter-rotating beam whose sources never defined
-        # their counter-rotating shunt (R_CR): the per-pole cross sign would
-        # silently default to +1 (asymmetric fundamental mode), the
-        # sign-OPPOSITE of the symmetric-mode (R_CR = +R) case, giving a
-        # silently-wrong cross-beam coupling. This mirrors the RuntimeError
+        # their counter-rotating shunt (R_CR). This mirrors the RuntimeError
         # MultiPassResonatorSolver raises for the same misconfiguration.
-        #
-        # Deliberately gated on the CURRENT beam's direction only, so
-        # co-rotating runs (the common case) are unaffected. A lone
-        # counter-rotating beam's own wake is in fact R_CR-independent (the
-        # kernel applies the cross sign at both inject and readout, so it
-        # cancels), but the pole-residue solver bakes the sign array up front
-        # and cannot cheaply tell that case apart from genuine cross-beam
-        # coupling -- so it errs toward failing fast. Setting
-        # shunt_impedances_counter_rotating to any sign resolves it (and is
-        # bit-identical for a lone beam).
+
         if beam.is_counter_rotating and self._any_source_missing_shunt_cr:
             raise RuntimeError(
                 "shunt_impedances_counter_rotating (R_CR) needs to be set on "
