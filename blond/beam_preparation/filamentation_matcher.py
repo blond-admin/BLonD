@@ -278,19 +278,27 @@ class FilamentationMatcher(MatchingRoutine):
             # --------------------------------------------------
             # Matching loop
             # --------------------------------------------------
-        for i in range(self.n_iter):
-            sim_copy = deepcopy(simulation)
-            sim_copy.turn_counter.value = 0
-            sim_copy.run_simulation(
-                beams=beam, n_turns=1, show_progressbar=False
-            )
+        # the turns of the matching must not decay the beam
+        particle_type = beam.particle_type
+        beam.reference._particle_type = particle_type.with_decay_active(False)
+        try:
+            for i in range(self.n_iter):
+                sim_copy = deepcopy(simulation)
+                sim_copy.turn_counter.value = 0
+                sim_copy.run_simulation(
+                    beams=beam, n_turns=1, show_progressbar=False
+                )
 
-            if self.animate and (i % step == 0 or i == self.n_iter - 1):
-                scat.remove()
-                scat = beam.plot_scatter(ax=ax, s=8, label="Beam", color="C0")
-                ax.set_title(f"Iteration {i + 1}/{self.n_iter}")
+                if self.animate and (i % step == 0 or i == self.n_iter - 1):
+                    scat.remove()
+                    scat = beam.plot_scatter(
+                        ax=ax, s=8, label="Beam", color="C0"
+                    )
+                    ax.set_title(f"Iteration {i + 1}/{self.n_iter}")
 
-                plt.pause(self.animate_pause_time)
+                    plt.pause(self.animate_pause_time)
+        finally:
+            beam.reference._particle_type = particle_type
 
         if self.animate:
             plt.ioff()

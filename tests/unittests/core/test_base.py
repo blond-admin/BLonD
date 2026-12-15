@@ -2,6 +2,7 @@ import gc
 import unittest
 import weakref
 from functools import cached_property
+from unittest.mock import Mock
 
 import numpy as np
 
@@ -309,7 +310,7 @@ class TestUnsafeUserElement(BLonDTestCase):
         with self.assertWarns(UserWarning):
             wrapper = UnsafeUserElement(element)
 
-        call_args = [1, 2, 3]
+        call_args = [Mock(reference=Mock(time=0.0)) for _ in range(3)]
         for arg in call_args:
             wrapper.track(arg)
 

@@ -14,7 +14,12 @@ from scipy.constants import (
 
 from blond import proton
 from blond.core.base import BeamPhysicsRelevant
-from blond.core.beam.particle_types import ParticleType, electron, mu_plus
+from blond.core.beam.particle_types import (
+    ParticleType,
+    electron,
+    mu_minus,
+    mu_plus,
+)
 from blond.generals.exceptions_ import InvalidParticleAttributeError
 from blond.testing.backend_testing import BLonDTestCase
 
@@ -103,3 +108,30 @@ class TestParticleType(BLonDTestCase):
         self.assertFalse(self.particle_type.__eq__(proton))
         self.assertFalse(self.particle_type.__eq__(electron))
         self.assertTrue(self.particle_type.__eq__(self.particle_type))
+
+
+class TestDecayToggle(BLonDTestCase):
+    def test_decay_is_off_by_default(self):
+        for muon in (mu_plus, mu_minus):
+            self.assertFalse(muon.decay_active)
+            self.assertGreater(muon.user_decay_rate, 0.0)
+            self.assertEqual(muon.decay_rate, 0.0)
+
+    def test_with_decay_active_returns_a_copy(self):
+        active = mu_plus.with_decay_active()
+        self.assertTrue(active.decay_active)
+        self.assertEqual(active.decay_rate, mu_plus.user_decay_rate)
+        self.assertEqual(active.mass, mu_plus.mass)
+        self.assertEqual(active.charge, mu_plus.charge)
+        self.assertFalse(mu_plus.decay_active)  # shared by all its users
+
+    def test_toggle_is_part_of_the_identity(self):
+        active = mu_plus.with_decay_active()
+        self.assertNotEqual(active, mu_plus)
+        self.assertNotEqual(hash(active), hash(mu_plus))
+        self.assertEqual(active.with_decay_active(False), mu_plus)
+        self.assertEqual(hash(active.with_decay_active(False)), hash(mu_plus))
+
+    def test_repr_states_the_toggle(self):
+        self.assertIn("(inactive)", repr(mu_plus))
+        self.assertIn("(active)", repr(mu_plus.with_decay_active()))

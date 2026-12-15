@@ -229,6 +229,7 @@ class TestProfileBaseClass(BLonDTestCase):
         from blond import Beam
 
         beam = Mock(Beam)
+        beam.reference = Mock(time=0.0)
         beam.is_distributed = False
         beam.common_array_size = 0
 

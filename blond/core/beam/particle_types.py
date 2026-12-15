@@ -44,11 +44,19 @@ class ParticleType:
     charge : float
         Number of electric charges of the particle, in [].
     user_decay_rate : float, optional
-        Optional user-specified decay rate. Default is 0.0.
+        Optional user-specified decay rate in the rest frame of the
+        particle, in [1/s]. Default is 0.0.
+    decay_active : bool, optional
+        Whether the beam intensity decays during tracking.
+        Default is False, see :meth:`with_decay_active`.
     """
 
     def __init__(
-        self, mass: float, charge: float, user_decay_rate: float = 0.0
+        self,
+        mass: float,
+        charge: float,
+        user_decay_rate: float = 0.0,
+        decay_active: bool = False,
     ):
 
         if mass <= 0:
@@ -68,6 +76,7 @@ class ParticleType:
         self._mass = float(mass)
         self._charge = float(charge)
         self._user_decay_rate = float(user_decay_rate)
+        self._decay_active = bool(decay_active)
 
         self._mass_inv = 1 / mass
 
@@ -95,6 +104,7 @@ class ParticleType:
         string = (
             f"Mass: {formatting.si_format(self._mass)}eV, charge: {self._charge}e, "
             f"decay rate: {self._user_decay_rate}s^-1"
+            f" ({'active' if self._decay_active else 'inactive'})"
         )
         return string
 
@@ -104,7 +114,7 @@ class ParticleType:
 
         Compares with another ParticleType object to ensure they have
         the same value.  The values of mass, charge, decay rate and
-        particle radius are compared.
+        whether the decay is active are compared.
 
         Parameters
         ----------
@@ -123,11 +133,13 @@ class ParticleType:
             other._mass,
             other._charge,
             other._user_decay_rate,
+            other._decay_active,
         )
         self_tuple = (
             self._mass,
             self._charge,
             self._user_decay_rate,
+            self._decay_active,
         )
 
         return other_tuple == self_tuple
@@ -137,7 +149,8 @@ class ParticleType:
         Compute the hash of the particle.
 
         Compares the hash value of the particle.  Uses the hash of a
-        tuple of (mass, charge, decay rate, particle radius).
+        tuple of (mass, charge, decay rate, decay active, particle
+        radius).
 
         Returns
         -------
@@ -153,6 +166,7 @@ class ParticleType:
                     self._mass,
                     self._charge,
                     self._user_decay_rate,
+                    self._decay_active,
                     self._classical_particle_radius,
                 )
             )
@@ -193,6 +207,60 @@ class ParticleType:
             Optional user-specified decay rate. Default is 0.0.
         """
         return self._user_decay_rate
+
+    @property
+    def decay_active(self) -> bool:
+        """
+        Whether the beam intensity decays during tracking.
+
+        Returns
+        -------
+        decay_active
+            True if tracking scales the beam intensity by the decay.
+        """
+        return self._decay_active
+
+    @property
+    def decay_rate(self) -> float:
+        """
+        Decay rate that is applied during tracking, in [1/s].
+
+        Returns
+        -------
+        decay_rate
+            `user_decay_rate` if the decay is active, 0.0 otherwise.
+        """
+        return self._user_decay_rate if self._decay_active else 0.0
+
+    def with_decay_active(self, active: bool = True) -> ParticleType:
+        """
+        Copy of this particle type with the decay switched on or off.
+
+        Parameters
+        ----------
+        active
+            Whether the returned particle type decays during tracking.
+
+        Returns
+        -------
+        particle_type
+            A new instance; this one is unchanged, because it is shared by
+            every beam that uses it.
+
+        Examples
+        --------
+        >>> from blond import Beam, mu_plus
+        >>> beam = Beam(
+        ...     intensity=2.7e12,
+        ...     particle_type=mu_plus.with_decay_active(),
+        ... )
+        """
+        return type(self)(
+            mass=self._mass,
+            charge=self._charge,
+            user_decay_rate=self._user_decay_rate,
+            decay_active=active,
+        )
 
     @property
     def mass_inv(self) -> float:
