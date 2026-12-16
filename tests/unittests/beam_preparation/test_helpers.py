@@ -9,6 +9,7 @@ from blond import (
     backend,
     copy_to_cpu,
     make_multibunch_beam,
+    mu_plus,
     uranium_29,
 )
 from blond.beam_preparation.helpers import populate_beam
@@ -72,6 +73,13 @@ class TestCallables(BLonDTestCase):
         )
         self.assertEqual(beam.particle_type, uranium_29)
         self.assertEqual(beam.is_counter_rotating, False)
+        self.assertFalse(beam.particle_type.decay_active)
+
+    def test_make_multibunch_beam_keeps_the_decay(self):
+        beam = Beam(intensity=1, particle_type=mu_plus, decay_active=True)
+        beam.setup_beam(dt=[1, 2, 3], dE=[1e3, 2e3, 3e3])
+        full_beam = make_multibunch_beam(beam=beam, n_times=3, t_distance=222)
+        self.assertTrue(full_beam.particle_type.decay_active)
 
 
 class TestHelpersHandOverArrays(BLonDTestCase):

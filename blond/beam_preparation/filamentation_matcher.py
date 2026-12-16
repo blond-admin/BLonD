@@ -278,9 +278,9 @@ class FilamentationMatcher(MatchingRoutine):
             # --------------------------------------------------
             # Matching loop
             # --------------------------------------------------
-        # the turns of the matching must not decay the beam
-        particle_type = beam.particle_type
-        beam.reference._particle_type = particle_type.with_decay_active(False)
+        # An active decay stays on during the matching turns, but the matched
+        # beam starts with the full intensity.
+        intensity_before = float(beam.intensity)
         try:
             for i in range(self.n_iter):
                 sim_copy = deepcopy(simulation)
@@ -298,7 +298,7 @@ class FilamentationMatcher(MatchingRoutine):
 
                     plt.pause(self.animate_pause_time)
         finally:
-            beam.reference._particle_type = particle_type
+            beam.intensity = intensity_before
 
         if self.animate:
             plt.ioff()

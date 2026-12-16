@@ -137,7 +137,7 @@ class TestFilamentationMatcher(BLonDTestCase):
 
         self.assertEqual(self.beam.intensity, initial_intensity)
 
-    def test_matching_does_not_decay_the_beam(self):
+    def test_intensity_is_restored_after_decay_during_matching(self):
         particle_type = ParticleType(
             mass=proton.mass,
             charge=proton.charge,
@@ -152,11 +152,19 @@ class TestFilamentationMatcher(BLonDTestCase):
             n_iter=3,
             animate=False,
         )
+        intensities = []
+        decay = beam.decay
 
-        matcher.prepare_beam(simulation=self.sim, beam=beam)
+        def recording_decay(time_elapsed):
+            decay(time_elapsed)
+            intensities.append(beam.intensity)
 
+        with mock.patch.object(beam, "decay", recording_decay):
+            matcher.prepare_beam(simulation=self.sim, beam=beam)
+
+        self.assertLess(min(intensities), 1e9)  # decays while matching
         self.assertEqual(beam.intensity, 1e9)
-        self.assertEqual(beam.particle_type, particle_type)
+        self.assertTrue(beam.particle_type.decay_active)
 
     def test_converges_towards_matched_bunch(self):
         simulation_1 = ExampleSimulation01()
