@@ -320,6 +320,13 @@ class Resonators(
 
     Ensure that all input arrays have the same length, with each entry
     corresponding to a separate resonance.
+
+    Counter-rotating impedances are described in [1]_.
+
+    References
+    ----------
+    .. [1] Paper for counter-rotating impedances,
+       https://www.ipac26.org/prepress/pdf/THP4038.pdf
     """
 
     def __init__(
