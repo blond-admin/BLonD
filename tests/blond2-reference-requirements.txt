@@ -61,7 +61,7 @@ packaging==26.0
 pandas==2.3.3 ; python_full_version < '3.11' or python_full_version >= '3.14'
 pandas==3.0.2 ; python_full_version >= '3.11' and python_full_version < '3.14'
 pandocfilters==1.5.1
-pillow==12.2.0
+pillow==13.0.0
 platformdirs==4.9.6
 pluggy==1.6.0
 pre-commit==4.6.0
