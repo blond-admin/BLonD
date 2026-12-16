@@ -449,6 +449,29 @@ class BeamBaseClass(Preparable, ABC):
         """
         return self.reference._particle_type
 
+    def decay(self, time_elapsed: float) -> None:
+        """
+        Reduce the intensity by the particle decay during `time_elapsed`.
+
+        The number of macroparticles is unchanged, each one represents
+        fewer real particles. Nothing happens unless the decay of the
+        particle type is switched on, see
+        :meth:`~blond.core.beam.particle_types.ParticleType.with_decay_active`.
+
+        Parameters
+        ----------
+        time_elapsed
+            Time that passed in the laboratory frame, in [s].
+        """
+        decay_rate = self.particle_type.decay_rate
+        if decay_rate == 0.0 or time_elapsed == 0.0:
+            return
+        if time_elapsed < 0.0:
+            raise ValueError(f"Time cannot run backwards: {time_elapsed=} s")
+        self.intensity *= float(
+            np.exp(-time_elapsed * decay_rate / self.reference.gamma)
+        )
+
     @abstractmethod  # pragma: no cover
     def setup_beam(
         self,

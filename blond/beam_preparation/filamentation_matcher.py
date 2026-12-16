@@ -278,19 +278,27 @@ class FilamentationMatcher(MatchingRoutine):
             # --------------------------------------------------
             # Matching loop
             # --------------------------------------------------
-        for i in range(self.n_iter):
-            sim_copy = deepcopy(simulation)
-            sim_copy.turn_counter.value = 0
-            sim_copy.run_simulation(
-                beams=beam, n_turns=1, show_progressbar=False
-            )
+        # An active decay stays on during the matching turns, but the matched
+        # beam starts with the full intensity.
+        intensity_before = float(beam.intensity)
+        try:
+            for i in range(self.n_iter):
+                sim_copy = deepcopy(simulation)
+                sim_copy.turn_counter.value = 0
+                sim_copy.run_simulation(
+                    beams=beam, n_turns=1, show_progressbar=False
+                )
 
-            if self.animate and (i % step == 0 or i == self.n_iter - 1):
-                scat.remove()
-                scat = beam.plot_scatter(ax=ax, s=8, label="Beam", color="C0")
-                ax.set_title(f"Iteration {i + 1}/{self.n_iter}")
+                if self.animate and (i % step == 0 or i == self.n_iter - 1):
+                    scat.remove()
+                    scat = beam.plot_scatter(
+                        ax=ax, s=8, label="Beam", color="C0"
+                    )
+                    ax.set_title(f"Iteration {i + 1}/{self.n_iter}")
 
-                plt.pause(self.animate_pause_time)
+                    plt.pause(self.animate_pause_time)
+        finally:
+            beam.intensity = intensity_before
 
         if self.animate:
             plt.ioff()

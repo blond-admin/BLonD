@@ -540,6 +540,10 @@ class SimulationElementBase(MainLoopRelevant, ABC):
         """
         Check if the element is active this turn and then call _track.
 
+        If the element advances the reference time of the beam, e.g. a
+        drift, the beam decays during that time
+        (:meth:`~blond.core.beam.base.BeamBaseClass.decay`).
+
         Additionally, if any observables are attached to this element via
         self.observables, they will be called.
 
@@ -549,7 +553,9 @@ class SimulationElementBase(MainLoopRelevant, ABC):
             The beam object whose state will be updated by this element.
         """
         if self.active:
+            reference_time_before = beam.reference.time
             self._track(beam=beam)
+            beam.decay(beam.reference.time - reference_time_before)
         if id(beam) in self.observables:
             self.observables[id(beam)].update()
 
