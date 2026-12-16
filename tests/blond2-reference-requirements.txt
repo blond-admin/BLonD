@@ -22,7 +22,7 @@
 # Frozen from uv.lock (extras `dev` + the former `legacy` extra) on 2026-09-28.
 attrs==26.1.0
 beautifulsoup4==4.14.3
-bleach==6.3.0
+bleach==6.4.0
 cffi==2.0.0 ; implementation_name == 'pypy'
 cfgv==3.5.0
 colorama==0.4.6 ; sys_platform == 'win32'
