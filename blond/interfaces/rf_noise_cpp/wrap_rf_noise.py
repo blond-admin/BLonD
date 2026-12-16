@@ -1,138 +1,307 @@
-"""
-Python ctypes wrapper for CERN RF Noise, provided via Python function rf_noise(...)
+# Copyright CERN. This software is distributed under the
+# terms of the GNU General Public Licence version 3 (GPL Version 3),
+# copied verbatim in the file LICENSE.txt.
+# In applying this licence, CERN does not waive the privileges and immunities
+# granted to it by virtue of its status as an Intergovernmental Organization or
+# submit itself to any jurisdiction.
+# Project website: http://blond.web.cern.ch/
 
-See https://gitlab.cern.ch/be-rf-cs/Tools-and-libs/rf-noise-cpp
+"""
+Python ctypes binding for CERN's ``VariNoise`` RF-noise generator.
+
+The actual noise algorithm lives in the external CERN C++ library
+``rf-noise-cpp`` (see https://gitlab.cern.ch/be-rf-cs/Tools-and-libs/rf-noise-cpp),
+which is *not* shipped with BLonD. This module only owns the C interop:
+locating (and, if necessary, safely compiling) the shared library and exposing
+the single :func:`rf_noise` entry point.
+
+Loading and compilation are deferred to the first :func:`rf_noise` call so that
+``import blond`` never fails when the external library or source is absent.
 
 Author: Simon Lauber
 """
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import functools
 import os
 import pathlib
 import platform
+import re
 import subprocess
-from os.path import isfile
-from warnings import warn
+import sys
+import warnings
+from importlib.resources import files
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 if TYPE_CHECKING:  # pragma: no cover
     from numpy.typing import NDArray as NumpyArray
 
 _local_path = pathlib.Path(__file__).parent.resolve()
+# The C++ wrapper source and the compiled library live alongside this module.
+_src_path = _local_path
+
+#: URL of the external source required to build the noise library.
+RF_NOISE_REPO_URL = (
+    "https://gitlab.cern.ch/be-rf-cs/Tools-and-libs/rf-noise-cpp"
+)
 
 
-def _generate_compiled_file_name() -> str:
-    # Get system information
-    os_name = (
-        platform.system()
-    )  # e.g., 'Linux', 'Windows', 'Darwin' (for macOS)
-    processor = platform.processor()  # e.g., 'x86_64', 'Intel64'
+def _install_hint() -> str:
+    """
+    Actionable instructions for obtaining the external source.
 
-    # Format the name
-    file_name = f"rf_noise_wrapper_{os_name.lower()}_{processor}"
-
-    return file_name
-
-
-_target_library = str(_local_path / f"{_generate_compiled_file_name()}.so")
-# check if lib exists already
-if isfile(_target_library):
-    _make_library = False
-else:
-    _make_library = True
-
-if "RF_NOISE_DIR" in os.environ.keys():
-    # give user possibility to change the location of the RF Noise source
-    _rf_noise_dir = pathlib.Path(os.environ["RF_NOISE_DIR"])
-else:
-    # assume that its in a neighboring folder of BLonD
-    _rf_noise_dir = pathlib.Path("./../../../../rf-noise-cpp/").resolve()
+    Returns
+    -------
+    hint
+        Multi-line installation instructions.
+    """
+    return (
+        "To install the external RF noise source, either clone it next to the"
+        " BLonD repository:\n"
+        f"    git clone {RF_NOISE_REPO_URL}\n"
+        "or set the 'RF_NOISE_DIR' environment variable to point at an existing"
+        " checkout, e.g.:\n"
+        "    export RF_NOISE_DIR=/path/to/rf-noise-cpp"
+    )
 
 
-def _compile_rf_noise_library(rf_noise_dir: pathlib.Path):
-    """Make the library for python, so that it can be imported later
+def _compiled_lib_name() -> str:
+    """
+    Build the platform-specific shared-library file name.
+
+    Returns
+    -------
+    file_name
+        File name (without directory) of the compiled library.
+    """
+    os_name = platform.system()  # e.g. 'Linux', 'Windows', 'Darwin'
+    processor = platform.processor()  # e.g. 'x86_64', 'Intel64'
+    # `platform.processor()` can return a verbose string with spaces/commas
+    # (notably on Windows), which is unsuitable for a file name. Reduce it to a
+    # filesystem-safe token.
+    tag = re.sub(
+        r"[^A-Za-z0-9]+", "_", f"{os_name.lower()}_{processor}"
+    ).strip("_")
+    extension = ".dll" if "win" in sys.platform else ".so"
+    return f"rf_noise_wrapper_{tag}{extension}"
 
 
-    Notes
-    -----
-    Requires the source code from https://gitlab.cern.ch/be-rf-cs/Tools-and-libs/rf-noise-cpp
+def _target_library_path() -> pathlib.Path:
+    """
+    Resolve where the compiled library is expected/stored.
 
+    Returns
+    -------
+    path
+        Absolute path of the compiled library.
+    """
+    return _src_path / _compiled_lib_name()
+
+
+def _get_rf_noise_dir() -> pathlib.Path:
+    """
+    Resolve the location of the external ``rf-noise-cpp`` source tree.
+
+    Returns
+    -------
+    rf_noise_dir
+        Path to the external source. Taken from the ``RF_NOISE_DIR``
+        environment variable if set, otherwise assumed to be a sibling of the
+        BLonD repository.
+    """
+    if "RF_NOISE_DIR" in os.environ:
+        path = pathlib.Path(os.environ["RF_NOISE_DIR"]).resolve()
+    else:
+        path = files("blond").parent.parent / "rf-noise-cpp"
+    if not path.is_dir():
+        raise FileNotFoundError(
+            f"{str(path)} is not a directory.\n" + _install_hint()
+        )
+
+    return path
+
+
+def _compile_rf_noise_library(
+    rf_noise_dir: pathlib.Path, target_library: pathlib.Path
+) -> None:
+    """
+    Compile the RF-noise shared library from the external source.
+
+    The compilation is performed without a shell (``subprocess.run`` with an
+    argument list), so user-controlled paths cannot be interpreted as shell
+    commands.
 
     Parameters
     ----------
-    rf_noise_dir: pathlib.Path
-        Path of the RF Noise source code
-    """
+    rf_noise_dir
+        Path of the external ``rf-noise-cpp`` source tree.
+    target_library
+        Path the compiled library is written to.
 
+    Raises
+    ------
+    FileNotFoundError
+        If the source tree or the C++ compiler cannot be found.
+    NameError
+        If ``rf_noise_dir`` does not point at an ``rf-noise-cpp`` tree.
+    RuntimeError
+        If the compilation exits with a non-zero return code.
+    """
     if not str(rf_noise_dir).endswith("rf-noise-cpp"):
         raise NameError(f"Path must end on 'rf-noise-cpp', not {rf_noise_dir}")
-    if not os.path.isdir(rf_noise_dir):
-        raise FileNotFoundError(f"""
-        Couldn't find the RF Noise repository at {rf_noise_dir} ! 
-        Make sure it was downloaded to your computer from
-        https://gitlab.cern.ch/be-rf-cs/Tools-and-libs/rf-noise-cpp 
+    if not rf_noise_dir.is_dir():
+        raise FileNotFoundError(
+            f"Couldn't find the RF Noise repository at {rf_noise_dir}.\n"
+            f"{_install_hint()}"
+        )
 
-        Optional: You can also change the path using the environment variable 'RF_NOISE_DIR'
-        """)
+    rf_noise_src = rf_noise_dir / "src" / "rf-noise"
+    if not rf_noise_src.is_dir():
+        raise FileNotFoundError(
+            f"Expected C++ sources at {rf_noise_src}, but the directory does"
+            f" not exist. Is {rf_noise_dir} a complete checkout of"
+            f" {RF_NOISE_REPO_URL}?\n"
+            f"{_install_hint()}"
+        )
+    cpp_files = [str(p) for p in rf_noise_src.glob("*.cpp")]
+    if not cpp_files:
+        raise FileNotFoundError(
+            f"No C++ source files found in {rf_noise_src}.\n{_install_hint()}"
+        )
 
-    if isfile(_target_library):
-        # remove old library
-        os.remove(_target_library)
+    # Remove a stale/partial library before rebuilding.
+    if target_library.is_file():
+        target_library.unlink()
 
-    # get all C++ files in rf-noise directory
-    rf_noise_src = rf_noise_dir / "src/rf-noise/"
-    cpp_files = tuple(
-        filter(lambda s: s.endswith(".cpp"), os.listdir(rf_noise_src))
-    )
-    rf_noise_cpp_files = " ".join([str(rf_noise_src / s) for s in cpp_files])
-    make_command = (
-        f"g++ -m64 -fPIC -shared -o {_target_library} {_local_path / 'rf_noise_wrapper.cpp'} "
-        f"{rf_noise_cpp_files} "
-        f"-I{rf_noise_src} "
-        f"-lboost_system"
-    )
-    process = subprocess.Popen(
-        make_command.strip().split(" "),
-    )
-    process.communicate()
+    # Argument list (no shell) closes the legacy OS-command-injection hole.
+    # Flags mirror the conventions in blond.core.backends.cpp.compile:
+    # the rf-noise sources are pure C++ (no boost), so the legacy
+    # ``-lboost_system`` link is dropped; ``-D_USE_MATH_DEFINES`` makes M_PI
+    # available under mingw; ``-fPIC`` is only meaningful on posix.
+    command = [
+        "g++",
+        "-O3",
+        "-std=c++11",
+        "-shared",
+        "-D_USE_MATH_DEFINES",
+    ]
+    if os.name == "posix":
+        command.append("-fPIC")
+
+    rf_noise_wrapper_cpp = _src_path / "rf_noise_wrapper.cpp"
+
+    assert rf_noise_wrapper_cpp.exists()
+
+    command += [
+        "-o",
+        str(target_library),
+        str(rf_noise_wrapper_cpp),
+        *cpp_files,
+        f"-I{rf_noise_src}",
+    ]
+
+    try:
+        process = subprocess.run(  # noqa: S603 (shell=False, argv list)
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:  # g++ not installed
+        raise FileNotFoundError(
+            "Could not find the 'g++' compiler required to build the RF noise"
+            " library. Install a C++ compiler or provide a prebuilt library at"
+            f" {target_library}."
+        ) from exc
+
     if process.returncode != 0:
-        try:
-            os.remove(_target_library)
-        except FileNotFoundError:
-            pass
+        # Clean up any partial output.
+        if target_library.is_file():
+            with contextlib.suppress(OSError):  # pragma: no cover
+                target_library.unlink()
         raise RuntimeError(
-            f"Compilation terminated with {process.returncode=}\n for {make_command=}"
+            f"Compilation of the RF noise library failed"
+            f" (return code {process.returncode}).\n"
+            f"command={command}\n"
+            f"stderr:\n{process.stderr}"
         )
 
 
-if _make_library:
-    _compile_rf_noise_library(_rf_noise_dir)
+@functools.cache
+def _load_rf_noise() -> ctypes.CDLL:
+    """
+    Lazily locate, build if necessary, and load the RF-noise library.
 
-import ctypes
-import numpy as np
+    The result is cached, so the library is located/built and loaded only once.
 
-# Load the shared library
-_library_rf_noise = ctypes.CDLL(str(_target_library))
+    Returns
+    -------
+    library
+        The loaded shared library with ``argtypes`` configured.
+    """
+    target_library = _target_library_path()
+    if not target_library.is_file():
+        _compile_rf_noise_library(_get_rf_noise_dir(), target_library)
 
-# Define the function's argument and return types
-_library_rf_noise.rf_noise_wrapper.argtypes = [
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.c_size_t,
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.c_size_t,
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.c_size_t,
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.c_size_t,
-    ctypes.POINTER(ctypes.c_double),
-    ctypes.c_size_t,
-    ctypes.c_int,
-    ctypes.c_int,
-    ctypes.c_int,
-    ctypes.c_double,
-    ctypes.c_double,
-]
+    # On Windows the loader must find the mingw runtime DLLs next to the lib.
+    if "win" in sys.platform and hasattr(
+        os, "add_dll_directory"
+    ):  # pragma: no cover
+        os.add_dll_directory(str(target_library.parent))
+        library = ctypes.CDLL(str(target_library), winmode=0)
+    else:
+        library = ctypes.CDLL(str(target_library))
+    library.rf_noise_wrapper.argtypes = [
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_size_t,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    return library
+
+
+def rf_noise_library_available() -> bool:
+    """
+    Report whether the RF-noise shared library can be loaded.
+
+    Attempts to locate (and, if necessary, build) and load the library without
+    raising. Intended for tests/examples to skip gracefully when the external
+    ``rf-noise-cpp`` library is unavailable.
+
+    Returns
+    -------
+    available
+        ``True`` if the library is loadable, ``False`` otherwise.
+    """
+    try:
+        _load_rf_noise()
+    except (FileNotFoundError, NameError, RuntimeError, OSError):
+        return False
+    return True
+
+
+def _cast_double(arr):
+    if arr.dtype != np.double:
+        warnings.warn(
+            f"{arr.dtype=}, but should be ``np.double``", stacklevel=2
+        )
+    return arr.astype(np.double)
 
 
 def rf_noise(
@@ -145,133 +314,112 @@ def rf_noise(
     r_seed: int,
     sampling_rate: float,
     rms: float,
-    phase_array: NumpyArray = None,
+    phase_array: NumpyArray | None = None,
 ) -> NumpyArray:
-    """Generates RF noise along time (overwriting phase_array)
+    """
+    Generate RF noise along time (overwriting ``phase_array``).
 
     Parameters
     ----------
-    frequency_high: NumpyArray
-        Array of frequency upper limit along time
-    frequency_low: NumpyArray
-        Array of frequency lower limit along time
-    gain_x: NumpyArray
-        array from 0 (fLow) to 1 (fHigh)
-    gain_y: NumpyArray
-        Frequency density distribution in between high and low.
-        Stays the same along time
-    n_source: int
-        Minimum number of elementary harmonic noise sources. To allow reasonable FFT with small prime-factors
-        the finally used nSource mit be slightly higher. The final noise resolution is the bandwidth
-        (fUp-fLow) divided by nSource, e.g. for (fUp-fLow)=100 Hz and nSource=500, elementary oscillators
-        are 0.2 Hz apart, so for any application with less resolution the noise is good, else the elementary
-        oscillators ca be resolved and the result depends on the precise frequency observed.
-    n_pnt_min: int
-        Minimum number of steps to express the highest-frequency oscillation, automatically set to 6 if lower.
-                To allow reasonable FFT with small prime-factors, the finally used nPnt might be a slightly higher number
-                (nData = nSource*nPnt should be able to be split in low prime factors; FFT is done for nData long arrays!!)
-    r_seed: int
-        If < 0, use clock seed, i.e. each call even with else identical parameters is different
-        If � 0, use the given number as starting seed, reproducing same noise for same starting seed
-    sampling_rate: float
-        Play-back clock frequency
-    rms: float
-        Rms value of total time-domain output stream, does not change when limit frequencies are changed
-        i.e. amplitudes for wider bands are lower
-    phase_array: NumpyArray, Optional
-        The calculation-result will be written to the phase_array array if given.
-        By this, array creation routines (np.empty(...)) can be prevented.
-
+    frequency_high
+        Array of the frequency upper limit along time, in [Hz].
+    frequency_low
+        Array of the frequency lower limit along time, in [Hz].
+    gain_x
+        Positions of ``gain_y`` on the normalized band, from 0
+        (``frequency_low``) to 1 (``frequency_high``).
+    gain_y
+        Relative *amplitude* shape of the spectrum across the band (local rms
+        amplitude, not power/PSD). Stays the same along time.
+    n_source
+        Minimum number of elementary harmonic noise sources, automatically
+        raised to 128 if lower. To allow a reasonable FFT with small prime
+        factors the finally used number might be slightly higher. The noise
+        resolution is the bandwidth ``(f_high - f_low)`` divided by
+        ``n_source``.
+    n_pnt_min
+        Minimum number of steps to express the highest-frequency oscillation,
+        automatically raised to 8 if lower. The finally used value might be
+        slightly higher so that ``n_source * n_pnt`` factorises into small
+        primes (the FFT length).
+    r_seed
+        Starting seed for the (reproducible) random sequence. The library takes
+        it as an unsigned value, so a fixed ``r_seed`` always reproduces the
+        same noise; negative values are reinterpreted as large fixed seeds
+        rather than a clock seed.
+    sampling_rate
+        Play-back clock frequency, in [Hz]. The band must satisfy
+        ``0 <= f_low < f_high <= sampling_rate / 2`` (Nyquist).
+    rms
+        RMS amplitude of the total time-domain output stream. Independent of the
+        limit frequencies (wider bands get lower amplitudes).
+    phase_array
+        Optional pre-allocated output array. If given, the result is written
+        into it to avoid an allocation.
 
     Returns
     -------
-    phase_array: NumpyArray
-        The RF noise along time
-
-    Examples
-    --------
-    >>> ys = np.loadtxt("lhc_spectrum.txt")
-    >>> xs = np.linspace(0.0, 1.0, len(ys))
-    >>>
-    >>> N = 20000000
-    >>> f_low = np.linspace(10, 100, N)
-    >>> f_high = np.linspace(20, 200, N)
-    >>> phase_array = np.empty(N)
-    >>>
-    >>> phase_array = rf_noise(
-    >>>     frequency_high=f_high,
-    >>>     frequency_low=f_low,
-    >>>     gain_x=xs,
-    >>>     gain_y=ys,
-    >>>     n_source=2048,
-    >>>     n_pnt_min=8,
-    >>>     r_seed=0,
-    >>>     sampling_rate=11245.49,
-    >>>     rms=1.0,
-    >>>     phase_array=phase_array,
-    >>> )
-    >>> from matplotlib import pyplot as plt
-    >>>
-    >>> plt.title("rf_noise_wrapper Python ctypes interface")
-    >>> plt.specgram(phase_array, Fs=11245.49, NFFT=int(20000000 / 1000), label="specgram(phase_array)")
-    >>> xxx = np.linspace(0, 20000000 / 11245.49, 20000000)
-    >>> plt.plot(xxx, f_low, label="fLo", color="red")
-    >>> plt.plot(xxx, f_high, label="fHi", color="red")
-    >>> plt.ylim(0, 2 * f_high[-1])
-    >>> plt.legend(loc="upper left")
-    >>>
-    >>> plt.show()
+    phase_array
+        The RF noise along time, in [rad].
     """
     if phase_array is None:
         phase_array = np.empty(len(frequency_high), dtype=np.double)
 
-    # check dtypes
-    if frequency_high.dtype != np.double:
-        warn(f"{frequency_high.dtype=}, but should be np.double")
-    frequency_high = frequency_high.astype(np.double)
-    if frequency_low.dtype != np.double:
-        warn(f"{frequency_low.dtype=}, but should be np.double")
-    frequency_low = frequency_low.astype(np.double)
-    if gain_x.dtype != np.double:
-        warn(f"{gain_x.dtype =}, but should be np.double")
-    gain_x = gain_x.astype(np.double)
-    if gain_y.dtype != np.double:
-        warn(f"{gain_y.dtype =}, but should be np.double")
-    gain_y = gain_y.astype(np.double)
-    if phase_array.dtype != np.double:
-        warn(f"{phase_array.dtype=}, but should be np.double")
-    phase_array = phase_array.astype(np.double)
+    # Coerce dtypes, warning on mismatch (mirrors legacy behaviour).
 
-    # make sure everything is as expected
-    # compare lengths
+    frequency_high = _cast_double(frequency_high)
+    frequency_low = _cast_double(frequency_low)
+
+    gain_x = _cast_double(gain_x)
+    gain_y = _cast_double(gain_y)
+
+    phase_array = _cast_double(phase_array)
+
+    # Validate shapes and ranges.
     assert len(frequency_high) == len(phase_array), (
-        f"{len(frequency_high)=}, {len(phase_array)=}"
+        f"Length should be equal, but got {len(frequency_high)=}, {len(phase_array)=}"
     )
     assert len(frequency_high) == len(frequency_low), (
-        f"{len(frequency_high)=}, {len(frequency_low)=}"
+        f"Length should be equal, but got {len(frequency_high)=}, {len(frequency_low)=}"
     )
-    assert len(gain_x) == len(gain_y), f"{len(gain_x)=}, {len(gain_y)=}"
-    # check ranges
+    assert len(gain_x) == len(gain_y), (
+        f"Length should be equal, but got {len(gain_x)=}, {len(gain_y)=}"
+    )
+    # Band must satisfy 0 <= f_low < f_high <= sampling_rate / 2 (Nyquist).
+    assert np.all(frequency_low >= 0.0), (
+        "All 'frequency_low' must be >= 0 Hz, but got"
+        f" min(frequency_low)={float(np.min(frequency_low))} Hz."
+    )
     assert np.all(frequency_low < frequency_high), (
-        "All 'fLow' must be smaller 'fHigh'"
+        "All 'frequency_low' must be smaller than 'frequency_high', but"
+        " at least one bin violates this"
+        f" (min(frequency_high - frequency_low)"
+        f"={float(np.min(frequency_high - frequency_low))} Hz)."
+    )
+    nyquist = sampling_rate / 2.0
+    assert np.all(frequency_high <= nyquist), (
+        "All 'frequency_high' must be <= the Nyquist frequency"
+        f" sampling_rate / 2 = {nyquist} Hz, but got"
+        f" max(frequency_high)={float(np.max(frequency_high))} Hz."
+        " Increase 'sampling_rate' or lower 'frequency_high'."
     )
     assert np.min(gain_x) >= 0.0, (
-        f"'xs' must be within 0.0 and 1.0, but got {np.min(gain_x)=}"
+        f"'gain_x' must be within 0.0 and 1.0, but got {np.min(gain_x)=}"
     )
     assert np.max(gain_x) <= 1.0, (
-        f"'xs' must be within 0.0 and 1.0, but got {np.max(gain_x)=}"
+        f"'gain_x' must be within 0.0 and 1.0, but got {np.max(gain_x)=}"
     )
 
-    # Prepare pointers to the numpy arrays
+    library = _load_rf_noise()
+
+    # Prepare pointers to the numpy arrays.
     f_high_ptr = frequency_high.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
     f_low_ptr = frequency_low.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
     xs_ptr = gain_x.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
     ys_ptr = gain_y.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
     result_ptr = phase_array.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
 
-    # Call the function
-
-    _library_rf_noise.rf_noise_wrapper(
+    library.rf_noise_wrapper(
         f_high_ptr,
         ctypes.c_size_t(frequency_high.size),
         f_low_ptr,
@@ -282,10 +430,10 @@ def rf_noise(
         ctypes.c_size_t(gain_y.size),
         result_ptr,
         ctypes.c_size_t(phase_array.size),
-        ctypes.c_int(n_source),  # nSource
-        ctypes.c_int(n_pnt_min),  # nPntMin
-        ctypes.c_int(r_seed),  # rSeed
-        ctypes.c_double(sampling_rate),  # samplingRate
-        ctypes.c_double(rms),  # rms
+        ctypes.c_int(n_source),
+        ctypes.c_int(n_pnt_min),
+        ctypes.c_int(r_seed),
+        ctypes.c_double(sampling_rate),
+        ctypes.c_double(rms),
     )
     return phase_array

@@ -1,0 +1,76 @@
+// Copyright CERN. This software is distributed under the
+// terms of the GNU General Public Licence version 3 (GPL Version 3),
+// copied verbatim in the file LICENSE.txt.
+// In applying this licence, CERN does not waive the privileges and immunities
+// granted to it by virtue of its status as an Intergovernmental Organization or
+// submit itself to any jurisdiction.
+// Project website: http://blond.web.cern.ch/
+
+// Optimised C++ routines for the MuSiC algorithm.
+// Author: Danilo Quartullo, Konstantinos Iliakis
+
+#include <cmath>
+
+#include "blond_common.h"
+#include "openmp.h"
+
+// Sorting of the macro-particles by dt is done in the BLonD3 `Music` element
+// (so that all per-particle arrays stay consistent), hence these kernels
+// assume the incoming beam_dt/beam_dE are already sorted ascending by dt.
+
+extern "C" void
+music_track(const real_t *__restrict__ beam_dt, real_t *__restrict__ beam_dE,
+            real_t *__restrict__ induced_voltage,
+            real_t *__restrict__ parameter_array,
+            const index_t n_macroparticles, const real_t alpha,
+            const real_t omega_bar, const real_t cnst, const real_t coeff1,
+            const real_t coeff2, const real_t coeff3, const real_t coeff4,
+            const real_t time_since_last_track, const bool multiturn) {
+  // Parameters: see Specials.music_track in backend.py.
+  // Turn 1 (not multiturn): no previous-turn wake to bridge.
+  real_t product_first_component = 0;
+  real_t product_second_component = 0;
+  if (multiturn) {
+    // Bridge the wake coming from the previous turn.
+    const real_t time_difference_0 =
+        beam_dt[0] + time_since_last_track - parameter_array[2];
+    const real_t exp_term = FAST_EXP(-alpha * time_difference_0);
+    const real_t cos_term = FAST_COS(omega_bar * time_difference_0);
+    const real_t sin_term = FAST_SIN(omega_bar * time_difference_0);
+    product_first_component =
+        exp_term * ((cos_term + coeff1 * sin_term) * parameter_array[0] +
+                    coeff2 * sin_term * parameter_array[1]);
+    product_second_component =
+        exp_term * (coeff3 * sin_term * parameter_array[0] +
+                    (cos_term + coeff4 * sin_term) * parameter_array[1]);
+  }
+
+  induced_voltage[0] = cnst * (0.5 + product_first_component);
+  beam_dE[0] += induced_voltage[0];
+  real_t input_first_component = product_first_component + 1;
+  real_t input_second_component = product_second_component;
+
+  for (index_t i = 0; i < n_macroparticles - 1; i++) {
+    const real_t time_difference = beam_dt[i + 1] - beam_dt[i];
+    const real_t exp_term = FAST_EXP(-alpha * time_difference);
+    const real_t cos_term = FAST_COS(omega_bar * time_difference);
+    const real_t sin_term = FAST_SIN(omega_bar * time_difference);
+
+    const real_t next_first_component =
+        exp_term * ((cos_term + coeff1 * sin_term) * input_first_component +
+                    coeff2 * sin_term * input_second_component);
+
+    const real_t next_second_component =
+        exp_term * (coeff3 * sin_term * input_first_component +
+                    (cos_term + coeff4 * sin_term) * input_second_component);
+
+    induced_voltage[i + 1] = cnst * (0.5 + next_first_component);
+    beam_dE[i + 1] += induced_voltage[i + 1];
+    input_first_component = next_first_component + 1;
+    input_second_component = next_second_component;
+  }
+
+  parameter_array[0] = input_first_component;
+  parameter_array[1] = input_second_component;
+  parameter_array[2] = beam_dt[n_macroparticles - 1];
+}
