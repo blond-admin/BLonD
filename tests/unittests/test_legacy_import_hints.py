@@ -70,6 +70,39 @@ class TestLegacyGetattr(unittest.TestCase):
             exec("from blond import bigaussian", {})
         self.assertIn("blond.legacy.blond2", str(context.exception))
 
+    def test_hint_names_the_defining_module_not_a_reimporter(self):
+        # Both names are re-imported by modules that sort earlier in the
+        # package walk (beam.distributions, interfaces.xsuite).
+        defining_modules = {
+            "Profile": "blond.legacy.blond2.beam.profile",
+            "CutOptions": "blond.legacy.blond2.beam.profile",
+            "RingAndRFTracker": "blond.legacy.blond2.trackers.tracker",
+        }
+        for name, defining_module in defining_modules.items():
+            with self.subTest(name=name):
+                with self.assertRaises(ImportError) as context:
+                    getattr(blond, name)
+                self.assertIn(
+                    f"from {defining_module} import {name}",
+                    str(context.exception),
+                )
+
+    def test_helper_imports_of_legacy_modules_are_not_hinted(self):
+        # `np`, `os` and `bm` are mere imports inside BLonD 2 modules.
+        for name in ("np", "os", "bm"):
+            with self.subTest(name=name):
+                with self.assertRaises(AttributeError):
+                    getattr(blond, name)
+                self.assertIsNone(getattr(blond, name, None))
+
+    def test_legacy_submodule_is_hinted_below_its_package(self):
+        with self.assertRaises(ImportError) as context:
+            legacy_getattr("blond", "bmath")
+        self.assertIn(
+            "from blond.legacy.blond2.utils import bmath",
+            str(context.exception),
+        )
+
     def test_unknown_name_raises_attribute_error(self):
         with self.assertRaises(AttributeError):
             getattr(blond, "this_name_does_not_exist_anywhere")

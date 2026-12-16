@@ -8,9 +8,13 @@
 
 """Access point for the legacy blond version, use ``from blond.legacy import blond2``."""
 
+import ast
+import functools
 import importlib
 import importlib.util
+import inspect
 import pkgutil
+import types
 from importlib.abc import MetaPathFinder
 
 LEGACY_PACKAGE = "blond.legacy.blond2"
@@ -46,6 +50,49 @@ def _moved_hint(missing: str, kind: str, corrected_import: str) -> str:
     )
 
 
+@functools.lru_cache(maxsize=None)
+def _names_bound_by_imports(module: types.ModuleType) -> frozenset[str]:
+    """Names that module-level import statements bind in `module`.
+
+    Empty if the source of `module` is unavailable or cannot be parsed.
+    """
+    try:
+        tree = ast.parse(inspect.getsource(module))
+    except (OSError, TypeError, SyntaxError):
+        return frozenset()
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    imported_names = set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound_name = alias.asname or alias.name.partition(".")[0]
+                imported_names.add(bound_name)
+        elif not isinstance(node, scopes):
+            pending.extend(ast.iter_child_nodes(node))
+    return frozenset(imported_names)
+
+
+def _is_defined_in(module: types.ModuleType, name: str) -> bool:
+    """Whether `module` defines `name` itself, not merely imports it.
+
+    A submodule counts as defined in its parent package. Any other name
+    counts unless an import statement of `module` binds it, which
+    excludes helper imports such as ``np`` and names re-imported from
+    other modules. The source is inspected because ``__module__`` is
+    unreliable here: it is absent on constants, names the class for
+    instances, and names the decorator for unwrapped decorated functions.
+    """
+    try:
+        found = getattr(module, name)
+    except AttributeError:
+        return False
+    if isinstance(found, types.ModuleType):
+        return found.__name__ == f"{module.__name__}.{name}"
+    return name not in _names_bound_by_imports(module)
+
+
 def _defining_legacy_module(legacy_module_name: str, name: str) -> str | None:
     """Name of the module below `legacy_module_name` defining `name`.
 
@@ -56,7 +103,7 @@ def _defining_legacy_module(legacy_module_name: str, name: str) -> str | None:
         module = importlib.import_module(legacy_module_name)
     except ImportError:
         return None
-    if hasattr(module, name):
+    if _is_defined_in(module, name):
         return legacy_module_name
     if not hasattr(module, "__path__"):
         return None
@@ -68,9 +115,11 @@ def _defining_legacy_module(legacy_module_name: str, name: str) -> str | None:
     for _, submodule_name, _ in submodules:
         try:
             submodule = importlib.import_module(submodule_name)
-        except Exception:  # noqa: BLE001  # legacy modules may be broken
+        # Importing runs the module body, which may raise anything (e.g.
+        # FileNotFoundError in rf_noise_cpp), not only ImportError.
+        except Exception:  # noqa: BLE001
             continue
-        if hasattr(submodule, name):
+        if _is_defined_in(submodule, name):
             return submodule_name
     return None
 
