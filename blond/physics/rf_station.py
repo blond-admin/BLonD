@@ -1080,8 +1080,17 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         Update the RF phase of all systems for the next turn
         Accumulated phase offset due to beam phase loop or frequency offset.
         """
+        # 2 pi h / omega_rf_design is the revolution period of the reference
+        # particle, given by its momentum, the circumference and the magnetic
+        # field, not by the RF. Dividing by omega_rf instead would add a
+        # second-order error -delta_omega_rf**2 / omega_rf_design per turn
+        # that never averages out.
         phi_increment = (
-            2.0 * np.pi * self.harmonic * self.delta_omega_rf / self.omega_rf
+            2.0
+            * np.pi
+            * self.harmonic
+            * self.delta_omega_rf
+            / self.omega_rf_design
         )
 
         self._dphi_rf_next += phi_increment
