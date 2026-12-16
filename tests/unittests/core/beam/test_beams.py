@@ -774,7 +774,7 @@ class TestBeamDecay(BLonDTestCase):
             (mu_plus.with_decay_active(), 0.0),
         ):
             with self.subTest(
-                particle_type=particle_type, time_elapsed=time_elapsed
+                particle_type=repr(particle_type), time_elapsed=time_elapsed
             ):
                 beam = self._beam(particle_type)
                 beam.decay(time_elapsed=time_elapsed)
