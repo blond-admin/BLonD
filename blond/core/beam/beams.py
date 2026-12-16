@@ -67,10 +67,6 @@ class Beam(BeamBaseClass):
     is_counter_rotating
        Whether this beam rotates in the opposite direction to the main beam.
        Default is False (co-rotating beam).
-    decay_active
-       Whether the intensity decays with the decay rate of
-       `particle_type` during tracking. Default is False.
-       Requires a particle type with a decay rate, e.g. `mu_plus`.
     """
 
     # Not read by the object walk: `ratio` is deprecated (it would warn) and
@@ -90,14 +86,12 @@ class Beam(BeamBaseClass):
         intensity: int | float,
         particle_type: ParticleType,
         is_counter_rotating: bool = False,
-        decay_active: bool = False,
     ) -> None:
         super().__init__(
             intensity=intensity,
             particle_type=particle_type,
             is_counter_rotating=is_counter_rotating,
             is_distributed=mpi_is_distributed(),
-            decay_active=decay_active,
         )
 
     def is_set_up(self) -> bool:
@@ -458,7 +452,6 @@ class Beam(BeamBaseClass):
         reference_total_energy: float | None = None,
         is_counter_rotating: bool = False,
         backend_dependent_random_numbers: bool = False,
-        decay_active: bool = False,
     ) -> Beam:
         """
         Generate a beam with gaussian macro-particle positions.
@@ -506,9 +499,6 @@ class Beam(BeamBaseClass):
             GPU backend draws them directly on the GPU, which is faster and
             needs no host memory for the beam, but the same seed then gives a
             different beam than on the CPU.
-        decay_active
-            Whether the intensity decays with the decay rate of
-            `particle_type` during tracking. Default is False.
 
         Returns
         -------
@@ -558,7 +548,6 @@ class Beam(BeamBaseClass):
             intensity=intensity,
             particle_type=particle_type,
             is_counter_rotating=is_counter_rotating,
-            decay_active=decay_active,
         )
         beam.setup_beam(
             dt=dts,

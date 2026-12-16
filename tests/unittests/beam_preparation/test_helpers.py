@@ -76,7 +76,7 @@ class TestCallables(BLonDTestCase):
         self.assertFalse(beam.particle_type.decay_active)
 
     def test_make_multibunch_beam_keeps_the_decay(self):
-        beam = Beam(intensity=1, particle_type=mu_plus, decay_active=True)
+        beam = Beam(intensity=1, particle_type=mu_plus.with_decay_active())
         beam.setup_beam(dt=[1, 2, 3], dE=[1e3, 2e3, 3e3])
         full_beam = make_multibunch_beam(beam=beam, n_times=3, t_distance=222)
         self.assertTrue(full_beam.particle_type.decay_active)

@@ -745,16 +745,12 @@ class Test_DriftLikeLineSegment(BLonDTestCase):
 class TestDecayDuringTracking(BLonDTestCase):
     INTENSITY = 2.7e12
 
-    def _beam(self, decay_active: bool) -> Beam:
-        beam = Beam(
-            intensity=self.INTENSITY,
-            particle_type=mu_plus,
-            decay_active=decay_active,
-        )
+    def _beam(self, particle_type) -> Beam:
+        beam = Beam(intensity=self.INTENSITY, particle_type=particle_type)
         beam.setup_beam(
             dt=backend.zeros(10),
             dE=backend.zeros(10),
-            reference_total_energy=1000.0 * mu_plus.mass,
+            reference_total_energy=1000.0 * particle_type.mass,
         )
         return beam
 
@@ -767,7 +763,7 @@ class TestDecayDuringTracking(BLonDTestCase):
         n_turns = 50
         for drift_type in (DriftSimple, DriftExact):
             with self.subTest(drift_type=drift_type.__name__):
-                beam = self._beam(decay_active=True)
+                beam = self._beam(mu_plus.with_decay_active())
                 drift = self._drift(drift_type=drift_type)
                 for _ in range(n_turns):
                     drift.track(beam)
@@ -784,7 +780,7 @@ class TestDecayDuringTracking(BLonDTestCase):
                 self.assertLess(beam.intensity, 0.7 * self.INTENSITY)
 
     def test_decay_not_switched_on(self):
-        beam = self._beam(decay_active=False)
+        beam = self._beam(mu_plus)
         self._drift().track(beam)
         self.assertGreater(beam.reference.time, 0.0)
         self.assertEqual(beam.intensity, self.INTENSITY)
@@ -793,7 +789,7 @@ class TestDecayDuringTracking(BLonDTestCase):
         inactive_drift = self._drift()
         inactive_drift.active = False
         for element in (self._drift(orbit_length=0.0), inactive_drift):
-            beam = self._beam(decay_active=True)
+            beam = self._beam(mu_plus.with_decay_active())
             element.track(beam)
             self.assertEqual(beam.intensity, self.INTENSITY)
 

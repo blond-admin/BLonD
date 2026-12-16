@@ -72,7 +72,7 @@ def _xsuite_muons() -> xt.Particles:
 class TestDecayIsAppliedOnce(BLonDTestCase):
     """Wrapped Xsuite lines decay the beam like a native BLonD drift."""
 
-    def _track(self, drifts, decay_active: bool) -> Beam:
+    def _track(self, drifts, particle_type) -> Beam:
         ring = Ring(circumference=CIRCUMFERENCE)
         rf_station = SingleHarmonicRFStation(
             voltage=0.0, phi_rf=0.0, harmonic=1
@@ -80,11 +80,7 @@ class TestDecayIsAppliedOnce(BLonDTestCase):
         ring.add_elements(
             (rf_station, *drifts), reorder=False, section_index=0
         )
-        beam = Beam(
-            intensity=INTENSITY,
-            particle_type=mu_plus,
-            decay_active=decay_active,
-        )
+        beam = Beam(intensity=INTENSITY, particle_type=particle_type)
         beam.setup_beam(
             dt=backend.zeros(N_MACROPARTICLES),
             dE=backend.zeros(N_MACROPARTICLES),
@@ -94,7 +90,7 @@ class TestDecayIsAppliedOnce(BLonDTestCase):
             ring=ring,
             magnetic_cycle=ConstantMagneticCycle(
                 value=MOMENTUM,
-                reference_particle=mu_plus,
+                reference_particle=particle_type,
                 in_unit="momentum",
             ),
         )
@@ -125,7 +121,7 @@ class TestDecayIsAppliedOnce(BLonDTestCase):
         }
         for name, drifts in rings.items():
             with self.subTest(ring=name):
-                beam = self._track(drifts, decay_active=True)
+                beam = self._track(drifts, mu_plus.with_decay_active())
                 self.assertAlmostEqual(
                     beam.intensity / INTENSITY,
                     _surviving_fraction(),
@@ -139,9 +135,7 @@ class TestDecayIsAppliedOnce(BLonDTestCase):
                 )
 
     def test_decay_switched_off(self):
-        beam = self._track(
-            (self._xsuite_drift(CIRCUMFERENCE),), decay_active=False
-        )
+        beam = self._track((self._xsuite_drift(CIRCUMFERENCE),), mu_plus)
         self.assertEqual(beam.intensity, INTENSITY)
 
 
