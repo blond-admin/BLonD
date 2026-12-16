@@ -84,7 +84,7 @@ scipy==1.15.3 ; python_full_version < '3.11'
 scipy==1.17.1 ; python_full_version >= '3.11'
 setuptools==82.0.1
 six==1.17.0
-soupsieve==2.8.3
+soupsieve==4.0
 sympy==1.14.0
 tinycss2==1.4.0
 tomli==2.4.1 ; python_full_version <= '3.11'
