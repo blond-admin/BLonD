@@ -216,7 +216,10 @@ class StationPhaseLoopRecord:
     What one station's loop measured and applied, in the order it happened.
 
     One record per station by default; several loops may share one, in
-    which case ``as_arrays`` interleaves them by time.
+    which case ``as_arrays`` interleaves them by time and the integral is
+    pooled. Each loop still acts only on the passages its own feedback
+    measured (``owners``), because the cells of different feedbacks are
+    counted on different clocks.
     """
 
     times: list[float] = field(default_factory=list)
@@ -232,6 +235,9 @@ class StationPhaseLoopRecord:
     the passages were measured, of each error times the integral gain in
     force at its cell. A record shared by several loops sums over all of
     them, which pools their integral."""
+    owners: list[int] = field(default_factory=list)
+    """Identity (``id``) of the loop that measured each passage, so a loop
+    sharing the record selects only its own entries by cell."""
 
     def as_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -249,7 +255,9 @@ class StationPhaseLoopRecord:
             np.asarray(self.corrections, dtype=float)[order],
         )
 
-    def newest_at_or_before(self, cell: int) -> int | None:
+    def newest_at_or_before(
+        self, cell: int, owner: int | None = None
+    ) -> int | None:
         """
         Index of the newest entry stamped at or before ``cell``.
 
@@ -257,6 +265,10 @@ class StationPhaseLoopRecord:
         ----------
         cell
             Cell on the feedback's cell clock.
+        owner
+            Only entries measured by this loop (``id`` of the loop); all
+            entries if ``None``. Cells of different feedbacks are counted
+            on different clocks, so only one owner's stamps compare.
 
         Returns
         -------
@@ -267,6 +279,10 @@ class StationPhaseLoopRecord:
         """
         best: int | None = None
         for index in range(len(self.cells) - 1, -1, -1):
+            if owner is not None and (
+                index >= len(self.owners) or self.owners[index] != owner
+            ):
+                continue
             stamp = self.cells[index]
             if stamp <= cell and (best is None or stamp > self.cells[best]):
                 best = index
@@ -300,9 +316,10 @@ class StationPhaseLoop:
         damps.  ``None`` (the default) holds ``gain`` for the whole run.
     n_delay
         Latency in controller samples: on a sample the output is built
-        from the newest measurement at least this many samples old,
-        whichever bunch left it. ``0`` acts from the first sample at or
-        after the passage's cell.
+        from the newest measurement of this loop's feedback at least this
+        many samples old, whichever bunch left it (a record shared with
+        other loops contributes only their integral). ``0`` acts from the
+        first sample at or after the passage's cell.
     offset_programme
         A precomputed RF phase programme [rad] on the feedback's cell
         clock, added to the loop's own output on every controller sample
@@ -602,6 +619,7 @@ class StationPhaseLoop:
         record.integrals.append(
             self.integral + self.integral_gain_at(cell) * error
         )
+        record.owners.append(id(self))
         return error
 
     def offsets_for_n_coarse_cells(
@@ -655,7 +673,9 @@ class StationPhaseLoop:
         for local in range(n_cells):
             cell = first_cell + local
             if cell % controller_update_interval == 0:
-                index = record.newest_at_or_before(cell - delay_cells)
+                index = record.newest_at_or_before(
+                    cell - delay_cells, owner=id(self)
+                )
                 used = record.errors[index] if index is not None else 0.0
                 if schedule is not None:
                     gain = schedule.gain_at(cell)

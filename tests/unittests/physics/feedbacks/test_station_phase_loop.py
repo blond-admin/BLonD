@@ -199,6 +199,35 @@ class TestStationPhaseLoop(unittest.TestCase):
         self.assertEqual(record.newest_at_or_before(8), 1)
         self.assertIsNone(record.newest_at_or_before(-1))
 
+    def test_a_shared_record_keeps_each_loops_delay_on_its_own_clock(self):
+        """Loops sharing a record act on their own feedback's passages.
+
+        Each feedback stamps its passages on its own cell clock, which
+        starts at 0 for every feedback, so the same-turn passages of two
+        stations carry nearly equal stamps although they are a section
+        transit apart. Selecting "the newest entry at least ``n_delay``
+        samples old" across both clocks made loop A act on loop B's later
+        measurement and never on its own.
+        """
+        record = StationPhaseLoopRecord()
+        loop_a, _ = self._loop(n_delay=3, record=record)
+        loop_b, _ = self._loop(n_delay=3, record=record)
+        loop_a.measure(self.REFERENCE + 0.1, time=0.0, cell=100, applied=0.0)
+        loop_b.measure(self.REFERENCE + 0.2, time=0.5, cell=100, applied=0.0)
+
+        offsets_a = loop_a.offsets_for_n_coarse_cells(
+            100, 16, controller_update_interval=1, carried=0.0
+        )
+        offsets_b = loop_b.offsets_for_n_coarse_cells(
+            100, 16, controller_update_interval=1, carried=0.0
+        )
+        np.testing.assert_allclose(offsets_a[:3], 0.0)
+        np.testing.assert_allclose(offsets_a[3:], -0.2 * 0.1)
+        np.testing.assert_allclose(offsets_b[3:], -0.2 * 0.2)
+        # The log stays shared: both passages, interleaved by time.
+        _, errors, _ = record.as_arrays()
+        np.testing.assert_allclose(errors, [0.1, 0.2])
+
 
 class TestGainSchedule(unittest.TestCase):
     """A piecewise-constant gain table read on the cell clock."""
