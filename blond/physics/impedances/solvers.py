@@ -843,13 +843,14 @@ class MultiPassResonatorSolver(WakeFieldSolver):
     :meth:`on_wakefield_init_simulation`, before the storage time is
     derived from the resulting decay time.
 
-    **Multiple resonances with retuning.** Initialization warns when
-    ``retune_to_rf=True`` and the sources contain more than one resonance
-    frequency in total. Only the first frequency of the first source is
-    retuned, but its carried-wake phase correction rotates the sum of all
-    modes. Other modes therefore receive an incorrect phase correction
-    under a ramp. The warning does not reject the configuration or change
-    this calculation. Use separate solvers for retuned and fixed modes.
+    **Multiple resonances with retuning.** Only the first frequency of the
+    first source is retuned, and only that source's carried wake is
+    rotated by the phase clock; further sources keep their constructed
+    frequencies and are added unrotated, so a retuned fundamental and
+    fixed-frequency modes in separate sources superpose exactly. With
+    ``retune_to_rf=True`` the first source must therefore hold the retuned
+    resonance alone: initialization raises ``ValueError`` if it holds
+    several, since their wakes cannot be evaluated apart.
 
     **Frame-time fidelity (fixed-frequency wakes under a fast ramp).** With
     ``retune_to_rf=False`` the resonator does not retune, so the carried-wake
@@ -1027,20 +1028,18 @@ class MultiPassResonatorSolver(WakeFieldSolver):
                     f"Expected `Resonators` and not source.is_dynamic, but got {type(source)=}."
                 )
 
-        n_frequencies = sum(
-            len(source._center_frequencies)
-            for source in self._parent_wakefield.sources
+        n_retuned_source_modes = len(
+            self._parent_wakefield.sources[0]._center_frequencies
         )
-        if self.retune_to_rf and n_frequencies > 1:
-            warnings.warn(
-                f"retune_to_rf=True with {n_frequencies} resonance "
-                "frequencies: only the first frequency of the first "
-                "source is retuned, but its phase correction is applied "
-                "to all modes. Multi-mode carried wakes can therefore "
-                "be incorrect under a frequency ramp. Use separate "
-                "solvers for retuned and fixed-frequency modes.",
-                UserWarning,
-                stacklevel=2,
+        if self.retune_to_rf and n_retuned_source_modes > 1:
+            raise ValueError(
+                f"retune_to_rf=True with {n_retuned_source_modes} "
+                "resonance frequencies in the first source: only the first "
+                "of them is retuned, and its carried-wake phase rotation "
+                "can only be applied to it if its wake is evaluated apart "
+                "from the other modes. Put the retuned resonance alone in "
+                "the first Resonators source and the fixed-frequency modes "
+                "in further sources (or in a separate solver)."
             )
 
         self._apply_fixed_frequency_offset()
@@ -1316,42 +1315,13 @@ class MultiPassResonatorSolver(WakeFieldSolver):
             need_rotation = (
                 self.retune_to_rf and self._active_omega is not None
             )
-            wake_quadrature = (
-                backend.zeros_like(self._wake_function_vals[prof_ind])
-                if need_rotation
-                else None
-            )
-            for source in self._parent_wakefield.sources:  # TODO: do we ever need multiple resonstors objects in here --> probably not, resonators are defined in the Sources
-                # exclusive OR, only if directionality of current profile and past profile differ,
-                # its actually counter-rotating
-                # first one is always corotating, as it's the one of the current turn
-                is_counter_rotating = (
-                    self._past_profiles_counter_rotation_flag[prof_ind]
-                    ^ self._past_profiles_counter_rotation_flag[0]
-                )
-                self._wake_function_vals[prof_ind] += (
-                    source.get_wake_counter_rotation(
-                        self._wake_function_time[prof_ind]
-                    )
-                    if is_counter_rotating
-                    else source.get_wake(self._wake_function_time[prof_ind])
-                )
-                if need_rotation:
-                    wake_quadrature += (
-                        source.get_wake_counter_rotation_quadrature(
-                            self._wake_function_time[prof_ind]
-                        )
-                        if is_counter_rotating
-                        else source.get_wake_quadrature(
-                            self._wake_function_time[prof_ind]
-                        )
-                    )
             if need_rotation:
-                # Rotate the carried wake by the phase the retuned (ramping)
-                # cavity accrues beyond evaluating it at the current frequency:
-                # delta_phi = integral(omega dt) - omega_now * elapsed. It is
-                # zero with no acceleration (omega constant) and for the current
-                # pass, so single-pass / static behaviour is unchanged.
+                # Rotate the carried wake of the retuned (ramping) resonance
+                # by the phase it accrues beyond evaluating it at the
+                # current frequency: delta_phi = integral(omega dt) -
+                # omega_now * elapsed. It is zero with no acceleration
+                # (omega constant) and for the current pass, so single-pass
+                # / static behaviour is unchanged.
                 delta_phi = (
                     self._phase_clock
                     - self._past_profile_deposit_phase[prof_ind]
@@ -1359,9 +1329,36 @@ class MultiPassResonatorSolver(WakeFieldSolver):
                     self._last_reference_time
                     - self._past_profile_deposit_time[prof_ind]
                 )
-                self._wake_function_vals[prof_ind] = self._wake_function_vals[
-                    prof_ind
-                ] * np.cos(delta_phi) - wake_quadrature * np.sin(delta_phi)
+            # exclusive OR, only if directionality of current profile and
+            # past profile differ, its actually counter-rotating; the first
+            # one is always corotating, as it's the one of the current turn
+            is_counter_rotating = (
+                self._past_profiles_counter_rotation_flag[prof_ind]
+                ^ self._past_profiles_counter_rotation_flag[0]
+            )
+            wake_time = self._wake_function_time[prof_ind]
+            for source_index, source in enumerate(
+                self._parent_wakefield.sources
+            ):
+                wake = (
+                    source.get_wake_counter_rotation(wake_time)
+                    if is_counter_rotating
+                    else source.get_wake(wake_time)
+                )
+                # Only the retuned resonance -- alone in the first source,
+                # checked at init -- rotates; the other sources keep their
+                # constructed frequencies, and their wakes are exact as
+                # evaluated.
+                if need_rotation and source_index == 0:
+                    wake_quadrature = (
+                        source.get_wake_counter_rotation_quadrature(wake_time)
+                        if is_counter_rotating
+                        else source.get_wake_quadrature(wake_time)
+                    )
+                    wake = wake * np.cos(delta_phi) - wake_quadrature * np.sin(
+                        delta_phi
+                    )
+                self._wake_function_vals[prof_ind] += wake
 
     def _update_potential_sources(self, beam: BeamBaseClass) -> None:
         """

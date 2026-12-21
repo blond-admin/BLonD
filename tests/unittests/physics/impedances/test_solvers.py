@@ -5289,34 +5289,65 @@ class TestMultiPassResonatorSolverRetuneToRf(unittest.TestCase):
         station = solver._parent_wakefield._parent_rf_station
         return station.n_track_reference_calls
 
-    def test_retuning_warns_for_multiple_resonance_frequencies(self):
-        """Count modes both within a source and across separate sources."""
-        for separate_sources in (False, True):
-            with self.subTest(separate_sources=separate_sources):
-                solver, wakefield, simulation = self._parts(retune_to_rf=True)
-                if separate_sources:
-                    wakefield.sources = (
-                        *wakefield.sources,
-                        Resonators(
-                            shunt_impedances=[1e6],
-                            center_frequencies=[700e6],
-                            quality_factors=[1e3],
-                        ),
-                    )
-                else:
-                    wakefield.sources = (
-                        Resonators(
-                            shunt_impedances=[1e6, 1e6],
-                            center_frequencies=[500e6, 700e6],
-                            quality_factors=[1e3, 1e3],
-                        ),
-                    )
-                with self.assertWarnsRegex(
-                    UserWarning, "retune_to_rf=True with 2 resonance"
-                ):
-                    solver.on_wakefield_init_simulation(
-                        simulation=simulation, parent_wakefield=wakefield
-                    )
+    def test_retuning_refuses_several_modes_in_the_retuned_source(self):
+        """The retuned resonance must be alone in the first source.
+
+        Only ``sources[0]._center_frequencies[0]`` is retuned, and the
+        phase-clock rotation can only be applied to it if its wake can be
+        evaluated apart from the other modes -- which a ``Resonators``
+        holding several modes does not offer.
+        """
+        solver, wakefield, simulation = self._parts(retune_to_rf=True)
+        wakefield.sources = (
+            Resonators(
+                shunt_impedances=[1e6, 1e6],
+                center_frequencies=[500e6, 700e6],
+                quality_factors=[1e3, 1e3],
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "retune_to_rf"):
+            solver.on_wakefield_init_simulation(
+                simulation=simulation, parent_wakefield=wakefield
+            )
+
+    def test_retuning_rotates_only_the_retuned_mode(self):
+        """A fixed mode beside the retuned one obeys superposition.
+
+        A retuned fundamental and a fixed-frequency mode in separate
+        sources of one solver must induce the same voltage as the two
+        solved separately. Rotating the sum of both by the retuned mode's
+        phase clock gave 0.5 % of the peak on this fixture.
+        """
+        fixed_mode = Resonators(
+            shunt_impedances=np.array([1e6]),
+            center_frequencies=np.array([700e6]),
+            quality_factors=np.array([1e3]),
+        )
+
+        def drive(retune_to_rf, extra_sources=(), replace_sources=None):
+            solver, wakefield, simulation = self._parts(
+                retune_to_rf=retune_to_rf
+            )
+            if replace_sources is not None:
+                wakefield.sources = replace_sources
+            wakefield.sources = (*wakefield.sources, *extra_sources)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                solver.on_wakefield_init_simulation(
+                    simulation=simulation, parent_wakefield=wakefield
+                )
+            return self._drive(solver)
+
+        combined = drive(True, extra_sources=(deepcopy(fixed_mode),))
+        retuned_alone = drive(True)
+        fixed_alone = drive(False, replace_sources=(deepcopy(fixed_mode),))
+        expected = retuned_alone + fixed_alone
+        np.testing.assert_allclose(
+            combined,
+            expected,
+            rtol=0.0,
+            atol=1e-9 * np.max(np.abs(expected)),
+        )
 
     def test_supported_mode_counts_do_not_warn_about_retuning(self):
         """One retuned mode and several fixed modes need no advisory."""
