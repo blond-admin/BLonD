@@ -692,7 +692,13 @@ class InducedVoltageObservationCR(
         if not parent.any_feedback_not_none:
             return parent.calc_gap_voltage_without_feedbacks(profile_grid)
 
-        feedback_grid = parent.cavity_feedback_list[0].profile.hist_x
+        # The first ATTACHED feedback: slot 0 may be empty when only a
+        # higher harmonic carries one, e.g. ``[None, feedback]``.
+        feedback_grid = next(
+            feedback
+            for feedback in parent.cavity_feedback_list
+            if feedback is not None
+        ).profile.hist_x
         gap_voltage = parent.calc_gap_voltage_with_feedbacks()
         if feedback_grid is profile_grid or (
             len(feedback_grid) == len(profile_grid)
@@ -743,16 +749,21 @@ class InducedVoltageObservationCR(
             current_recorded = copy_to_cpu(self._wake_field.induced_voltage)
         except AttributeError:
             return
-        self._induced_voltage.write(current_recorded)
         parent = getattr(self._wake_field, "_parent_rf_station", None)
         if parent is None:
             # Standalone WakeField (not attached as a station's
             # local_wakefield): there is no RF gap voltage to add, so the
             # total is undefined. Record the induced voltage only.
-            self._total_voltage.write(current_recorded)
+            total_voltage = current_recorded
         else:
-            self._total_voltage.write(
-                self._rf_gap_voltage_on_profile_grid(parent) + current_recorded
+            # Both on the host: the gap voltage is a backend array, which
+            # on CUDA cannot be added to the host copy of the induced one.
+            total_voltage = (
+                copy_to_cpu(self._rf_gap_voltage_on_profile_grid(parent))
+                + current_recorded
             )
+        # Written together, so a failure above leaves no row unpaired.
+        self._induced_voltage.write(current_recorded)
+        self._total_voltage.write(total_voltage)
         self._beam_reference_time.write(beam.reference.time)
         self._beam_profile.write(self._wake_field.profile.hist_y)

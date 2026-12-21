@@ -501,6 +501,49 @@ class TestRfBeamCurrentDownsampling(unittest.TestCase):
                 self.assertGreater(np.abs(sum_fine), 0.0)
                 np.testing.assert_allclose(sum_coarse, sum_fine, rtol=1e-9)
 
+    def test_every_fine_bin_lands_in_the_coarse_cell_it_maps_to(self):
+        """
+        Each fine bin's charge goes to the cell its own time rounds to.
+
+        Global conservation (above) cannot see a bin moved one cell late.
+        Here one fine bin at a time carries charge, on both sides of every
+        coarse-cell boundary of the window, and must appear in exactly the
+        cell ``round((t + dT - T / 2) / T)`` names. The old slicing put the
+        last fine bin of each cell into the following one.
+        """
+        profile = StaticProfile.from_rad(
+            np.pi * 1.5, np.pi * 4.5, 48, self.t_rf
+        )
+        hist_x = copy_to_cpu(profile.hist_x)
+        expected_cell = np.round((hist_x - self.t_rf / 2) / self.t_rf).astype(
+            int
+        )
+        boundaries = np.flatnonzero(np.diff(expected_cell))
+        # Both neighbours of every boundary, plus the first and last bin.
+        bins = sorted(
+            {0, len(hist_x) - 1}
+            | set(boundaries.tolist())
+            | set((boundaries + 1).tolist())
+        )
+        self.assertGreater(len(boundaries), 0)
+        for fine_bin in bins:
+            with self.subTest(fine_bin=fine_bin):
+                hist_y = np.zeros(len(hist_x))
+                hist_y[fine_bin] = 1.0
+                profile.hist_y[:] = backend.array(hist_y, dtype=backend.float)
+                profile.hist_y_to_density_factor = 1.0
+                _, charges_coarse = rf_beam_current(
+                    beam=StubBeam(self.intensity),
+                    profile=profile,
+                    omega_c=self.omega_rf,
+                    use_lowpass_filter=False,
+                    dT=0.0,
+                    sampling_time=self.t_rf,
+                    n_points=8,
+                )
+                charged = np.flatnonzero(np.abs(charges_coarse))
+                self.assertEqual(charged.tolist(), [expected_cell[fine_bin]])
+
     def test_lowpass_filter_attenuates_the_fine_current(self):
         """
         The optional low-pass filter changes the demodulated current.
@@ -1323,12 +1366,18 @@ class TestUnifiedRfBeamCurrentMigrationPin(unittest.TestCase):
             complex(-1.71594303215507e-08, 1.8541071115626816e-08),
         )
 
-        # Full recorded coarse grid (8 cells).
+        # Full coarse grid (8 cells), re-recorded after the per-bin
+        # re-binning fix (each fine bin goes to the cell its own time maps
+        # to). The pre-merge path split each cell one fine bin early and
+        # recorded cell 0 = (1.5735508303327867e-205 - 2.74e-206j) and
+        # cell 2 = (1.0237497371457826e-94 - 1.96e-95j): the far tails,
+        # where one boundary bin moved. Cell 1 moved by one ULP (summation
+        # order). The fine grid above is unchanged.
         recorded_coarse = np.array(
             [
-                complex(1.5735508303327867e-205, -2.7422660451546783e-206),
-                complex(-5.859266402363609e-07, 6.272885835455287e-07),
-                complex(1.0237497371457826e-94, -1.9550762315465037e-95),
+                complex(1.4255260490748633e-204, -2.619608455430455e-205),
+                complex(-5.859266402363616e-07, 6.272885835455278e-07),
+                complex(2.358845812284966e-95, -4.729695507330852e-96),
                 0.0 + 0.0j,
                 0.0 + 0.0j,
                 0.0 + 0.0j,

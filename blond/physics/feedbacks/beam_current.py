@@ -418,34 +418,19 @@ def rf_beam_current(
     coarse_center_offset = sampling_time / 2
     ind_fine = np.round((hist_x + dT - coarse_center_offset) / sampling_time)
     ind_fine = np.array(ind_fine, dtype=int)
-    indices = np.where((ind_fine[1:] - ind_fine[:-1]) == 1)[0]
     _check_coarse_index_bounds(ind_fine, charges_fine, n_points)
 
+    # Each fine bin goes to the coarse cell its own time maps to, so every
+    # bin is counted exactly once and in the right cell. Every index is
+    # inside the grid: the guards above bound it on both sides --
+    # check_fits_in_span and the ind_fine[-1] bound reject anything past
+    # the last cell, the negative-index guard anything before the first.
+    # Both matter, because the coarse grid is not periodic: an index out
+    # of either end would wrap instead of accumulating. (The former
+    # slicing at the index steps put the last fine bin of each cell into
+    # the following one, which conserved the total but not the timing.)
     charges_coarse = np.zeros(n_points, dtype=complex)
-    if len(indices) == 0:
-        # single bucket in ind_fine --> all ind_fine identical
-        charges_coarse[ind_fine[0]] = np.sum(charges_fine)
-    else:
-        # Pick total current within one coarse grid
-        charges_coarse[ind_fine[0]] = np.sum(charges_fine[: indices[0]])
-        for i in range(1, len(indices)):
-            # Every write index is inside the grid: the guards above
-            # bound it on both sides -- check_fits_in_span and the
-            # ind_fine[-1] bound reject anything past the last cell, the
-            # negative-index guard anything before the first. Both
-            # matter, because the coarse grid is not periodic: an index
-            # out of either end wraps or overwrites instead of
-            # accumulating.
-            charges_coarse[i + ind_fine[0]] = np.sum(
-                charges_fine[indices[i - 1] : indices[i]]
-            )
-        # Remainder after the last cell boundary. Dropping it would lose
-        # all charge of the profile past that boundary (up to ~half the
-        # bunch), which corrupts the coarse-grid beam loading and
-        # everything propagated from it across turns.
-        charges_coarse[len(indices) + ind_fine[0]] = np.sum(
-            charges_fine[indices[-1] :]
-        )
+    np.add.at(charges_coarse, ind_fine, charges_fine)
 
     if forbid_charge_in_last_coarse_cell:
         # A cell's beam current drives the coarse step that ENDS at its

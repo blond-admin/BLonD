@@ -480,6 +480,80 @@ class TestInducedVoltageObservationCR(BLonDTestCase):
 
         self.assertEqual(len(observation.beam_reference_time), 6)
 
+    def _record_one_passage(self, parent) -> InducedVoltageObservationCR:
+        """Record one passage of an observation on a station layout.
+
+        The induced voltage is 5 V everywhere; the station's RF gap
+        voltage is 100 V without a feedback and 90 V with one, so the
+        total says which branch was taken.
+        """
+        grid = np.linspace(0.0, 1e-9, 16)
+        wake_field = Mock(WakeField)
+        wake_field._profile = Mock(StaticProfile)
+        wake_field._profile.hist_x = grid
+        wake_field.profile = wake_field._profile
+        wake_field.profile.hist_y = np.ones(16)
+        wake_field.induced_voltage = np.full(16, 5.0)
+        wake_field._parent_rf_station = parent
+
+        observation = InducedVoltageObservationCR(
+            each_turn_i=1,
+            folder=callers_relative_path("results/", stacklevel=1),
+            wake_field=wake_field,
+        )
+        observation.on_run_simulation(
+            simulation=_simulation_with([observation]),
+            beam=beam,
+            n_turns=2,
+        )
+        observed_beam = Mock(BeamBaseClass)
+        observed_beam.reference = Mock(ReferenceCoordinates)
+        observed_beam.reference.time = 0.0
+        observed_beam._is_counter_rotating = False
+        # OBS CAV OBS: only the second passage records.
+        observation.track(observed_beam)
+        observation.track(observed_beam)
+        return observation
+
+    def _station(self, feedback_list) -> Mock:
+        grid = np.linspace(0.0, 1e-9, 16)
+        station = Mock()
+        station.cavity_feedback_list = feedback_list
+        station.any_feedback_not_none = any(
+            feedback is not None for feedback in feedback_list
+        )
+        for feedback in feedback_list:
+            if feedback is not None:
+                feedback.profile.hist_x = grid
+        station.calc_gap_voltage_without_feedbacks.side_effect = lambda ts: (
+            np.full(len(ts), 100.0)
+        )
+        station.calc_gap_voltage_with_feedbacks.return_value = np.full(
+            16, 90.0
+        )
+        return station
+
+    def test_total_voltage_with_feedback_on_a_higher_harmonic_only(self):
+        """``[None, feedback]`` is a valid multi-harmonic layout.
+
+        The total voltage must use the attached feedback's grid, not slot
+        0, and write the induced and total rows together.
+        """
+        for feedback_list, expected in (
+            ([None], 105.0),
+            ([Mock()], 95.0),
+            ([None, Mock()], 95.0),
+        ):
+            with self.subTest(slots=len(feedback_list)):
+                observation = self._record_one_passage(
+                    self._station(feedback_list)
+                )
+                self.assertEqual(len(observation.induced_voltage), 1)
+                self.assertEqual(len(observation.total_voltage), 1)
+                np.testing.assert_array_equal(
+                    observation.total_voltage[0], np.full(16, expected)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
