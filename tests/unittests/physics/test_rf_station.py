@@ -30,6 +30,7 @@ from blond.acc_math.analytic.hamilton import (
 )
 from blond.acc_math.analytic.simple_math import (
     _assert_purely_real_or_imaginary,
+    momentum_compaction_factor,
 )
 from blond.acc_math.analytic.synchrotron_radiation.synchrotron_radiation_maths import (
     calculate_energy_loss_per_turn,
@@ -50,6 +51,7 @@ from blond.physics.impedances.base import WakeField
 from blond.physics.profiles_sparse import EquidistantMultiProfile
 from blond.physics.rf_station import (
     MultiHarmonicRFStation,
+    RFStationBaseClass,
     SingleHarmonicRFStation,
 )
 from blond.testing.backend_testing import BLonDTestCase, multi_backend_testcase
@@ -666,10 +668,8 @@ class TestRFStationBaseClass(BLonDTestCase):
 
     def test_with_wakefields(self):
         wf = Mock(WakeField)
-        # The station reads the local wakefield's profile time axis to evaluate
-        # the gap voltage for the interpolated kick, so give the mock a real
-        # time base spanning the (mocked) beam coordinates instead of a bare
-        # Mock (otherwise ``omega_rf * profile.hist_x`` is float * Mock).
+        # A real time base, so the mock stays usable should any code path
+        # read the wakefield's profile.
         wf.profile.hist_x = np.linspace(-2e-6, 2e-6, 64)
         shc = SingleHarmonicRFStation.headless(
             section_index=0,
@@ -1092,15 +1092,14 @@ class TestMultiHarmonicCavity(BLonDTestCase):
         multi_harmonic_cavity.track(self.beam)
         self.assertTrue(delayed_kick_mock.register.called)
 
-    def test_local_wakefield_uses_the_interpolated_kick(self):
-        """A local wakefield selects the interpolated kick, as on SingleHarmonic.
+    def test_local_wakefield_keeps_the_exact_kick(self):
+        """A local wakefield does not switch the RF kick to interpolation.
 
-        ``SingleHarmonicRFStation`` routes a station carrying a local
-        wakefield through ``_track_interp`` -- the profile the wakefield
-        already maintains makes the interpolated kick cheaper than one
-        ``sin`` per macroparticle.  The multi-harmonic station has to make
-        the same choice: otherwise the identical lattice tracks through a
-        different kick path depending only on how the RF was declared.
+        Without a cavity feedback or a delayed kick, the station applies the
+        exact kick whether or not it carries a local wakefield, as on
+        ``blonder``: interpolating the RF voltage on the wake's profile adds
+        an interpolation error, gives no RF voltage outside the profile
+        window, and treats a gapped multi-bunch profile as uniform.
         """
         wakefield = Mock()
         wakefield.profile = Mock(spec=StaticProfile)
@@ -1126,12 +1125,8 @@ class TestMultiHarmonicCavity(BLonDTestCase):
         ):
             cavity.track(self.beam)
 
-        interp.assert_called_once()
-        no_interp.assert_not_called()
-        # The wakefield's own grid is what the kick is interpolated on.
-        np.testing.assert_array_equal(
-            interp.call_args.kwargs["time_axis"], wakefield.profile.hist_x
-        )
+        no_interp.assert_called_once()
+        interp.assert_not_called()
 
     def test_delayed_kick_with_feedback(self):
         delayed_kick_mock = Mock(PooledInterpolationKick)
@@ -1677,15 +1672,14 @@ class TestSingleHarmonicRFStation(BLonDTestCase):
     def test_interpolated_kick_warns_once_outside_the_profile(self):
         """Particles outside the interpolation window must be reported.
 
-        ``kick_interpolated`` only kicks a particle whose bin index lands in
-        ``[0, n_slices - 1)``.  Everything outside that window is skipped --
-        and because ``acceleration_kick`` is folded into the same per-bin
-        term, such a particle receives neither the RF voltage nor the
-        design energy gain, so it silently decouples from the ramp.  That
-        behaviour is deliberate (the exact kick is only available on the
-        non-interpolated path), but it must not be silent: the station warns
-        the first time it happens, once, naming how many particles are
-        affected.
+        ``kick_interpolated`` only interpolates the RF voltage for a particle
+        whose bin index lands in ``[0, n_slices - 1)``.  A particle outside
+        that window still receives ``acceleration_kick``, but no RF voltage,
+        so it falls behind the moving reference by the design energy gain
+        each turn.  That behaviour is deliberate (the exact kick is only
+        available on the non-interpolated path), but it must not be silent:
+        the station warns the first time it happens, once, naming how many
+        particles are affected.
         """
         # The fixture's beam spans dt = -1e-6 .. +1e-6 s.  A window that
         # covers only the positive half leaves half the beam outside.
@@ -2032,6 +2026,209 @@ class TestSingleHarmonicRFStation(BLonDTestCase):
             }
         )
         self.assertEqual(sympy.simplify(resubstituted - ham_num), 0)
+
+
+class _ProfileOnlyWakeField:
+    """Stand-in for a ``WakeField`` that only carries a profile.
+
+    The kick path a station takes must not depend on the wake it carries,
+    so a wake that induces nothing isolates the RF kick.
+    """
+
+    def __init__(self, profile: StaticProfile) -> None:
+        self.profile = profile
+
+    def track(self, beam: BeamBaseClass) -> None:
+        """Induce nothing."""
+
+
+class TestStationKickMatchesBlonder(BLonDTestCase):
+    """Behaviour of plain RF stations that ``blonder`` defines.
+
+    Three changes the mucol feedback branch made to stations that carry no
+    cavity feedback, each pinned here against the behaviour ``blonder``
+    has: the kick of a station with a local wakefield, the phase slip of a
+    ``delta_omega_rf`` configured before the run, and what the
+    interpolation-window warning says.
+    """
+
+    harmonic = 4620
+    circumference = 6911.5
+    voltage = 4.5e6
+
+    def _t_rf(self) -> float:
+        return self.circumference / c0 / self.harmonic
+
+    def _beam(self, dt: NumpyArray) -> Beam:
+        beam = Beam(intensity=1e9, particle_type=proton)
+        beam.setup_beam(
+            dt=dt.copy(),
+            dE=np.zeros_like(dt),
+            reference_time=0.0,
+            reference_total_energy=450e9,
+        )
+        return beam
+
+    def _kick(self, station: RFStationBaseClass, dt: NumpyArray) -> NumpyArray:
+        beam = self._beam(dt)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            station.track(beam)
+        return copy_to_cpu(beam.read_partial_dE())
+
+    def _single(self, local_wakefield=None) -> SingleHarmonicRFStation:
+        return SingleHarmonicRFStation.headless(
+            section_index=0,
+            voltage=self.voltage,
+            phi_rf=0.0,
+            harmonic=self.harmonic,
+            circumference=self.circumference,
+            beam_reference_beta=1.0,
+            local_wakefield=local_wakefield,
+        )
+
+    def _multi(self, local_wakefield=None) -> MultiHarmonicRFStation:
+        return MultiHarmonicRFStation.headless(
+            section_index=0,
+            voltage=np.array([self.voltage, 0.3 * self.voltage]),
+            phi_rf=np.array([0.0, 0.2]),
+            harmonic=np.array([self.harmonic, 2 * self.harmonic]),
+            main_harmonic_idx=0,
+            circumference=self.circumference,
+            beam_reference_beta=1.0,
+            local_wakefield=local_wakefield,
+            cavity_feedback=None,
+            delayed_kick=None,
+            delayed_kick_time_axis=None,
+        )
+
+    def test_local_wakefield_does_not_change_the_rf_kick(self) -> None:
+        """A local wakefield leaves the RF kick exact, as on ``blonder``.
+
+        The wake's profile is coarse (16 bins per RF period) and covers
+        only the middle half of the bucket: an interpolated kick on it
+        would be off by a few 1e-3 V inside and give no RF voltage at all
+        outside, while the exact kick has no window.
+        """
+        t_rf = self._t_rf()
+        dt = np.linspace(0.02 * t_rf, 0.98 * t_rf, 201)
+        profile = StaticProfile(
+            cut_left=0.25 * t_rf, cut_right=0.75 * t_rf, n_bins=8
+        )
+        for build in (self._single, self._multi):
+            with self.subTest(station=build.__name__):
+                exact = self._kick(build(), dt)
+                with_wake = self._kick(
+                    build(_ProfileOnlyWakeField(profile)), dt
+                )
+                np.testing.assert_allclose(
+                    with_wake, exact, rtol=0.0, atol=1e-9 * self.voltage
+                )
+
+    def _slip_per_kick(self, station: RFStationBaseClass) -> NumpyArray:
+        """``delta_phi_rf`` each turn's kick uses, in units of one turn."""
+        momentum = 7e9
+        delta_omega = 2e3
+        ring = Ring(circumference=2 * np.pi * 100)
+        cycle = MagneticCyclePerTurn(
+            value_init=momentum,
+            values_after_turn=np.full(8, momentum),
+            reference_particle=proton,
+        )
+        drift = DriftSimple(
+            orbit_length=ring.circumference,
+            momentum_compaction_factor=momentum_compaction_factor(6.2),
+        )
+        ring.add_elements((station, drift), reorder=False, section_index=0)
+        simulation = Simulation(ring=ring, magnetic_cycle=cycle)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            station.delta_omega_rf = (
+                delta_omega
+                if isinstance(station, SingleHarmonicRFStation)
+                else np.array([delta_omega, 2 * delta_omega])
+            )
+        beam = Beam(intensity=1e9, particle_type=proton)
+        beam.setup_beam(dt=np.array([1e-8, 2e-8]), dE=np.zeros(2))
+        beta = momentum / np.hypot(momentum, proton.mass)
+        revolution_period = ring.circumference / (beta * c0)
+
+        slips = []
+
+        def record(simulation: Simulation, beam: BeamBaseClass) -> None:
+            slips.append(np.atleast_1d(np.array(station.delta_phi_rf))[0])
+
+        simulation.run_simulation(
+            beams=(beam,),
+            n_turns=6,
+            show_progressbar=False,
+            callbacks=[record],
+        )
+        return np.array(slips) / (delta_omega * revolution_period)
+
+    def test_preset_frequency_offset_slips_one_turn_per_turn(self) -> None:
+        """A ``delta_omega_rf`` set before the run acts from the first turn.
+
+        The RF phase of the kick at turn ``n`` is ``delta_omega_rf`` times
+        the time elapsed since the first passage, ``n`` revolutions -- the
+        ``[0, 1, 2, ...]`` that ``blonder`` gives. Arming the phase-slip
+        clock only at the first passage lost the first revolution for
+        good: ``[0, 0, 1, 2, ...]``, a permanent phase offset.
+        """
+        for station in (
+            SingleHarmonicRFStation(harmonic=8, voltage=200e3, phi_rf=0.0),
+            MultiHarmonicRFStation(
+                harmonic=np.array([8, 16]),
+                voltage=np.array([200e3, 50e3]),
+                phi_rf=np.array([0.0, 0.0]),
+                n_harmonics=2,
+                main_harmonic_idx=0,
+            ),
+        ):
+            with self.subTest(station=type(station).__name__):
+                np.testing.assert_allclose(
+                    self._slip_per_kick(station),
+                    np.arange(6, dtype=float),
+                    rtol=0.0,
+                    atol=1e-9,
+                )
+
+    def test_window_warning_says_what_happens_outside(self) -> None:
+        """The warning describes what the kernels do outside the window.
+
+        Every backend applies ``acceleration_kick`` to a particle outside
+        the window and only skips the RF voltage, so such a particle falls
+        behind the moving reference by the design energy gain each turn --
+        it is not "handed the design energy gain for free".
+        """
+        t_rf = self._t_rf()
+        reference_energy_change = 5e4
+        time_axis = np.linspace(0.25 * t_rf, 0.75 * t_rf, 16)
+        station = self._single()
+        beam = self._beam(np.array([0.1 * t_rf, 0.5 * t_rf]))
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            station._track_interp(
+                beam=beam,
+                reference_energy_change=reference_energy_change,
+                time_axis=time_axis,
+                voltage=np.zeros_like(time_axis),
+            )
+        dE = copy_to_cpu(beam.read_partial_dE())
+        # The particle outside got the acceleration term, nothing else.
+        self.assertAlmostEqual(dE[0], -reference_energy_change, places=6)
+
+        (message,) = (
+            str(entry.message)
+            for entry in caught
+            if "outside the interpolation window" in str(entry.message)
+        )
+        self.assertNotIn(
+            "neither the RF voltage nor the acceleration", message
+        )
+        self.assertNotIn("for free", message)
+        self.assertIn("fall behind", message)
 
 
 class TestCavityFeedbackSparseProfileIntegration(BLonDTestCase):

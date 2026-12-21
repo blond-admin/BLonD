@@ -416,6 +416,12 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         # clock have to follow every passage while the offset is still zero.
         self._beam_feedback_in_simulation: bool = False
 
+        # Whether delta_omega_rf was already nonzero when the run started.
+        # Such an offset has acted for the revolution before the first
+        # passage too, so the phase-slip clock is armed one revolution
+        # before it (see _arm_phase_slip_clock_for_preset_offset).
+        self._delta_omega_rf_preset: bool = False
+
         self.voltage: NumpyArray | float | None = None
         """Voltage/s, in [V]."""
         self.harmonic: NumpyArray | float | None = None
@@ -708,6 +714,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         super().on_run_simulation(simulation, beam, n_turns, **kwargs)
         self._update_n_rf_stations_in_ring(simulation)
         self._update_beam_feedback_presence(simulation)
+        self._delta_omega_rf_preset = bool(np.any(self.delta_omega_rf != 0))
 
     def _refuse_probe_beam_through_cavity_feedback(
         self, beam: BeamBaseClass
@@ -1365,6 +1372,8 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         """
         # Before the beam, the schedules or any feedback are touched.
         self._refuse_probe_beam_through_cavity_feedback(beam=beam)
+        # Before the cavity feedback reads the clock below.
+        self._arm_phase_slip_clock_for_preset_offset(beam=beam)
         super()._track(beam=beam)
 
         # Correction from cavity loop (which also clocks the station's
@@ -1446,19 +1455,17 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
 
         Notes
         -----
-        ``kick_interpolated`` only kicks a particle whose bin index lands in
-        ``[0, n_slices - 1)``. A particle outside that window is skipped
-        entirely, and because ``acceleration_kick`` is folded into the same
-        per-bin term it loses the RF voltage AND the reference bookkeeping
-        in one go.
+        ``kick_interpolated`` only interpolates the RF voltage for a particle
+        whose bin index lands in ``[0, n_slices - 1)``. A particle outside
+        that window still receives ``acceleration_kick`` (every backend
+        applies it to the whole beam) but no RF voltage.
 
         Mind the direction: ``dE`` is a deviation from the moving
         reference and the kick applies ``V sin(...) -
-        reference_energy_change``. Skipping it leaves ``dE`` unchanged, so
-        the particle's ABSOLUTE energy follows the reference exactly -- it
-        is handed the design energy gain for free, with no RF voltage, and
-        its ``dt`` coasts. It does not fall behind the ramp; it rides it
-        without paying. Either way its trajectory past that point is not
+        reference_energy_change``. Without the RF term such a particle's
+        ``dE`` drops by the design energy gain on every passage: its
+        absolute energy stays where it was while the reference moves on,
+        so it falls behind the ramp. Its trajectory past that point is not
         physical, so statistics computed over it are model artefacts.
 
         The exact (non-interpolated) kick has no window and applies both
@@ -1498,19 +1505,52 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
             f"{outside} of {beam.common_array_size} macroparticles are "
             f"outside the interpolation window "
             f"[{window_start:.6e}, {window_stop:.6e}) s of the RF station "
-            f"in section {self.section_index}. The interpolated kick skips "
-            "them entirely: they receive neither the RF voltage nor the "
-            "acceleration term. Because dE is a deviation from the moving "
-            "reference, that leaves their dE frozen -- they follow the "
-            "reference energy exactly, i.e. they are handed the design "
-            "energy gain for free while their dt coasts. Their subsequent "
-            "trajectories are model artefacts, so any statistic computed "
-            "over them (RMS bunch length, energy spread, emittance) is "
-            "not physical. Widen the profile window if those particles "
-            "matter; a station with no cavity feedback, delayed kick or "
-            "local wakefield takes the exact kick, which has no window. "
+            f"in section {self.section_index}. The interpolated kick gives "
+            "them no RF voltage, only the acceleration term: because dE is "
+            "a deviation from the moving reference, their dE drops by the "
+            "design energy gain on every passage, so they fall behind the "
+            "ramp. Their subsequent trajectories are model artefacts, so "
+            "any statistic computed over them (RMS bunch length, energy "
+            "spread, emittance) is not physical. Widen the profile window "
+            "if those particles matter; a station with no cavity feedback "
+            "and no delayed kick takes the exact kick, which has no window. "
             "Reported once per RF station.",
             stacklevel=3,
+        )
+
+    def _arm_phase_slip_clock_for_preset_offset(
+        self, beam: BeamBaseClass
+    ) -> None:
+        """
+        Arm the phase-slip clock one revolution before the first passage.
+
+        Only for a ``delta_omega_rf`` that was already nonzero when the run
+        started. That offset has acted for the revolution before the first
+        passage as well, so the clock starts one revolution period earlier,
+        and the slip of the first revolution is counted: the kick of turn
+        ``n`` then slips by ``n`` revolutions, as on ``blonder``. Arming the
+        clock at the first passage instead lost that revolution for the
+        whole run.
+
+        An offset that is still zero at run start -- the case of a beam
+        feedback switching it on -- leaves the clock to be armed at the
+        first passage as before, so a beam-feedback run is unchanged.
+
+        Parameters
+        ----------
+        beam
+            Beam about to be tracked; its reference gives the passage time
+            and the revolution period.
+        """
+        if (
+            not self._delta_omega_rf_preset
+            or self._last_reference_time_phase_slip is not None
+            or self._ring is None
+        ):
+            return
+        revolution_period = self._ring.circumference / beam.reference.velocity
+        self._last_reference_time_phase_slip = (
+            beam.reference.time - revolution_period
         )
 
     def _update_delta_phi_rf_from_beam_feedback(
@@ -1537,10 +1577,11 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         blond2-era convention the mucol carrier-slip machinery is built
         on). The accumulated offset
         is copied into ``delta_phi_rf`` at the start of the *next* turn's
-        ``_track``. The first passage only initialises the clock: no
-        revolution has elapsed yet, so there is no slip to add (matching the
-        former behaviour, where ``delta_omega_rf`` is still zero at that
-        point in practice). The clock also advances while
+        ``_track``. Without an earlier tick the first passage only
+        initialises the clock. An offset that was already nonzero at run
+        start gets that earlier tick, one revolution before the first
+        passage, from ``_arm_phase_slip_clock_for_preset_offset``, so its
+        first revolution is counted. The clock also advances while
         ``delta_omega_rf == 0``, so an offset switched on later accumulates
         only from the most recent passage. The caller (``_track``) only
         invokes this when a beam feedback exists in the simulation or the
@@ -1981,16 +2022,12 @@ class SingleHarmonicRFStation(
                     time_axis=time_axis,
                     voltage=voltage,
                 )
-            elif self._local_wakefield is not None:
-                time_axis = self._local_wakefield.profile.hist_x
-                voltage = self.calc_gap_voltage_without_feedbacks(ts=time_axis)
-                self._track_interp(
-                    beam=beam,
-                    reference_energy_change=reference_energy_change,
-                    time_axis=time_axis,
-                    voltage=voltage,
-                )
             else:
+                # Also with a local wakefield: the RF kick stays exact.
+                # Interpolating it on the wake's profile would add an
+                # interpolation error, give no RF voltage outside the
+                # profile window, and need the sparse-kick metadata on a
+                # gapped multi-bunch profile.
                 self._track_no_interp(
                     beam=beam,
                     reference_energy_change=reference_energy_change,
@@ -2632,25 +2669,9 @@ class MultiHarmonicRFStation(
                     time_axis=time_axis,
                     voltage=voltage,
                 )
-            elif self._local_wakefield is not None:
-                # Same choice as SingleHarmonicRFStation: the wakefield
-                # already maintains a profile, so interpolating the RF
-                # voltage on its grid is cheaper than one sin() per
-                # macroparticle. Mirrored here so that the identical
-                # lattice does not track through a different kick path
-                # depending only on how the RF was declared. Note the
-                # interpolated kick has a window the exact kick does not --
-                # particles outside it are skipped, which
-                # _warn_once_if_beam_leaves_interpolation_window reports.
-                time_axis = self._local_wakefield.profile.hist_x
-                voltage = self.calc_gap_voltage_without_feedbacks(ts=time_axis)
-                self._track_interp(
-                    beam=beam,
-                    reference_energy_change=reference_energy_change,
-                    time_axis=time_axis,
-                    voltage=voltage,
-                )
             else:
+                # Also with a local wakefield: the RF kick stays exact, as
+                # on SingleHarmonicRFStation.
                 self._track_no_interp(
                     beam=beam, reference_energy_change=reference_energy_change
                 )

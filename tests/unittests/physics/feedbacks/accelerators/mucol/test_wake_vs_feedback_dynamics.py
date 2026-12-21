@@ -34,7 +34,9 @@ beam-induced voltage is produced:
   -- its gap voltage bundles the design reconstruction and the beam loading.
 
 Both rings apply the design kick via ``kick_interpolated`` on the *same* profile
-grid, so with the beam removed they coincide to machine precision
+grid -- ring A through ``_InterpolatedDesignKickStation``, since a plain
+station with a local wakefield applies the exact kick -- so with the beam
+removed they coincide to machine precision
 (``test_design_kicks_are_identical_without_beam`` pins ~1e-11): the design part
 is not a free parameter, so every beam-loaded difference is genuinely the
 induced-voltage physics -- the analogue of the energy-gain test's
@@ -147,6 +149,28 @@ def _bunch_moments(dt: np.ndarray, dE: np.ndarray) -> dict:
     }
 
 
+class _InterpolatedDesignKickStation(SingleHarmonicRFStation):
+    """Station whose design kick is interpolated on its wake's profile grid.
+
+    A plain station with a local wakefield applies the exact RF kick, while
+    a cavity-feedback station interpolates its gap voltage on the feedback's
+    profile grid. Comparing the two would mix the induced-voltage models
+    this test compares with the interpolation error and profile window of
+    the feedback ring's kick (a few per cent here: ~3 % of the bunch leaves
+    the window). This twin interpolates its design voltage on the same grid,
+    so the design kicks of the two rings agree to machine precision.
+    """
+
+    def _track_no_interp(self, beam, reference_energy_change: float) -> None:
+        time_axis = self._local_wakefield.profile.hist_x
+        self._track_interp(
+            beam=beam,
+            reference_energy_change=reference_energy_change,
+            time_axis=time_axis,
+            voltage=self.calc_gap_voltage_without_feedbacks(ts=time_axis),
+        )
+
+
 class TestWakeVsFeedbackDynamics(unittest.TestCase):
     """
     Multi-turn self-consistent bunch dynamics: wake twin vs feedback twin.
@@ -243,7 +267,7 @@ class TestWakeVsFeedbackDynamics(unittest.TestCase):
                 ),
                 profile=profile,
             )
-            rf = SingleHarmonicRFStation(
+            rf = _InterpolatedDesignKickStation(
                 voltage=cls.V_DESIGN,
                 phi_rf=0.0,
                 harmonic=cls.HARMONIC,
