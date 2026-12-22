@@ -1304,5 +1304,44 @@ class TestBackfillWalkDirectionConsistency(BLonDTestCase):
                 )
 
 
+class TestAsymmetricLayoutNamesTheCause(BLonDTestCase):
+    """Two beams on a layout not mirror-symmetric about the ring start.
+
+    Unequal drifts on the two sides of each station (0.3 / 0.7 of a
+    section) make the backfill walk overshoot the counter-rotating beam's
+    arrival, and the run stops on an empty coarse segment. The messages
+    must point at the layout, not only at ``n_rf_periods_per_coarse_grid``.
+    """
+
+    def test_the_messages_name_the_layout(self):
+        n_sections = 2
+        harmonic, _ = _base()._calc_multiturn_harmonic_and_t_rf(n_sections)
+        fraction = round(0.3 * harmonic / n_sections) / (harmonic / n_sections)
+        original = DriftSimple
+        count = {"drifts": 0}
+
+        def unequal_drift(orbit_length, **kwargs):
+            share = fraction if count["drifts"] % 2 == 0 else 1 - fraction
+            count["drifts"] += 1
+            return original(orbit_length=2 * orbit_length * share, **kwargs)
+
+        with mock.patch(f"{__name__}.DriftSimple", unequal_drift):
+            sim, beams, _ = _build_two_beam_simulation(
+                n_sections, "fb", n_turns=3
+            )
+        messages = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                sim.run_simulation(beams, n_turns=3, show_progressbar=False)
+            except ValueError as error:
+                messages.append(str(error))
+        messages += [str(entry.message) for entry in caught]
+        self.assertTrue(
+            any("mirror-symmetric" in message for message in messages),
+            [message[:120] for message in messages],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
