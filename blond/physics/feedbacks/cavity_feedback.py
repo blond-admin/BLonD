@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from blond.core.backends.backend import backend
 from blond.core.base import AltersReference
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
 from blond.core.ring.helpers import requires
@@ -266,8 +267,8 @@ class IQCavityFeedbackBase(LocalFeedback):
         FRAME: natively anchored to the piecewise DESIGN clock -- the
         generator current is injected as a constant per segment at each
         segment's own design frequency, which *are* samples of the design
-        program, so this component carries neither the kick-clock slip
-        nor the multi-section registration phase. It is rotated into the
+        program, so this component does not carry the multi-section
+        registration phase. It is rotated into the
         demodulation frame only when the sum above is composed. Stays
         identically zero while the generator current is zero and no
         initial/pre-fill voltage was given.
@@ -282,8 +283,8 @@ class IQCavityFeedbackBase(LocalFeedback):
 
         FRAME: the demodulation frame -- deposits enter through the
         demodulated beam current (whose ``carrier_phase_offset``
-        subtracted the accumulated actual-RF slip and the registration
-        phase) and the readout adds the identical total back, closing
+        subtracted the station phase and the registration phase) and the
+        readout adds the identical total back, closing
         the chain for every carried deposit exactly as before the split.
         With nothing driving the generator (see above) this component
         IS the former single state, bit-for-bit.
@@ -293,7 +294,8 @@ class IQCavityFeedbackBase(LocalFeedback):
 
         GRID: fine -- the profile grid (``profile.n_bins`` entries at
         ``profile.hist_x``), integrated by ``cavity_response_fine`` from
-        the first forward coarse cell's initial condition.
+        the coarse state at the centre BEFORE the forward span, propagated
+        beam-free to ``profile.cut_left``.
 
         INDEX ORIGIN: profile-bin local (bunch-local time), like the fine
         beam current above.
@@ -503,40 +505,33 @@ class IQCavityFeedbackBase(LocalFeedback):
         else:
             return self._parent_rf_station.harmonic[self.harmonic_index]
 
-    @property
-    def delta_omega_rf(self) -> float:
+    def _refuse_rf_frequency_offset(self) -> None:
         """
-        Frequency deviation of the main harmonic of the parent cavity at harmonic_index.
+        Refuse an RF-frequency offset on the parent station.
 
-        Returns
-        -------
-        delta_omega_rf
-            Frequency deviation of the main harmonic of the parent cavity at harmonic_index.
+        This feedback anchors its envelope frames to the design RF, and a
+        global frequency loop is incompatible with the MuCol architecture,
+        so the station's ``delta_omega_rf`` at this feedback's harmonic
+        must stay exactly zero. Checked at run start and at every passage,
+        which also catches an offset written during the run.
+
+        Raises
+        ------
+        NotImplementedError
+            If the parent station's ``delta_omega_rf`` is not zero at this
+            feedback's harmonic.
         """
-        return self._resolve_main_harmonic(
-            self._parent_rf_station.delta_omega_rf
-        )
-
-    @property
-    def delta_phi_rf(self) -> float:
-        """
-        Accumulated RF phase slip of the parent cavity at harmonic_index.
-
-        The parent station's kick clock: the phase slip
-        ``int delta_omega_rf dt`` accumulated since the first passage
-        (see ``RFStationBaseClass._update_delta_phi_rf_from_beam_feedback``).
-        ``0.0`` before the first passage and whenever no RF-frequency offset
-        ever acted.
-
-        Returns
-        -------
-        delta_phi_rf
-            Accumulated RF phase slip of the parent cavity at harmonic_index.
-        """
-        value = self._parent_rf_station.delta_phi_rf
-        if value is None:
-            return 0.0
-        return self._resolve_main_harmonic(value)
+        offset = self._parent_rf_station.delta_omega_rf
+        if offset is None:
+            return
+        offset = self._resolve_main_harmonic(offset)
+        if offset != 0.0:
+            raise NotImplementedError(
+                "IQCavityFeedbackCoarseGrid does not support an RF-frequency "
+                f"offset: the parent station has delta_omega_rf = {offset} "
+                "rad/s. The feedback runs on the design RF; leave "
+                "delta_omega_rf at zero (no global frequency loop)."
+            )
 
     @property
     def phi_rf_loop(self) -> float:
@@ -545,9 +540,9 @@ class IQCavityFeedbackBase(LocalFeedback):
 
         The offset a
         :class:`~blond.physics.feedbacks.station_phase_loop.StationPhaseLoop`
-        writes into the station's actual RF phase. A phase STEP, not a
-        frequency slip: it enters the station clock the frame rotations
-        use (``delta_phi_rf + phi_rf_loop``), and where it changes from
+        writes into the station's RF phase. A phase STEP: it is
+        the station clock the frame rotations use, and where it changes
+        from
         one coarse cell to the next the carried beam-sourced envelope is
         counter-rotated by the change (``_update_frame_rotations``, the
         per-cell beam step rotations). Exactly ``0.0`` without such a
@@ -559,6 +554,24 @@ class IQCavityFeedbackBase(LocalFeedback):
             The parent station's current offset [rad].
         """
         return float(self._parent_rf_station.phi_rf_loop)
+
+    @property
+    def phi_rf_design(self) -> float:
+        """
+        Design RF phase of the parent cavity at harmonic_index.
+
+        A change between two passages moves the RF reference like a
+        phase-loop step, and the carried beam-sourced envelope is
+        counter-rotated by it (``_update_frame_rotations``).
+
+        Returns
+        -------
+        phi_rf_design
+            The parent station's design phase [rad].
+        """
+        return float(
+            self._resolve_main_harmonic(self._parent_rf_station.phi_rf_design)
+        )
 
     @property
     def omega_rf_design(self) -> float:
@@ -613,15 +626,13 @@ class IQCavityFeedbackBase(LocalFeedback):
     @property
     def sampling_time_coarse(self) -> float:
         """
-        Coarse step evaluated on the actual RF frequency [s].
+        Coarse step evaluated on the RF frequency [s].
 
-        ``n_rf_periods_per_coarse_grid`` periods of ``omega_rf``, the actual
-        (offset) RF frequency. Note this is *not* the step the coarse grid is
-        built with: the grid is generated on the design clock,
-        ``2 * pi / omega_rf_design`` (see ``rf_center_grid``), so with a
-        non-zero ``delta_omega_rf`` the two differ by the relative offset
-        ``delta_omega_rf / omega_rf``. Do not use this value to build grid
-        geometry -- take the step from the design frequency instead.
+        ``n_rf_periods_per_coarse_grid`` periods of ``omega_rf``. The grid
+        itself is generated on the design clock,
+        ``2 * pi / omega_rf_design`` (see ``rf_center_grid``); the two
+        agree because the feedback refuses an RF-frequency offset. Take
+        grid geometry from the design frequency, not from this value.
 
         No tracking code reads it. Its one consumer, the forward-Euler
         step-size check, was removed with the Euler coarse step on
@@ -631,7 +642,7 @@ class IQCavityFeedbackBase(LocalFeedback):
         Returns
         -------
         sampling_time_coarse
-            Coarse step on the actual RF frequency [s].
+            Coarse step on the RF frequency [s].
         """
         return self.n_rf_periods_per_coarse_grid * 2 * np.pi / self.omega_rf
 
@@ -699,19 +710,17 @@ class IQCavityFeedbackCoarseGrid(
     (``track_reference``) and build the interpolated kick out of those two
     arrays (``calc_gap_voltage_with_feedbacks``). So the
     antenna voltage computed during a passage shapes THAT SAME passage's
-    kick, not the next one's -- the loop is closed within the turn. The
-    one quantity deliberately left a step behind is the station's kick
-    clock ``delta_phi_rf``, accumulated at the *end* of the station track,
-    which is precisely why the demodulation has to add the live tail
-    ``_carrier_slip_gap`` on top of it (see the RF-frequency offset note
-    below).
+    kick, not the next one's -- the loop is closed within the turn.
 
     Parameters
     ----------
     profile
         Static profile the feedback should act on.
     R_over_Q
-        Geometric shunt impedance of the cavity.
+        R/Q of one whole (multi-cell) cavity, not of one cell, in the circuit
+        convention ``V^2 / (2 omega U)``: half the linac value, so a nine-cell
+        TESLA cavity is 518, not 1036 Ohm -- the
+        convention of ``Resonators``.
     Q_L
         Loaded quality factor of the cavity.
     generator_current_bias
@@ -728,9 +737,14 @@ class IQCavityFeedbackCoarseGrid(
         ``>= 1`` places one coarse point every ``n`` RF periods (the standard
         mode). A fractional value in ``(0, 1)`` is the *sub-stepping* mode:
         several coarse points per RF period (see Notes). Default is 1.
-    delta_omega
-        Cavity detuning in [rad/s]. Applied to the cavity response as a
-        per-step phase rotation, but *not* to the coarse-grid spacing (see
+    delta_omega_cavity_resonance
+        Cavity detuning ``omega_res - omega_rf`` in [rad/s]; positive means
+        the resonance is above the RF, and the free envelope then rotates
+        as ``exp(+i delta_omega_cavity_resonance t)``. It is held
+        relative to the moving RF frequency, i.e. a perfect tuner: under a
+        ramp the resonance follows the RF. (A fixed-tune cavity on a ramp
+        needs ``delta_omega_cavity_resonance`` reprogrammed.) Applied to the cavity response as a per-step phase
+        rotation, but *not* to the coarse-grid spacing (see
         Notes). Default is 0.
     second_order_fine_grid_solver_enable
         If True, integrate the fine-grid cavity response with the second-order
@@ -812,8 +826,8 @@ class IQCavityFeedbackCoarseGrid(
     **The coarse grid (** ``_rf_centers`` **).** Everything this class
     computes is indexed by this one array: the coarse antenna voltage, the
     coarse generator current and the forward beam current are all sampled
-    on it, and the fine (profile) grid is seeded from its first forward
-    entry. It has two properties that a reader will not guess from the
+    on it, and the fine (profile) grid is seeded from the entry before
+    its forward span, propagated beam-free to the window start. It has two properties that a reader will not guess from the
     array itself, and they are independent of one another.
 
     *Segment-local times, hence NOT globally monotonic.* One passage's
@@ -835,9 +849,8 @@ class IQCavityFeedbackCoarseGrid(
     sits at the same RF phase -- the falling-edge zero of
     ``sin(omega t)``, half an RF period into the bucket -- laid out on the
     DESIGN clock (``calc_omega_rf_design``). Station phases never move
-    that seed: ``phi_rf_design`` and the accumulated ``delta_omega_rf``
-    kick-clock slip enter only as demodulation/readout phases, never as
-    grid geometry. The step, however, is
+    that seed: ``phi_rf_design`` and the phase-loop offset enter only as
+    demodulation/readout phases, never as grid geometry. The step, however, is
     ``n_rf_periods_per_coarse_grid * t_rf`` with the *design* ``t_rf`` OF
     THAT SEGMENT, and that period changes from segment to segment and
     from turn to turn under acceleration. Measured on a two-section
@@ -883,28 +896,17 @@ class IQCavityFeedbackCoarseGrid(
     ``_assert_demodulation_frame_aligned`` accepts once the beam loading is
     observable.
 
-    **RF-frequency offset.** The coarse-grid geometry (spacing, tiling,
-    residuals) *and* the beam-current demodulation carrier both stay on the
-    *design* RF clock under a station RF-frequency offset ``delta_omega_rf``
-    (see ``forward_segment_omega_design``); the offset enters only as an
-    explicit phase. Concretely, the beam current is demodulated at the design
-    carrier ``forward_segment_omega_design`` and rotated by the accumulated
-    slip ``int delta_omega_rf dt`` -- the parent station's kick clock
-    ``delta_phi_rf`` plus its live end-of-track tail -- carried as a constant
-    ``carrier_phase_offset``. The readout applies the identical total (the
-    station clock via ``phi_rf``, the tail via ``phase_correction``), so the
-    inter-turn slip cancels and the demod/readout chain closes for every
-    carried deposit. The only residual is the intra-window mismatch
-    ``delta_omega_rf * hist_x`` between the design demodulation carrier and
-    the actual RF; ``hist_x`` is the bunch-local profile time (order
-    ``t_rf``, reset each turn), so this term is bounded to ~1e-6 rad and does
-    not accumulate -- validated at the discretization floor against the
-    retuning convolution (``test_multiturn_delta_omega_rf_*``). Everything
-    reduces bit-identically to the undetuned behaviour when
-    ``delta_omega_rf == 0``. Note this is the RF *frequency* offset of the
-    parent station, distinct from the ``delta_omega`` constructor argument
-    above (the cavity *resonance* detuning), which enters the cavity response
-    as a per-step phase rotation and does not move the grid.
+    **RF-frequency offset: not supported.** The coarse grid, the
+    beam-current demodulation carrier and the generator drive all run on
+    the *design* RF clock (see ``forward_segment_omega_design``). A station
+    RF-frequency offset ``delta_omega_rf`` (a global frequency loop) is
+    incompatible with the MuCol architecture, so the feedback refuses one
+    other than zero, at run start and at every passage
+    (``_refuse_rf_frequency_offset``). Note this is the RF *frequency*
+    offset of the parent station, distinct from the
+    ``delta_omega_cavity_resonance`` constructor argument above (the
+    cavity *resonance* detuning), which enters the cavity response as a
+    per-step phase rotation and does not move the grid.
     """
 
     # Compile the per-cell coarse-envelope recursion to a numba host kernel
@@ -930,7 +932,7 @@ class IQCavityFeedbackCoarseGrid(
         n_cavities: int | float,
         initial_voltage: float = 30.0e6,
         n_rf_periods_per_coarse_grid: int = 1,
-        delta_omega: float = 0.0,
+        delta_omega_cavity_resonance: float = 0.0,
         second_order_fine_grid_solver_enable: bool = False,
         controller: GeneratorCurrentController | None = None,
         voltage_setpoint: complex | None = None,
@@ -953,7 +955,7 @@ class IQCavityFeedbackCoarseGrid(
         self.R_over_Q = R_over_Q
         self.Q_L = Q_L
 
-        self.delta_omega = delta_omega
+        self.delta_omega_cavity_resonance = delta_omega_cavity_resonance
         # self._segments is the single source of truth for the per-turn coarse
         # grid; rf_centers / rf_centers_lengths are derived from it (see
         # _rebuild_grid_arrays) so the flat arrays the tracking loop indexes can
@@ -1226,23 +1228,20 @@ class IQCavityFeedbackCoarseGrid(
         simultaneous counter-rotating passage detection (the arrival time
         and direction of the previous ``_track`` call, plus the
         coarse-cell width of its forward grid as the coincidence
-        tolerance), the live tail of the RF-frequency-offset phase
-        slip (the slip accumulated since the station kick clock's last
-        end-of-track tick; ``0.0`` without an offset) and the carrier slip
-        gap it is folded into, and the frame rotations derived from them.
-        The accumulated grid-vs-carrier phase is not state of the feedback:
-        each coarse-grid segment record stores it
-        (``RFCenterSegment.accumulated_phase``).
+        tolerance), the forward segment's accumulated grid-vs-carrier
+        phase of this passage, and the frame rotations derived from it.
+        The accumulated phase itself is not state of the feedback: each
+        coarse-grid segment record stores it
+        (``RFCenterSegment.accumulated_phase``); the copy here is the
+        passage's, which the demodulation and the readout share.
         """
         self._last_track_arrival_time: float | None = None
         self._last_track_is_counter_rotating: bool | None = None
         self._last_forward_cell_width: float | None = None
-        # Live tail of the kick-clock slip at this passage (the slip since
-        # the station clock's last end-of-track tick); one of the two
-        # constituents folded into ``_carrier_slip_gap``, the other being
-        # the forward segment's accumulated phase.
-        self._kick_clock_slip_gap: float = 0.0
-        self._carrier_slip_gap: float = 0.0
+        # The forward segment's accumulated grid-vs-carrier phase at this
+        # passage: subtracted by the demodulation and added back by the
+        # readout. Exactly 0.0 without multi-section acceleration.
+        self._forward_accumulated_phase: float = 0.0
         # Per-passage frame rotations (see ``_update_frame_rotations``);
         # exactly unity until a passage computes them, which is also the
         # neutral value for direct (test) driving of the cell loops.
@@ -1253,6 +1252,10 @@ class IQCavityFeedbackCoarseGrid(
         # passage: the first cell of the next grid steps from it (see
         # ``_update_frame_rotations``).
         self._phi_rf_loop_seen: float = 0.0
+        # The station's design phase at the previous passage; a change is a
+        # step of the RF reference like a phase-loop step (see
+        # ``_update_frame_rotations``). ``None`` before the first passage.
+        self._phi_rf_design_seen: float | None = None
         # Grid-local index of the cell whose phase-loop offset the fine
         # grid, the readout and the kick of the current passage run in:
         # the bunch's own cell with a clocked loop, the first forward cell
@@ -1423,22 +1426,21 @@ class IQCavityFeedbackCoarseGrid(
         # omega_rf / t_rev are available. The PI controller, if attached, only
         # acts on the tracked turns after injection, so the fill stays a pure
         # feedforward (constant generator_current_bias) transient.
+        self._refuse_rf_frequency_offset()
         if self.n_pretrack is not None:
-            # DESIGN CLOCK, not omega_rf: the seed initialises the coarse
-            # recursion, which is driven at _forward_segment_omega_design, i.e.
+            # DESIGN CLOCK: the seed initialises the coarse recursion,
+            # which is driven at _forward_segment_omega_design, i.e.
             # calc_omega_rf_design. Its no-beam fixed point is therefore
-            # V* = -(R/Q) omega_design I_gen / lambda(omega_design), and
-            # evaluating the fill at the actual (offset) frequency would miss
-            # it by O(delta_omega_rf / omega) -- an injection transient the
-            # PI would then have to burn off. omega_rf_design is the run-start
-            # value of that forward-tracking frequency (which only exists once
-            # tracking has started), and t_rev below reads the same clock, so
-            # the whole call is clock-consistent.
+            # V* = -(R/Q) omega_design I_gen / lambda(omega_design).
+            # omega_rf_design is the run-start value of that
+            # forward-tracking frequency (which only exists once tracking
+            # has started), and t_rev below reads the same clock, so the
+            # whole call is clock-consistent.
             self._init_voltage = pretrack_fill_voltage(
                 r_over_q=self.R_over_Q,
                 q_l=self.Q_L,
                 omega=self.omega_rf_design,
-                delta_omega=self.delta_omega,
+                delta_omega_cavity_resonance=self.delta_omega_cavity_resonance,
                 generator_current=self._generator_current_bias,
                 n_pretrack=self.n_pretrack,
                 t_rev=self.t_rev,
@@ -1648,7 +1650,8 @@ class IQCavityFeedbackCoarseGrid(
             self.cavity_response(
                 omega_input * delta_t,
                 coarse_grid_index_to_update=rf_centers_idx,
-                relative_detuning=self.delta_omega / omega_input,
+                relative_detuning=self.delta_omega_cavity_resonance
+                / omega_input,
                 no_beam=no_beam,
                 update_controller=(
                     (
@@ -1710,7 +1713,7 @@ class IQCavityFeedbackCoarseGrid(
             return
 
         omega_times_dt = omega_input * delta_t
-        relative_detuning = self.delta_omega / omega_input
+        relative_detuning = self.delta_omega_cavity_resonance / omega_input
         # ``delta_t`` is the boundary step, then one bulk step: the
         # propagator is evaluated for those two, not per cell.
         voltage_multiplier, drive_weight = self._segment_step_multipliers(
@@ -2010,8 +2013,9 @@ class IQCavityFeedbackCoarseGrid(
             RF phase advanced in this step [rad], i.e. ``omega * dt``.
         relative_detuning
             Detuning normalised to the step frequency
-            (``delta_omega / omega``), so ``delta_omega * dt =
-            relative_detuning * omega_times_dt``.
+            (``delta_omega_cavity_resonance / omega``), so
+            ``delta_omega_cavity_resonance * dt = relative_detuning *
+            omega_times_dt``.
 
         Returns
         -------
@@ -2046,7 +2050,7 @@ class IQCavityFeedbackCoarseGrid(
 
         Nothing is expanded or truncated: for a piecewise-constant source this
         is the solution of the ODE at the end of the step, for any ``dt``,
-        ``Q_L`` and ``delta_omega``. The code spells it
+        ``Q_L`` and ``delta_omega_cavity_resonance``. The code spells it
         ``v_prev * B + drive * W`` with ``B = e^L``, ``W = (e^L - 1) / L``
         and ``drive = s dt``.
 
@@ -2057,7 +2061,8 @@ class IQCavityFeedbackCoarseGrid(
             V_{n+1} = (1 + L)\,V_n + s\,\Delta t,
 
         the update of BLonD 2's ``LHCCavityLoop.cavity_response``; with
-        ``samples = omega dt`` and ``detuning = delta_omega / omega`` it reads
+        ``samples = omega dt`` and
+        ``detuning = delta_omega_cavity_resonance / omega`` it reads
         ``V[n] = V[n-1] (1 - samples / (2 Q_L) + i detuning samples) +
         (R/Q) samples (I_gen[n-1] - I_beam[n-1] / 2)``. This class inherited
         that form as its default coarse step; the forward-Euler step, the
@@ -2068,14 +2073,15 @@ class IQCavityFeedbackCoarseGrid(
 
         * Its local error is ``e^L - (1 + L) = L^2 / 2 + O(L^3)`` per step,
           so it is only first order globally.
-        * Pure detuning: ``|1 + i delta_omega dt| =
-          sqrt(1 + (delta_omega dt)^2) > 1``, so the Euler envelope grows
-          every step where the exact one, ``|exp(i delta_omega dt)| = 1``,
-          only rotates.
+        * Pure detuning: ``|1 + i delta_omega_cavity_resonance dt| =
+          sqrt(1 + (delta_omega_cavity_resonance dt)^2) > 1``, so
+          the Euler envelope grows every step where the exact one,
+          ``|exp(i delta_omega_cavity_resonance dt)| = 1``, only rotates.
         * Decay: the Euler factor ``1 - d`` with the per-step decay
           ``d = omega dt / (2 Q_L)`` changes sign once ``d > 1``, and the
           recursion diverges once ``|1 + L| > 1`` -- with detuning already
-          at a tiny ``d`` once ``(delta_omega dt)^2 > d (2 - d)``. The exact
+          at a tiny ``d`` once
+          ``(delta_omega_cavity_resonance dt)^2 > d (2 - d)``. The exact
           ``|e^L| = exp(-d)`` is at most 1 for every step.
         * Deposit weight: Euler weights the held source by ``1`` instead of
           ``(e^L - 1) / L = 1 + L / 2 + O(L^2)``.
@@ -2140,7 +2146,7 @@ class IQCavityFeedbackCoarseGrid(
             Cells of the segment.
         relative_detuning
             Detuning normalised to the segment frequency
-            (``delta_omega / omega``).
+            (``delta_omega_cavity_resonance / omega``).
 
         Returns
         -------
@@ -2697,7 +2703,7 @@ class IQCavityFeedbackCoarseGrid(
         # the carried voltage by the phase still to accumulate over the rest
         # of the span and make the regulated voltage jump by one passage's
         # increment where the previous forward span hands over. All of them
-        # are exactly unity without an RF-frequency offset and without
+        # are exactly unity without a phase-loop offset and without
         # multi-section acceleration.
         if self._controller_active:
             if update_controller:
@@ -2852,9 +2858,9 @@ class IQCavityFeedbackCoarseGrid(
 
         The two constraints that cannot be expressed that way
         (:meth:`reset_arrays` sizing the coarse state before any
-        :meth:`circuit_track`, and ``_carrier_slip_gap`` being complete
-        before :meth:`calculate_rf_beam_current_partial` reads it off the
-        instance) are stated in the docstrings of
+        :meth:`circuit_track`, and ``_forward_accumulated_phase`` being
+        set before :meth:`calculate_rf_beam_current_partial` reads it off
+        the instance) are stated in the docstrings of
         :meth:`_replay_backfill_span` and :meth:`_track_forward_span`, and
         the first of the two is additionally asserted.
 
@@ -2874,26 +2880,26 @@ class IQCavityFeedbackCoarseGrid(
         ------
         NotImplementedError
             When two counter-rotating beams pass this station simultaneously
-            (the station sits at a meeting azimuth of the two beams).
+            (the station sits at a meeting azimuth of the two beams), or
+            when the parent station has an RF-frequency offset (see
+            :meth:`_refuse_rf_frequency_offset`).
         """
+        self._refuse_rf_frequency_offset()
         self._guard_simultaneous_passage(beam=beam)
-        self._kick_clock_slip_gap = self._carrier_slip_gap_at_passage(
-            beam=beam
-        )
 
         span = self._rebuild_per_turn_grid(beam=beam)
         # The forward segment stores the grid-vs-carrier phase accumulated
         # up to this passage (see RFCenterSegment.accumulated_phase).
-        self._carrier_slip_gap = (
-            self._kick_clock_slip_gap + self._segments[-1].accumulated_phase
-        )
+        self._forward_accumulated_phase = self._segments[-1].accumulated_phase
         self._clock_phase_loop(beam=beam, span=span)
         self._update_frame_rotations()
 
         self._replay_backfill_span(n_backfill_centers=span.n_backfill_centers)
 
         self._track_forward_span(beam=beam, span=span)
-        self._write_station_readout(carrier_slip_gap=self._carrier_slip_gap)
+        self._write_station_readout(
+            accumulated_phase=self._forward_accumulated_phase
+        )
 
     def _guard_simultaneous_passage(self, beam: BeamBaseClass) -> None:
         """
@@ -2952,56 +2958,6 @@ class IQCavityFeedbackCoarseGrid(
             )
         self._last_track_arrival_time = beam.reference.time
         self._last_track_is_counter_rotating = beam.is_counter_rotating
-
-    def _carrier_slip_gap_at_passage(self, beam: BeamBaseClass) -> float:
-        """
-        Live tail of the RF-frequency-offset phase slip at this passage.
-
-        Parameters
-        ----------
-        beam
-            Beam passing this station now.
-
-        Returns
-        -------
-        carrier_slip_gap
-            ``delta_omega_rf * (t_passage - station kick-clock tick)`` [rad];
-            exactly ``0.0`` without an RF-frequency offset.
-
-        Notes
-        -----
-        ORDERING: the gap is *returned*, not assigned, so that the caller's
-        ``self._kick_clock_slip_gap = ...`` makes visible that it is RESET
-        at every passage rather than accumulated. ``_carrier_slip_gap`` is
-        then formed as this gap plus the forward segment's accumulated
-        phase (``RFCenterSegment.accumulated_phase``), and it is that SUM
-        which :meth:`_update_frame_rotations` folds together with the
-        station clock ``delta_phi_rf`` -- the generator-component rotation
-        uses the full gap, not the kick-clock part alone.
-        ``_kick_clock_slip_gap`` is retained as the named intermediate of
-        that sum, and as the gap the per-cell backfill rotations add their
-        own accumulated phases to (see :meth:`_update_frame_rotations`).
-        """
-        # Live tail of the RF-frequency-offset phase slip: the station's
-        # kick clock (delta_phi_rf) is accumulated only at the END of each
-        # station track (a blond2-era convention this code builds on), so
-        # during this passage it lags the true integral
-        # ``int delta_omega_rf dt`` by the slip since its last tick. The
-        # station clock plus this gap is the exact, continuous slip at the
-        # current passage; the demodulation subtracts it and
-        # ``phase_correction`` adds it back at the readout, anchoring the
-        # envelope frame to the actual RF carrier on both sides (see
-        # calculate_rf_beam_current_partial). Exactly 0.0 without an
-        # offset.
-        station_clock_last = (
-            self._parent_rf_station._last_reference_time_phase_slip
-        )
-        return (
-            0.0
-            if station_clock_last is None
-            else self.delta_omega_rf
-            * (beam.reference.time - station_clock_last)
-        )
 
     def _rebuild_per_turn_grid(self, beam: BeamBaseClass) -> PerTurnGridSpan:
         """
@@ -3154,22 +3110,21 @@ class IQCavityFeedbackCoarseGrid(
         sum therefore rotates the generator component by
 
         .. math::
-            e^{-i(\phi_\mathsf{clock} + \mathrm{gap} + \phi_\mathsf{acc})}
+            e^{-i(\phi_\mathsf{clock} + \phi_\mathsf{acc})}
 
-        (the station clock + live kick-clock gap + the accumulated
-        grid-vs-carrier phase ``phi_acc``). The station clock
-        ``phi_clock = delta_phi_rf + phi_rf_loop`` is what the station
-        adds to the design phase through ``phi_rf``: the kick clock
-        accumulated from the RF-frequency offset plus the per-station
-        phase-loop offset. The readout later adds ``gap + phi_acc`` back
-        and the station adds the clock, so the generator component nets
-        to its design-clock phase -- it appears at MINUS the station
-        clock relative to the actual RF, the physical walk-off of a
-        design-locked drive under an RF-frequency offset and under a
-        phase-loop step alike (see :meth:`_write_station_readout`; the
-        step itself is carried per cell, see :meth:`_clock_phase_loop`).
+        (the station clock + the accumulated grid-vs-carrier phase
+        ``phi_acc``). The station clock ``phi_clock = phi_rf_loop`` is
+        the per-station phase-loop offset the station adds to the design
+        phase through ``phi_rf`` (the feedback refuses an RF-frequency
+        offset, so no frequency slip enters it). The readout later adds
+        ``phi_acc`` back and the station adds the clock, so the generator
+        component nets to its design-clock phase -- it appears at MINUS
+        the station clock relative to the RF, the walk-off of a
+        design-locked drive under a phase-loop step (see
+        :meth:`_write_station_readout`; the step itself is carried per
+        cell, see :meth:`_clock_phase_loop`).
 
-        The kick-frame rotation ``exp(+i (gap + phi_acc))`` rotates the
+        The kick-frame rotation ``exp(+i phi_acc)`` rotates the
         demodulation-frame sum into the frame of the applied kick; the PI
         error is formed there, so the loop regulates the voltage the
         station actually applies.
@@ -3180,9 +3135,8 @@ class IQCavityFeedbackCoarseGrid(
         ``d(V_kick) / d(I_gen)`` carries the composition's
         ``exp(-i phi_clock)``; rotating the error back cancels it, and
         the open-loop gain stays real instead of turning with the station
-        clock. Note the ``gap`` and ``phi_acc`` halves cancel between the two
-        rotations, which is why this third one uses the station clock
-        alone.
+        clock. Note ``phi_acc`` cancels between the two rotations, which
+        is why this third one uses the station clock alone.
 
         **Which** ``phi_acc``. The forward span, the fine grid and the
         readout use the forward segment's accumulated phase: the scalars
@@ -3209,20 +3163,18 @@ class IQCavityFeedbackCoarseGrid(
         and run in the readout cell's frame, takes the product of the
         steps up to that cell (:meth:`_beam_step_rotation_into_readout_frame`).
 
-        The first two are exactly ``1 + 0j`` without an RF-frequency
-        offset, without a phase-loop offset and without multi-section
-        acceleration, on every backfill cell too; the third is
-        exactly ``1 + 0j`` whenever the station clock is zero, independently
-        of ``gap`` and ``phi_acc`` (the zero short-circuits keep the unrotated
-        path free of ``exp`` sign dust).
+        The first two are exactly ``1 + 0j`` without a phase-loop offset
+        and without multi-section acceleration, on every backfill cell too;
+        the third is exactly ``1 + 0j`` whenever the station clock is
+        zero, independently of ``phi_acc`` (the zero short-circuits keep
+        the unrotated path free of ``exp`` sign dust).
 
         Notes
         -----
-        ORDERING: needs the per-passage station clock (``delta_phi_rf``
-        and the phase-loop offsets, whose first step is taken from
-        ``_phi_rf_loop_seen`` as the previous passage left it), the
-        completed ``_kick_clock_slip_gap`` and ``_carrier_slip_gap`` of
-        this passage and its complete grid (the backfill segments are
+        ORDERING: needs the per-passage station clock (the phase-loop
+        offsets, whose first step is taken from ``_phi_rf_loop_seen`` as
+        the previous passage left it), this passage's
+        ``_forward_accumulated_phase`` and its complete grid (the backfill segments are
         ``_segments[:-1]``); must precede every :meth:`circuit_track` of the
         passage, whose per-cell sum composition and PI error read the
         rotations off the instance.
@@ -3241,23 +3193,22 @@ class IQCavityFeedbackCoarseGrid(
         # The offset the readout, the fine grid and the kick run in: the
         # station's, which a clocked loop set to the bunch cell's.
         forward_offset = self.phi_rf_loop
-        # The station clock: the kick clock accumulated from the
-        # RF-frequency offset plus the phase-loop offset, both applied by
-        # the station through ``phi_rf`` and both walking the
-        # design-anchored generator component off the actual RF. The
-        # per-passage scalars are the forward span's, which the fine grid
-        # and the readout run in.
-        station_clock = self.delta_phi_rf + forward_offset
-        total_generator_slip = station_clock + self._carrier_slip_gap
+        # The station clock: the phase-loop offset, applied by the station
+        # through ``phi_rf`` and walking the design-anchored generator
+        # component off the RF. The per-passage scalars are the forward
+        # span's, which the fine grid and the readout run in.
+        station_clock = forward_offset
+        accumulated_phase = self._forward_accumulated_phase
+        generator_phase = station_clock + accumulated_phase
         self._generator_frame_rotation = (
             1.0 + 0.0j
-            if total_generator_slip == 0.0
-            else complex(np.exp(-1j * total_generator_slip))
+            if generator_phase == 0.0
+            else complex(np.exp(-1j * generator_phase))
         )
         self._kick_frame_rotation = (
             1.0 + 0.0j
-            if self._carrier_slip_gap == 0.0
-            else complex(np.exp(1j * self._carrier_slip_gap))
+            if accumulated_phase == 0.0
+            else complex(np.exp(1j * accumulated_phase))
         )
         # Actuator frame of the PI error. The error is read out in the
         # KICK frame, but the controller's output is a generator
@@ -3266,10 +3217,9 @@ class IQCavityFeedbackCoarseGrid(
         # frame rotation, so ``d(V_kick) / d(I_gen)`` carries
         # ``exp(-i station clock)``. Handing the kick-frame error
         # straight to the controller would therefore rotate the
-        # open-loop gain by that factor, which grows without bound
-        # while an RF-frequency offset is applied (the proportional
-        # path's sign inverts past |delta_phi_rf| = pi/2). Rotating
-        # the error back cancels it exactly. Unity, so bit-identical,
+        # open-loop gain by that factor (the proportional path's sign
+        # inverts past a phase-loop offset of pi/2). Rotating the error
+        # back cancels it exactly. Unity, so bit-identical,
         # whenever the clock is zero.
         self._pi_error_frame_rotation = (
             1.0 + 0.0j
@@ -3282,21 +3232,18 @@ class IQCavityFeedbackCoarseGrid(
         # scalars, so the two agree to the bit), with the exact-zero
         # short-circuit everywhere: an unrotated passage composes and
         # regulates every cell with exactly 1 + 0j.
-        backfill_carrier_slip_gaps = (
-            self._kick_clock_slip_gap + backfill_center_phases
-        )
-        backfill_clocks = self.delta_phi_rf + offsets[:n_backfill_cells]
-        backfill_generator_slips = backfill_clocks + backfill_carrier_slip_gaps
+        backfill_clocks = offsets[:n_backfill_cells]
+        backfill_generator_phases = backfill_clocks + backfill_center_phases
         generator = np.full(
             n_cells, self._generator_frame_rotation, dtype=np.complex128
         )
         # ``unit_phasors`` is ``np.where(phase == 0, 1, exp(+-1j phase))``
         # to the bit, compiled and without the ``exp`` of a zero phase.
         generator[:n_backfill_cells] = unit_phasors(
-            backfill_generator_slips, -1.0
+            backfill_generator_phases, -1.0
         )
         kick = np.full(n_cells, self._kick_frame_rotation, dtype=np.complex128)
-        kick[:n_backfill_cells] = unit_phasors(backfill_carrier_slip_gaps, 1.0)
+        kick[:n_backfill_cells] = unit_phasors(backfill_center_phases, 1.0)
         pi_error = np.full(
             n_cells, self._pi_error_frame_rotation, dtype=np.complex128
         )
@@ -3309,14 +3256,14 @@ class IQCavityFeedbackCoarseGrid(
         forward_offsets = offsets[n_backfill_cells:]
         stepped = forward_offsets != forward_offset
         if np.any(stepped):
-            forward_clocks = self.delta_phi_rf + forward_offsets
-            forward_generator_slips = forward_clocks + self._carrier_slip_gap
+            forward_clocks = forward_offsets
+            forward_generator_phases = forward_clocks + accumulated_phase
             generator[n_backfill_cells:] = np.where(
                 stepped,
                 np.where(
-                    forward_generator_slips == 0.0,
+                    forward_generator_phases == 0.0,
                     1.0 + 0.0j,
-                    np.exp(-1j * forward_generator_slips),
+                    np.exp(-1j * forward_generator_phases),
                 ),
                 self._generator_frame_rotation,
             )
@@ -3334,6 +3281,17 @@ class IQCavityFeedbackCoarseGrid(
         # beam-sourced envelope -- which stays put in the cavity -- is
         # counter-rotated into the new frame. Exactly unity elsewhere.
         steps = np.diff(offsets, prepend=self._phi_rf_loop_seen)
+        # A change of the design phase since the previous passage moves
+        # the RF reference just as a phase-loop step does (the station
+        # kicks with phi_rf_design + phi_rf_loop, and the
+        # demodulation follows that sum), so the carried beam-sourced
+        # envelope is counter-rotated by it too, at this passage -- the
+        # first forward cell. The generator component is anchored to the
+        # design clock and follows the design phase by construction.
+        design_phase = self.phi_rf_design
+        if self._phi_rf_design_seen is not None and n_forward_cells > 0:
+            steps[n_backfill_cells] += design_phase - self._phi_rf_design_seen
+        self._phi_rf_design_seen = float(design_phase)
         beam_step = unit_phasors(steps, -1.0)
         self._cell_generator_frame_rotations = generator
         self._cell_kick_frame_rotations = kick
@@ -3417,29 +3375,37 @@ class IQCavityFeedbackCoarseGrid(
             # forward cell, whose frame the readout then runs in.
             self._readout_frame_cell = span.n_backfill_centers
             return
-        # The bunch's own cell of the forward span: the window it sits in
-        # starts at ``profile.hist_x[0]``, and a coarse cell is
-        # ``n_rf_periods_per_coarse_grid`` RF periods.
+        # What a pickup over the profile window sees: the centroid of the
+        # particles inside it. Particles that left the window -- escapees
+        # drifting away from the bucket -- would otherwise pull the mean
+        # with an unbounded lever arm.
+        centroid = (
+            self._bunch_centroid_in_profile_window(beam)
+            if beam.common_array_size > 0
+            else None
+        )
+        measured = centroid is not None
+        # The bunch's own cell of the forward span: the forward cell the
+        # demodulation bins the centroid's charge into
+        # (``rf_beam_current``: ``round((t + dT - T / 2) / T)``), so that
+        # the readout and the deposit share one frame.
         bunch_cell = span.n_backfill_centers
-        measured = beam.common_array_size > 0
         if measured and span.n_forward_centers > 0:
-            coarse_step = (
-                self.n_rf_periods_per_coarse_grid
-                * 2.0
-                * np.pi
-                / float(self.omega_rf_design)
+            sampling_time, dT = self._forward_binning(
+                n_points=span.n_forward_centers,
+                remaining_delta_t_from_backfill=span.residual_from_backfill_span,
             )
-            in_window = float(beam._dt.mean()) - float(self.profile.hist_x[0])
+            forward_cell = np.round(
+                (centroid + dT - sampling_time / 2) / sampling_time
+            )
             bunch_cell += int(
-                np.clip(
-                    in_window // coarse_step, 0, span.n_forward_centers - 1
-                )
+                np.clip(forward_cell, 0, span.n_forward_centers - 1)
             )
         self._readout_frame_cell = bunch_cell
         passage_cell = self._cells_tracked + bunch_cell
         if measured:
             error = loop.measure(
-                float(self.omega_rf_design) * float(beam._dt.mean()),
+                float(self.omega_rf_design) * centroid,
                 time=float(beam.reference.time),
                 cell=passage_cell,
                 applied=0.0,
@@ -3463,6 +3429,88 @@ class IQCavityFeedbackCoarseGrid(
             loop.record.corrections[-1] = at_bunch
             del error
 
+    def _bunch_centroid_in_profile_window(
+        self, beam: BeamBaseClass
+    ) -> float | None:
+        """
+        Mean ``dt`` of the particles inside this feedback's profile window.
+
+        Parameters
+        ----------
+        beam
+            Beam passing this station now.
+
+        Returns
+        -------
+        centroid
+            Mean arrival time [s] over the particles between the outer
+            bin edges of ``profile``, over all processes when the beam is
+            distributed; ``None`` if none is inside.
+
+        Notes
+        -----
+        Once per passage: one masked reduction over the beam and two
+        scalars to the host -- the same cost as the mean over all
+        particles it replaces.
+        """
+        hist_x = self.profile.hist_x
+        half_bin = 0.5 * float(self.profile.hist_step)
+        window_start = float(hist_x[0]) - half_bin
+        window_stop = float(hist_x[-1]) + half_bin
+        distributed_dt = beam._dt
+        dt = distributed_dt.array_local
+        inside = dt[(dt >= window_start) & (dt < window_stop)]
+        dt_sum = float(backend.sum(inside))
+        count = int(inside.size)
+        if getattr(distributed_dt, "_is_distributed", False):
+            from mpi4py import MPI
+
+            communicator = distributed_dt._comm
+            dt_sum = communicator.allreduce(dt_sum, op=MPI.SUM)
+            count = communicator.allreduce(count, op=MPI.SUM)
+        return dt_sum / count if count > 0 else None
+
+    def _forward_binning(
+        self, n_points: int, remaining_delta_t_from_backfill: float
+    ) -> tuple[float, float]:
+        """
+        Coarse cell length and time shift that bin the forward span's charge.
+
+        The one place both are formed, so the phase loop's bunch cell and
+        the demodulation (:meth:`calculate_rf_beam_current_partial`) map a
+        time to the same coarse cell, ``round((t + dT - T / 2) / T)``.
+
+        Parameters
+        ----------
+        n_points
+            Number of forward-span coarse cells.
+        remaining_delta_t_from_backfill
+            The tail the backfill span leaves before the first forward
+            centre [s] (``PerTurnGridSpan.residual_from_backfill_span``).
+
+        Returns
+        -------
+        sampling_time
+            Coarse cell length ``T`` of the forward span [s].
+        dT
+            Binning time shift [s]; see the demodulation frame notes in
+            :meth:`calculate_rf_beam_current_partial`.
+        """
+        sampling_time = (
+            self.n_rf_periods_per_coarse_grid
+            * 2
+            * np.pi
+            / self._forward_segment_omega_design
+        )
+        if self.n_rf_periods_per_coarse_grid < 1:
+            dT = (
+                self._rf_centers[len(self._rf_centers) - n_points]
+                + remaining_delta_t_from_backfill
+            )
+        else:
+            dT = remaining_delta_t_from_backfill
+        return sampling_time, dT
+
     def _track_forward_span(
         self, beam: BeamBaseClass, span: PerTurnGridSpan
     ) -> None:
@@ -3483,15 +3531,13 @@ class IQCavityFeedbackCoarseGrid(
 
         Notes
         -----
-        PRECONDITION: ``self._carrier_slip_gap`` must already include the
-        forward segment's accumulated phase --
-        :meth:`calculate_rf_beam_current_partial` reads the attribute
-        directly (``carrier_phase_offset = -(phi_rf +
-        _carrier_slip_gap)``, with ``phi_rf = phi_rf_design +
-        delta_phi_rf``) and :meth:`_write_station_readout` adds
-        ``_carrier_slip_gap`` back on top of the ``phi_rf`` the station
-        itself applies -- the identical total -- or the
-        demodulation/readout chain no longer closes.
+        PRECONDITION: ``self._forward_accumulated_phase`` must already be
+        this passage's -- :meth:`calculate_rf_beam_current_partial` reads
+        the attribute directly (``carrier_phase_offset = -(phi_rf +
+        _forward_accumulated_phase)``) and :meth:`_write_station_readout`
+        adds it back on top of the ``phi_rf`` the station itself applies
+        -- the identical total -- or the demodulation/readout chain no
+        longer closes.
         """
         # default behavior
         self.calculate_rf_beam_current_partial(
@@ -3507,17 +3553,18 @@ class IQCavityFeedbackCoarseGrid(
             end_index=len(self._rf_centers),
         )  # for all rf_centers
 
-    def _write_station_readout(self, carrier_slip_gap: float) -> None:
+    def _write_station_readout(self, accumulated_phase: float) -> None:
         r"""
         Write ``relative_voltage_correction`` and ``phase_correction``.
 
         Parameters
         ----------
-        carrier_slip_gap
-            The accumulated actual-RF phase [rad] the demodulation of this
-            passage subtracted, i.e. ``self._carrier_slip_gap``. Passed in
-            rather than re-read so the readout provably adds back the very
-            same total (see :meth:`_track_forward_span`).
+        accumulated_phase
+            The forward segment's accumulated grid-vs-carrier phase [rad]
+            the demodulation of this passage subtracted, i.e.
+            ``self._forward_accumulated_phase``. Passed in rather than
+            re-read so the readout provably adds back the very same total
+            (see :meth:`_track_forward_span`).
 
         Notes
         -----
@@ -3530,34 +3577,29 @@ class IQCavityFeedbackCoarseGrid(
         .. math::
             V = V_\mathrm{beam}
                 + V_\mathrm{gen}\,
-                  e^{-i(\Delta\phi_\mathsf{rf} + g + \phi_\mathsf{acc})},
+                  e^{-i(\phi_\mathsf{loop} + \phi_\mathsf{acc})},
 
-        with ``g`` the live kick-clock gap, ``phi_acc`` the forward
-        segment's accumulated phase (``carrier_slip_gap = g + phi_acc``) and
-        ``delta_phi_rf`` the station kick clock. The station applies
-        ``sin(omega_rf ts + phi_rf_design + delta_phi_rf +
-        phase_correction)`` with ``phase_correction = angle(V) +
-        carrier_slip_gap``, so each component nets, relative to the
-        design RF wave ``omega_rf ts + phi_rf_design``:
+        with ``phi_acc`` the forward segment's accumulated phase and
+        ``phi_loop`` the station's phase-loop offset. The station applies
+        ``sin(omega_rf ts + phi_rf + phase_correction)``, ``phi_rf =
+        phi_rf_design + phi_rf_loop``, with ``phase_correction = angle(V) +
+        phi_acc``, so each component nets, relative to the design RF wave
+        ``omega_rf ts + phi_rf_design``:
 
-        - beam component: ``angle(V_beam) + delta_phi_rf + g + phi_acc``
-          against that wave, i.e. ``angle(V_beam) + phi_rf + g + phi_acc``
+        - beam component: ``angle(V_beam) + phi_rf_loop + phi_acc``
+          against that wave, i.e. ``angle(V_beam) + phi_rf + phi_acc``
           in absolute phase -- exactly the total its demodulation
           subtracted (``carrier_phase_offset = -(phi_rf +
-          _carrier_slip_gap)``, with ``phi_rf = phi_rf_design +
-          delta_phi_rf``; see
+          _forward_accumulated_phase)``; see
           :meth:`calculate_rf_beam_current_partial`); the station
-          supplies the ``phi_rf`` half and this readout the ``g + phi_acc``
-          half, so the chain closes for every carried deposit,
-          byte-for-byte as before the split;
+          supplies the ``phi_rf`` half and this readout the ``phi_acc``
+          half, so the chain closes for every carried deposit;
         - generator component: ``angle(V_gen) + 0`` -- design-locked, as
-          the klystron drive follows the design frequency. Relative to
-          the ACTUAL RF (which leads the design carrier by the kick-clock
-          slip ``delta_phi_rf + g``) the driven field therefore appears at
-          MINUS that slip: the physical walk-off of a design-locked drive
-          under an RF-frequency offset. Without an offset and without
-          multi-section acceleration ``delta_phi_rf``, ``g`` and ``phi_acc``
-          are all zero, and a driven, beam-free cavity on its setpoint
+          the klystron drive follows the design programme. Relative to the
+          RF the station kicks with, the driven field therefore appears at
+          minus the phase-loop offset. Without a phase-loop offset and
+          without multi-section acceleration ``phi_loop`` and ``phi_acc``
+          are both zero, and a driven, beam-free cavity on its setpoint
           reads out ``phase_correction == 0`` -- the feedback is a no-op.
         """
         # Convert to amplitude and phase
@@ -3580,12 +3622,10 @@ class IQCavityFeedbackCoarseGrid(
             )
         else:
             self.relative_voltage_correction /= parent_voltage
-        # The station applies its (end-of-track-lagged) kick clock via
-        # phi_rf; adding the live slip gap here completes the readout to
-        # the exact accumulated actual-RF phase at this passage -- the
-        # same total the demodulation subtracted (see
-        # calculate_rf_beam_current_partial). Exactly +0.0 without an
-        # RF-frequency offset.
+        # The station applies phi_rf; adding the accumulated phase here
+        # completes the readout to the same total the demodulation
+        # subtracted (see calculate_rf_beam_current_partial). Exactly +0.0
+        # without multi-section acceleration.
         #
         # The reference is the phase of the station voltage, one number
         # (0 or pi), not the mean over ``station_voltage_coarse_grid`` --
@@ -3593,7 +3633,7 @@ class IQCavityFeedbackCoarseGrid(
         # the rounding of the sum, and which cost a grid-sized pass per
         # passage.
         self.phase_correction = (
-            alpha_sum - float(np.angle(parent_voltage)) + carrier_slip_gap
+            alpha_sum - float(np.angle(parent_voltage)) + accumulated_phase
         )
 
     def _state_before_forward_span(
@@ -3699,9 +3739,6 @@ class IQCavityFeedbackCoarseGrid(
         )
 
         forward_start = len(self._rf_centers) - self._rf_centers_lengths[-1]
-        seed_voltage, held_generator_current = self._state_before_forward_span(
-            forward_start
-        )
         # Coarse command i drives the interval AFTER centre i, so the
         # command held over the step into the first forward cell is the
         # one of the seed centre: prepending both makes the two arrays
@@ -3719,6 +3756,9 @@ class IQCavityFeedbackCoarseGrid(
                 ],
                 self._rf_centers[forward_start:],
             )
+        )
+        seed_voltage, held_generator_current = self._state_before_forward_span(
+            forward_start
         )
         generator_current = np.concatenate(
             (
@@ -3740,7 +3780,7 @@ class IQCavityFeedbackCoarseGrid(
             omega=omega_input,
             R_over_Q=self.R_over_Q,
             Q_L=self.Q_L,
-            delta_omega=self.delta_omega,
+            delta_omega_cavity_resonance=self.delta_omega_cavity_resonance,
         )
         initial_current_index = np.clip(
             np.searchsorted(rf_centers, init_beam_time, side="right") - 1,
@@ -3758,7 +3798,7 @@ class IQCavityFeedbackCoarseGrid(
             generator_current,
         )
 
-        relative_detuning = self.delta_omega / omega_input
+        relative_detuning = self.delta_omega_cavity_resonance / omega_input
         self.cavity_response_fine(
             initial_voltage_fine_grid=antenna_voltage_init,
             initial_generator_current_fine_grid=generator_current_init,
@@ -3868,10 +3908,10 @@ class IQCavityFeedbackCoarseGrid(
 
         .. math:: \Delta E \propto (R/Q)\,\omega\,q\,\cos(\omega_c\,dT)
 
-        because ``carrier_phase_offset = -(phi_rf + _carrier_slip_gap)``
-        cancels the station phase and the readout phase identically.
-        Neither ``phi_rf_design`` nor ``delta_omega_rf`` survives -- the
-        grid geometry is design-clock only -- so ``omega_c * dT`` is the
+        because ``carrier_phase_offset = -(phi_rf +
+        _forward_accumulated_phase)`` cancels the station phase and the
+        readout phase identically. ``phi_rf_design`` does not survive --
+        the grid geometry is design-clock only -- so ``omega_c * dT`` is the
         ONLY free phase left in the implemented beam-loading expression.
         Its energy-loss sign requires ``cos(omega_c * dT) < 0``; recovering
         the full magnitude and phase in this convention requires
@@ -3969,12 +4009,11 @@ class IQCavityFeedbackCoarseGrid(
         if self.profile.active:
             self.profile.track(beam=beam)
 
-        # Beam current from profile
-        sampling_time_frwrd = (
-            self.n_rf_periods_per_coarse_grid
-            * 2
-            * np.pi
-            / self._forward_segment_omega_design
+        # Beam current from profile. The cell length and binning shift come
+        # from _forward_binning, which the phase loop's bunch cell uses too.
+        sampling_time_frwrd, dT_demodulation = self._forward_binning(
+            n_points=n_points,
+            remaining_delta_t_from_backfill=remaining_delta_t_from_backfill,
         )
         # The demodulated current must be rotated into the frame of the
         # coarse-grid envelope recursion. Where that phase lives depends on
@@ -3985,8 +4024,7 @@ class IQCavityFeedbackCoarseGrid(
         #   therefore already contains the *accumulated* acceleration frame
         #   slip (mod t_rf) plus the half-period bucket-centre offset -- the
         #   former residual-only demodulation term, validated by the n = 1
-        #   acceleration tests. (An RF-frequency offset never enters the
-        #   residual: the grid geometry is design-clock only.)
+        #   acceleration tests. (The grid geometry is design-clock only.)
         # * n < 1 (sub-stepped grid, tiling continuously across turns): the
         #   demod frame is the gap from the previous turn's last centre to
         #   the first forward centre, which by the tiling construction is
@@ -3998,13 +4036,6 @@ class IQCavityFeedbackCoarseGrid(
         #   a ramp with frame slip S; for n = 0.5 it evaluates to half an RF
         #   period (a pi rotation), the value validated by the static
         #   sub-stepped convolution comparison.
-        if self.n_rf_periods_per_coarse_grid < 1:
-            dT_demodulation = (
-                self._rf_centers[len(self._rf_centers) - n_points]
-                + remaining_delta_t_from_backfill
-            )
-        else:
-            dT_demodulation = remaining_delta_t_from_backfill
 
         # omega_c * dT is the only phase left in the beam-loading sign
         # after carrier_phase_offset cancels the station and readout
@@ -4022,12 +4053,8 @@ class IQCavityFeedbackCoarseGrid(
             beam=beam,
             profile=self.profile,
             # The demodulation carrier is the *design* RF frequency; the grid
-            # geometry stays on the design clock too. The RF-frequency offset
-            # enters only as the constant carrier_phase_offset below, not as
-            # a within-window carrier shift (the residual intra-window
-            # mismatch delta_omega_rf * hist_x is bunch-local and negligible;
-            # see the class docstring).
-            #
+            # geometry stays on the design clock too (the feedback refuses
+            # an RF-frequency offset, so the design RF is the RF).
             omega_c=self._forward_segment_omega_design,
             sampling_time=sampling_time_frwrd,
             n_points=n_points,
@@ -4053,20 +4080,23 @@ class IQCavityFeedbackCoarseGrid(
             # Anchor the demodulation to the phase the BEAM actually
             # sees: minus the total that the station and the readout
             # add back on top of ``angle(V_ant)``. That total is the
-            # station's RF phase ``phi_rf = phi_rf_design +
-            # delta_phi_rf`` (applied by the kick, cavities.py) plus
-            # the live kick-clock gap and the registration phase, both
-            # carried in ``_carrier_slip_gap`` (applied via
-            # ``phase_correction``), so the inter-turn slip cancels for
-            # every deposit however long it is carried.
+            # station's RF phase ``phi_rf = phi_rf_design + phi_rf_loop``
+            # (applied by the kick, cavities.py) plus the registration
+            # phase ``_forward_accumulated_phase`` (applied via
+            # ``phase_correction``), so the chain closes for every
+            # deposit however long it is carried.
             #
             # Subtracting exactly that total is what makes a bunch LOSE
-            # energy to its own wake: with the grid seeded half an RF
-            # period into the bucket (dT = t_rf / 2, omega * dT = pi)
-            # the fundamental theorem of beam loading needs
-            # ``omega * dT + carrier_phase_offset + total == pi``,
-            # which holds only when the DESIGN RF phase is subtracted
-            # too. Omitting ``phi_rf_design`` rotates the beam-induced
+            # energy to its own wake: in this implementation's mixing and
+            # kick convention the stated frame ``pi`` cancels the
+            # ``-elementary_charge`` sign of the demodulated charge
+            # (``rf_beam_current``), so the beam-loading sign is right
+            # when ``demodulation phase + carrier_phase_offset + total ==
+            # pi``, which holds only when the DESIGN RF phase is
+            # subtracted too. (A convention of this grid, not a statement
+            # of the fundamental theorem of beam loading; the alignment
+            # guard checks frame continuity, each segment a whole number
+            # of RF periods.) Omitting ``phi_rf_design`` rotates the beam-induced
             # voltage by ``-phi_rf_design``, and at
             # ``phi_rf_design = pi`` -- the ordinary above-transition
             # idiom -- it inverts the beam loading outright: the bunch
@@ -4078,9 +4108,11 @@ class IQCavityFeedbackCoarseGrid(
             # ``phi_rf``, so ``_generator_frame_rotation`` stays as it
             # is (see :meth:`_update_frame_rotations`). Exactly -0.0,
             # hence a bit-identical demodulation, for the shipped
-            # ``phi_rf_design = 0`` runs without an RF-frequency
-            # offset.
-            carrier_phase_offset=-(self.phi_rf + self._carrier_slip_gap),
+            # ``phi_rf_design = 0`` runs without multi-section
+            # acceleration or a phase-loop offset.
+            carrier_phase_offset=-(
+                self.phi_rf + self._forward_accumulated_phase
+            ),
             # The step from this passage's last centre into the next
             # passage's grid has no cell of its own, so it carries no beam
             # current, and charge past that centre is rejected outright:

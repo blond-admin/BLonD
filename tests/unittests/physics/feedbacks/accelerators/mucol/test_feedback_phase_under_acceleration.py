@@ -323,7 +323,7 @@ class TestFeedbackPhaseUnderAcceleration(BLonDTestCase):
             n_cavities=1,
             initial_voltage=cls.V_DESIGN,  # operating point, keeps the kick check happy
             n_rf_periods_per_coarse_grid=1,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
         )
         rf = SingleHarmonicRFStation(
             voltage=cls.V_DESIGN,

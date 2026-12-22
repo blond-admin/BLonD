@@ -48,6 +48,7 @@ from blond.physics.feedbacks.station_phase_loop import (
     StationPhaseLoop,
     StationPhaseLoopRecord,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 # Print the recorded trajectories instead of asserting the pins (used once
 # to generate / regenerate the hardcoded reference values below).
@@ -116,7 +117,7 @@ def _run_config(
         the constant ``generator_current_bias``. Used by the driven
         steady-state tests, which need the open-loop cavity response.
     detuning_half_bandwidths
-        Cavity resonance detuning ``delta_omega`` in units of the cavity
+        Cavity resonance detuning ``delta_omega_cavity_resonance`` in units of the cavity
         half-bandwidth ``omega_rf / (2 Q_L)``, so that this number *is*
         ``tan(psi)``. ``0`` (the default) keeps every existing call site on
         resonance and bit-unchanged.
@@ -183,7 +184,9 @@ def _run_config(
     # Cavity resonance detuning in units of the cavity half-bandwidth
     # omega_rf / (2 Q_L), so tan(psi) == detuning_half_bandwidths.
     omega_rf = 2.0 * np.pi / t_rf
-    delta_omega = detuning_half_bandwidths * omega_rf / (2.0 * Q_L)
+    delta_omega_cavity_resonance = (
+        detuning_half_bandwidths * omega_rf / (2.0 * Q_L)
+    )
 
     ring = Ring(circumference=CIRCUMFERENCE, check_section_indices=False)
     half_drift = CIRCUMFERENCE / n_sections / 2
@@ -230,7 +233,7 @@ def _run_config(
             n_cavities=1,
             initial_voltage=initial_voltage,
             n_rf_periods_per_coarse_grid=1,
-            delta_omega=delta_omega,
+            delta_omega_cavity_resonance=delta_omega_cavity_resonance,
             controller=controller,
             voltage_setpoint=V_DESIGN + 0.0j,
         )
@@ -331,7 +334,6 @@ def _run_config(
         "v_dev_grid": [],
         "phi_corr": [],
         "phi_rf": [],
-        "delta_phi_rf": [],
         "ref_energy": [],
         "sigma_dt": [],
         "n_forward": [],
@@ -418,11 +420,10 @@ def _run_config(
         )
         # Rigid RF phase the feedback hands the station this turn (the
         # readout is flat over the window here, so the mean is that
-        # constant), and the station kick clock it was applied against.
+        # constant), and the station phase it was applied against.
         rec["phi_corr"].append(
             [float(np.mean(f.phase_correction)) for f in feedbacks]
         )
-        rec["delta_phi_rf"].append([float(s.delta_phi_rf) for s in stations])
         rec["phi_rf"].append([float(s.phi_rf) for s in stations])
         rec["ref_energy"].append(float(b.reference.total_energy))
         rec["sigma_dt"].append(float(np.std(copy_to_cpu(b.dt.array_local))))
@@ -438,7 +439,7 @@ def _run_config(
     return rec
 
 
-class TestPIStepsOnEveryTrackedCell(unittest.TestCase):
+class TestPIStepsOnEveryTrackedCell(BLonDTestCase):
     """
     The PI loop must act on every tracked coarse cell, backfill included.
 
@@ -455,8 +456,8 @@ class TestPIStepsOnEveryTrackedCell(unittest.TestCase):
     hold: a stepped loop varies it there.
 
     Both are asserted in the regime where every frame rotation is exactly
-    unity (multi-section, constant energy, no RF-frequency offset --
-    ``phi_acc = gap = delta_phi_rf = 0``), so the expectation is
+    unity (multi-section, constant energy, no phase loop --
+    ``phi_acc = phi_rf_loop = 0``), so the expectation is
     unambiguous. Under a ramp each backfill cell is regulated in the frame
     of the phase accumulated up to it; that frame is pinned by
     ``TestKickFrameVoltageIsContinuousAcrossBackfill``, not here.
@@ -622,7 +623,7 @@ def _design_omega_rf(total_energy: float, harmonic: int) -> float:
     return 2.0 * np.pi * harmonic / t_rev
 
 
-class TestKickFrameVoltageIsContinuousAcrossBackfill(unittest.TestCase):
+class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
     r"""
     The kick-frame antenna voltage must not jump where nothing happens.
 
@@ -763,7 +764,7 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(unittest.TestCase):
                             ),
                         ),
                         "pi_setpoint": complex(feedback.pi_setpoint),
-                        "delta_phi_rf": float(station.delta_phi_rf),
+                        "phi_rf_loop": float(station.phi_rf_loop),
                     }
                     for feedback, station in zip(feedbacks, stations)
                 ]
@@ -806,8 +807,8 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(unittest.TestCase):
                     self.assertTrue(record["generator_silent"])
                     self.assertTrue(record["sum_is_beam_component"])
                     self.assertEqual(record["pi_setpoint"], V_DESIGN + 0.0j)
-                    # exp(+i delta_phi_rf) short-circuits to exactly 1.
-                    self.assertEqual(record["delta_phi_rf"], 0.0)
+                    # exp(+i phi_rf_loop) short-circuits to exactly 1.
+                    self.assertEqual(record["phi_rf_loop"], 0.0)
                     self.assertEqual(record["edge_beam_currents"], (0j, 0j))
 
     @staticmethod
@@ -955,7 +956,7 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(unittest.TestCase):
         self.assertEqual(checked[0]["passage"], self.N_TURNS - 1)
 
 
-class TestDrivenSteadyStateFastRamp(unittest.TestCase):
+class TestDrivenSteadyStateFastRamp(BLonDTestCase):
     """
     A driven, beam-free cavity holds its steady state on the fast ramp.
 
@@ -963,7 +964,7 @@ class TestDrivenSteadyStateFastRamp(unittest.TestCase):
     exact fixed point ``V_ss = 2 (R/Q) Q_L I_gen == V_DESIGN``: the per-step
     decay and the per-step drive both scale with ``omega * dt``, so the fixed
     point is independent of the RF frequency *and* of the step size. An
-    on-resonance cavity (``delta_omega = 0``) driven by a constant generator
+    on-resonance cavity (``delta_omega_cavity_resonance = 0``) driven by a constant generator
     must therefore sit at ``V_ss`` turn after turn, however fast the ramp
     moves and however many RF stations the ring has. Single section does, to
     ~2e-12.
@@ -1027,7 +1028,7 @@ class TestDrivenSteadyStateFastRamp(unittest.TestCase):
         self._assert_holds_steady_state(4)
 
 
-class TestReflectedPowerIsTotalOnEveryCell(unittest.TestCase):
+class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
     r"""
     A driven, beam-free cavity reflects its whole forward power on every cell.
 
@@ -1192,13 +1193,13 @@ class TestReflectedPowerIsTotalOnEveryCell(unittest.TestCase):
         self.assertLess(worst, self.GATE)
 
 
-class TestTrackReadsTheForwardSegmentPhase(unittest.TestCase):
+class TestTrackReadsTheForwardSegmentPhase(BLonDTestCase):
     """
     Each passage takes its accumulated phase from its forward segment.
 
     On a driven, beam-free fast ramp every passage must hand the
-    demodulation and the readout the kick-clock gap plus the forward
-    segment's ``accumulated_phase``, and that phase must grow from one
+    demodulation and the readout the forward segment's
+    ``accumulated_phase``, and that phase must grow from one
     passage to the next by exactly the increment of this passage's backfill
     segments against the previous passage's forward carrier. The run is
     beam-free because the phase bookkeeping is the only thing under test.
@@ -1220,8 +1221,8 @@ class TestTrackReadsTheForwardSegmentPhase(unittest.TestCase):
         Returns
         -------
         dict
-            Per station index, one ``(segments, kick_clock_slip_gap,
-            carrier_slip_gap)`` tuple per passage, in passage order.
+            Per station index, one ``(segments, forward_accumulated_phase)``
+            tuple per passage, in passage order.
         """
         passages: dict = {}
         original_track = IQCavityFeedbackCoarseGrid._track
@@ -1231,8 +1232,7 @@ class TestTrackReadsTheForwardSegmentPhase(unittest.TestCase):
             passages.setdefault(feedback.section_index, []).append(
                 (
                     tuple(feedback._segments),
-                    feedback._kick_clock_slip_gap,
-                    feedback._carrier_slip_gap,
+                    feedback._forward_accumulated_phase,
                 )
             )
 
@@ -1252,11 +1252,9 @@ class TestTrackReadsTheForwardSegmentPhase(unittest.TestCase):
     def test_carrier_phase_is_the_forward_segment_phase(self):
         passages = self._record_passages(2)
         for section, records in passages.items():
-            for index, (segments, kick_gap, carrier_gap) in enumerate(records):
+            for index, (segments, phase) in enumerate(records):
                 with self.subTest(section=section, passage=index):
-                    self.assertEqual(
-                        carrier_gap, kick_gap + segments[-1].accumulated_phase
-                    )
+                    self.assertEqual(phase, segments[-1].accumulated_phase)
 
     def test_forward_phase_grows_by_the_backfill_increment(self):
         passages = self._record_passages(2)
@@ -1291,12 +1289,12 @@ class TestTrackReadsTheForwardSegmentPhase(unittest.TestCase):
     def test_single_section_accumulates_exactly_zero(self):
         passages = self._record_passages(1)
         for records in passages.values():
-            for segments, _, _ in records:
+            for segments, _ in records:
                 for segment in segments:
                     self.assertEqual(segment.accumulated_phase, 0.0)
 
 
-class TestDrivenFeedbackIsPhaseNeutralWithoutBeam(unittest.TestCase):
+class TestDrivenFeedbackIsPhaseNeutralWithoutBeam(BLonDTestCase):
     """
     A driven, beam-free cavity on its setpoint must hand the station NO phase.
 
@@ -1355,74 +1353,13 @@ class TestDrivenFeedbackIsPhaseNeutralWithoutBeam(unittest.TestCase):
         self._assert_phase_neutral(use_controller=True)
 
 
-class TestDesignLockedDriveWalkOffUnderRFOffset(unittest.TestCase):
-    r"""
-    Under ``delta_omega_rf`` the design-locked drive walks off the actual RF.
-
-    The klystron drive follows the DESIGN frequency. With a station
-    RF-frequency offset the actual RF accumulates the kick-clock slip
-    ``int delta_omega_rf dt`` relative to the design clock, so the driven
-    (generator) field must appear at MINUS that slip relative to the
-    actual RF -- real physics, not a bookkeeping artefact. The station
-    applies its kick clock ``delta_phi_rf`` through ``phi_rf`` and the
-    live tail of the slip is ``_carrier_slip_gap``, so the anchoring rule
-
-        (net phase relative to actual RF) = -(delta_phi_rf + live gap)
-
-    reduces to ``phase_correction == -delta_phi_rf`` for a beam-free,
-    matched-bias cavity (the readout composition subtracts the full slip
-    from the generator component and then adds back the live gap).
-    """
-
-    ENERGY = 63.0e9
-    N_TURNS = 6
-    #: RF-frequency offset as a fraction of omega_rf: ~0.016 rad of slip
-    #: per turn -- far above the readout's FP floor, far below a wrap.
-    OFFSET_FRACTION = 1.0e-7
-    TOLERANCE = 1.0e-9
-
-    def test_driven_field_appears_at_minus_the_kick_clock_slip(self):
-        """Beam-free driven cavity: ``phase_correction == -delta_phi_rf``."""
-        harmonic = int(HARMONIC - HARMONIC % 2)
-        from blond import ConstantMagneticCycle
-
-        t_rev = ConstantMagneticCycle(
-            reference_particle=mu_plus,
-            value=self.ENERGY,
-            in_unit="total energy",
-        ).get_t_rev_init(CIRCUMFERENCE, particle_type=mu_plus)
-        delta_omega_rf = self.OFFSET_FRACTION * 2.0 * np.pi * harmonic / t_rev
-        rec = _run_config(
-            1,
-            self.ENERGY,
-            0.0,
-            self.N_TURNS,
-            intensity=0.0,
-            use_controller=False,
-            delta_omega_rf=delta_omega_rf,
-        )
-        phi_corr = np.array(rec["phi_corr"])[:, 0]
-        delta_phi_rf = np.array(rec["delta_phi_rf"])[:, 0]
-        # The premise has teeth: the kick clock really accumulates.
-        self.assertGreater(float(np.abs(delta_phi_rf[-1])), 0.05)
-        np.testing.assert_allclose(
-            phi_corr,
-            -delta_phi_rf,
-            atol=self.TOLERANCE,
-            err_msg=(
-                "the design-locked drive does not appear at minus the "
-                "kick-clock slip relative to the actual RF"
-            ),
-        )
-
-
-class TestDetunedLoopHoldsSetpointAcrossBackfillSpan(unittest.TestCase):
+class TestDetunedLoopHoldsSetpointAcrossBackfillSpan(BLonDTestCase):
     r"""
     A detuned, PI-regulated cavity must hold its setpoint all turn long.
 
-    With ``delta_omega != 0`` the matched no-beam drive is no longer the
+    With ``delta_omega_cavity_resonance != 0`` the matched no-beam drive is no longer the
     feedforward bias but ``I_0 (1 - i tan psi)``,
-    ``tan psi = 2 Q_L delta_omega / omega_rf``: cancelling the detuning
+    ``tan psi = 2 Q_L delta_omega_cavity_resonance / omega_rf``: cancelling the detuning
     precession needs a reactive standing current, which the PI finds on the
     forward span. A multi-section ring then replays the remaining
     ``(N - 1) / N`` of the turn as no-beam backfill segments, and it must
@@ -1500,7 +1437,7 @@ class TestDetunedLoopHoldsSetpointAcrossBackfillSpan(unittest.TestCase):
 
         This is what proves the detuned failure above comes from the
         detuning and not from a broken fixture: same ring, same loop, same
-        assertion, only ``delta_omega = 0``.
+        assertion, only ``delta_omega_cavity_resonance = 0``.
         """
         rec = _run_config(
             self.N_SECTIONS,
@@ -1534,7 +1471,7 @@ class TestDetunedLoopHoldsSetpointAcrossBackfillSpan(unittest.TestCase):
         self.assertGreater(float(rec["v_dev_grid"][-1].max()), 0.2)
 
 
-class TestPIFullTrackingSingleSectionFastRamp(unittest.TestCase):
+class TestPIFullTrackingSingleSectionFastRamp(BLonDTestCase):
     """Single section, strong beam loading, fast (transition-adjacent) ramp."""
 
     ENERGY = 4.0e9
@@ -1550,26 +1487,26 @@ class TestPIFullTrackingSingleSectionFastRamp(unittest.TestCase):
     # Regenerate with PI_TRACKING_PRINT_PINS=1.
     PIN_V_MIN = np.array(
         [
-            28874969.432303112,
-            28844507.26413691,
-            28792090.37687803,
-            28734780.130662423,
-            28687939.987144604,
-            28660078.762072034,
-            28657066.26975915,
-            28679681.376705285,
+            28875101.655302018,
+            28844605.811203506,
+            28792155.714273956,
+            28734827.484846223,
+            28687977.40903313,
+            28660095.340831187,
+            28657089.357474703,
+            28679698.639666338,
         ]
     )
     PIN_I_MAX_DEV = np.array(
         [
-            57.50120699475231,
-            57.467029820637215,
-            57.24485871262254,
-            56.88472234385635,
-            56.55476562737862,
-            56.27678988883557,
-            55.958367705224816,
-            55.5968395759544,
+            57.50358813791379,
+            57.46873712325626,
+            57.24592136908525,
+            56.88544821591101,
+            56.555314200953326,
+            56.27690797489527,
+            55.95863825946026,
+            55.596993051781396,
         ]
     )
 
@@ -1623,7 +1560,7 @@ class TestPIFullTrackingSingleSectionFastRamp(unittest.TestCase):
         )
 
 
-class TestPIFullTrackingMultiSectionSlowRamp(unittest.TestCase):
+class TestPIFullTrackingMultiSectionSlowRamp(BLonDTestCase):
     """
     Two sections, strong beam loading, operating-point (slow) ramp.
 
@@ -1661,22 +1598,22 @@ class TestPIFullTrackingMultiSectionSlowRamp(unittest.TestCase):
     # pins to <= 9.3e-10, so the move is the Euler truncation.
     PIN_V_MIN = np.array(
         [
-            [29720242.194671847, 29718281.72720342],
-            [29714414.203314707, 29708787.932021037],
-            [29701375.86495218, 29691965.543755144],
-            [29681187.610761583, 29669361.537674204],
-            [29657143.780837268, 29644959.143025886],
-            [29633286.627059486, 29622239.902350448],
+            [29720686.311037205, 29718756.27276123],
+            [29714868.204984505, 29709251.514691707],
+            [29701832.26714824, 29692478.997309662],
+            [29681657.718239818, 29669851.960596606],
+            [29657621.161174756, 29645477.11297619],
+            [29633868.347459655, 29622809.0516543],
         ]
     )
     PIN_I_MAX_DEV = np.array(
         [
-            [56.6202036789715, 56.6201998723662],
-            [56.6231898063932, 56.62319859551216],
-            [56.62746066373908, 56.629245415704844],
-            [56.637496965218205, 56.644769493713795],
-            [56.657129613371076, 56.6686142098662],
-            [56.69236043931437, 56.717281304850594],
+            [56.63791081603876, 56.63906342813001],
+            [56.64104144201489, 56.641231341289156],
+            [56.644850628133554, 56.64841421845818],
+            [56.6546001668863, 56.66218981802614],
+            [56.67367337445233, 56.6862489978452],
+            [56.711675030814966, 56.73582751319121],
         ]
     )
 
@@ -1729,7 +1666,7 @@ class TestPIFullTrackingMultiSectionSlowRamp(unittest.TestCase):
         )
 
 
-class TestPIFullTrackingMultiSectionFastRamp(unittest.TestCase):
+class TestPIFullTrackingMultiSectionFastRamp(BLonDTestCase):
     """
     Two sections, strong beam loading, transition-adjacent fast ramp.
 
@@ -1780,22 +1717,22 @@ class TestPIFullTrackingMultiSectionFastRamp(unittest.TestCase):
     # turn 1. The physical validation gates remain unchanged.
     PIN_V_MIN = np.array(
         [
-            [29587395.018831506, 29543722.390324343],
-            [29455155.753527947, 29333766.51191205],
-            [29203703.009337213, 29095079.58707814],
-            [29028538.370241813, 29012956.799688347],
-            [29048306.225948744, 29130971.649211258],
-            [29248433.286558207, 29377387.0737793],
+            [29587938.133928843, 29544294.27454843],
+            [29455641.705598153, 29334221.368279517],
+            [29204049.460080918, 29095336.204429694],
+            [29028740.29674523, 29013179.733474284],
+            [29048524.23273264, 29131267.16098882],
+            [29248811.304775227, 29377900.469029594],
         ]
     )
     PIN_I_MAX_DEV = np.array(
         [
-            [56.68212090950253, 56.75903304832277],
-            [56.846225008249874, 56.86330624651038],
-            [56.77700979679049, 56.607720984164736],
-            [56.39824534451811, 56.20995488847329],
-            [56.082228114374274, 56.05750952171812],
-            [56.1316647038373, 56.260469707261294],
+            [56.698917272010874, 56.77562101799427],
+            [56.858944589660965, 56.87413986935526],
+            [56.78474041226436, 56.613193448518324],
+            [56.40245734438234, 56.21463663951346],
+            [56.086838727884334, 56.06397329361385],
+            [56.140369612472156, 56.27334676177378],
         ]
     )
 
@@ -1884,7 +1821,7 @@ class TestPIFullTrackingMultiSectionFastRamp(unittest.TestCase):
         )
 
 
-class TestDemodulationFrameIsStatedNotDerived(unittest.TestCase):
+class TestDemodulationFrameIsStatedNotDerived(BLonDTestCase):
     r"""
     The beam current is demodulated at exactly ``pi``, not at the geometry.
 
@@ -1989,7 +1926,7 @@ class TestDemodulationFrameIsStatedNotDerived(unittest.TestCase):
         self.assertLess(float(lags.max()), 1.0e-9)
 
 
-class TestPhaseStepKeepsTheBeamInducedFieldInPlace(unittest.TestCase):
+class TestPhaseStepKeepsTheBeamInducedFieldInPlace(BLonDTestCase):
     r"""
     A step of the station's RF phase must not move the wake already there.
 
@@ -2019,15 +1956,19 @@ class TestPhaseStepKeepsTheBeamInducedFieldInPlace(unittest.TestCase):
     STEP = 0.3
     GATE = 0.03
 
-    def _record(self, step: float) -> dict:
+    def _record(self, step: float, attribute: str = "phi_rf_loop") -> dict:
         """
-        Track the undriven cavity, stepping ``phi_rf_loop`` after turn 1.
+        Track the undriven cavity, stepping an RF phase after turn 1.
 
         Parameters
         ----------
         step
-            Offset [rad] written at the end of turn 1; ``0`` for the
+            Offset [rad] added at the end of turn 1; ``0`` for the
             reference run.
+        attribute
+            ``"phi_rf_loop"`` (what a phase loop writes) or
+            ``"phi_rf_design"`` (what a phase programme schedules): either
+            moves the RF reference and neither may move the field.
 
         Returns
         -------
@@ -2040,7 +1981,11 @@ class TestPhaseStepKeepsTheBeamInducedFieldInPlace(unittest.TestCase):
             turns_seen.append(1)
             if len(turns_seen) == 2:
                 for station in stations:
-                    station.phi_rf_loop = step
+                    setattr(
+                        station,
+                        attribute,
+                        getattr(station, attribute) + step,
+                    )
 
         return _run_config(
             1,
@@ -2055,33 +2000,36 @@ class TestPhaseStepKeepsTheBeamInducedFieldInPlace(unittest.TestCase):
 
     def test_readout_phase_is_continuous_across_the_step(self):
         """Absolute readout phase on turn 2 agrees with the unstepped run."""
-        stepped = self._record(self.STEP)
         reference = self._record(0.0)
-        absolute_stepped = stepped["phi_corr"][:, 0] + stepped["phi_rf"][:, 0]
         absolute_reference = (
             reference["phi_corr"][:, 0] + reference["phi_rf"][:, 0]
         )
-        # Identical before the step, and the step really is applied.
-        np.testing.assert_array_equal(
-            absolute_stepped[:2], absolute_reference[:2]
-        )
-        self.assertAlmostEqual(
-            float(stepped["phi_rf"][2, 0] - reference["phi_rf"][2, 0]),
-            self.STEP,
-        )
-        self.assertLess(
-            abs(float(absolute_stepped[2] - absolute_reference[2])),
-            self.GATE,
-            "the beam-induced field followed the RF phase step",
-        )
+        for attribute in ("phi_rf_loop", "phi_rf_design"):
+            with self.subTest(attribute=attribute):
+                stepped = self._record(self.STEP, attribute)
+                absolute_stepped = (
+                    stepped["phi_corr"][:, 0] + stepped["phi_rf"][:, 0]
+                )
+                # Identical before the step, and the step really is applied.
+                np.testing.assert_array_equal(
+                    absolute_stepped[:2], absolute_reference[:2]
+                )
+                self.assertAlmostEqual(
+                    float(stepped["phi_rf"][2, 0] - reference["phi_rf"][2, 0]),
+                    self.STEP,
+                )
+                self.assertLess(
+                    abs(float(absolute_stepped[2] - absolute_reference[2])),
+                    self.GATE,
+                    "the beam-induced field followed the RF phase step",
+                )
 
 
-class TestPhaseStepWalksTheGeneratorFieldOff(unittest.TestCase):
+class TestPhaseStepWalksTheGeneratorFieldOff(BLonDTestCase):
     r"""
-    The design-locked drive appears at minus a phase step, like a slip.
+    The design-locked drive appears at minus a phase step.
 
-    Twin of ``TestDesignLockedDriveWalkOffUnderRFOffset`` for the
-    per-station loop's channel: a beam-free, matched-bias cavity with no
+    The per-station loop's channel: a beam-free, matched-bias cavity with no
     controller sits on its setpoint; step ``phi_rf_loop`` and the readout
     must report ``phase_correction == -step`` from the next passage on,
     because the generator field did not move while the RF reference did.
@@ -2138,10 +2086,10 @@ class TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace(
 
     Fixture: the undriven cavity of the sibling test (no bias, no initial
     voltage, no controller, so the readout is the beam-induced field
-    alone), a window of 3.25 RF periods with the bunch placed two RF
-    periods in, so its cell is one coarse cell after the first forward
-    cell, and a gain-0 loop carrying a programme that steps exactly at the
-    bunch's cell of turn ``STEP_TURN``. Nothing can move the field before
+    alone), a window of 3.25 RF periods with the bunch placed at 2 RF
+    periods, so its cell is two coarse cells after the first forward
+    cell, and a gain-0 loop carrying a programme that steps one cell after
+    the first forward cell of turn ``STEP_TURN``, before the bunch's. Nothing can move the field before
     the bunch of that passage is kicked, so the absolute kick phase the
     bunch sees must equal the unstepped run's to float noise. The coarse
     grid at the bunch cell is the control: its lab-frame phase never moved.
@@ -2259,8 +2207,11 @@ class TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace(
 
     def test_the_step_lands_inside_the_window_before_the_bunch(self):
         """Non-vacuity: the geometry puts a sample between the two cells."""
+        # Forward cell 2: the cell the demodulation bins the bunch into.
+        # (Counting cells from the window start, as before 2026-12-21,
+        # gave 1.)
         self.assertEqual(
-            int(self.reference["bunch_offset"][self.STEP_TURN]), 1
+            int(self.reference["bunch_offset"][self.STEP_TURN]), 2
         )
         self.assertGreater(self.step_cell, self.first_forward_cell)
         self.assertLessEqual(self.step_cell, self.bunch_cell)
@@ -2305,7 +2256,7 @@ class TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace(
         )
 
 
-class TestStationPhaseLoopOnTheRing(unittest.TestCase):
+class TestStationPhaseLoopOnTheRing(BLonDTestCase):
     r"""
     The attached loop damps a launch error, and is bit-neutral at zero gain.
 
@@ -2426,7 +2377,7 @@ class TestStationPhaseLoopOnTheRing(unittest.TestCase):
                 np.testing.assert_array_equal(with_elements[key], without[key])
 
 
-class TestKernelMatchesReferenceEndToEnd(unittest.TestCase):
+class TestKernelMatchesReferenceEndToEnd(BLonDTestCase):
     """The numba envelope kernel reproduces the reference over a full run."""
 
     def test_multi_section_kernel_vs_python_bit_identical(self):
@@ -2457,6 +2408,130 @@ class TestKernelMatchesReferenceEndToEnd(unittest.TestCase):
                 rec_python[key],
                 err_msg=f"kernel vs python diverged in {key!r}",
             )
+
+
+class TestRfFrequencyOffsetIsRefused(BLonDTestCase):
+    """
+    The MuCol feedback does not support an RF-frequency offset.
+
+    Its frames are anchored to the design RF, and a global frequency loop
+    is incompatible with the MuCol architecture, so a station
+    ``delta_omega_rf`` other than zero is refused, whether it is preset
+    before the run or written during it (e.g. by a beam feedback).
+    """
+
+    ENERGY = 63.0e9
+    OFFSET = 2.0 * np.pi * 100.0
+
+    def test_a_preset_offset_is_refused_at_run_start(self):
+        """A nonzero offset on the station stops the run before tracking."""
+        with self.assertRaisesRegex(NotImplementedError, "delta_omega_rf"):
+            _run_config(
+                2,
+                self.ENERGY,
+                0.0,
+                2,
+                intensity=0.0,
+                delta_omega_rf=self.OFFSET,
+            )
+
+    def test_an_offset_written_during_the_run_is_refused(self):
+        """An offset switched on mid-run stops the next passage."""
+
+        def hook(feedbacks, stations):
+            stations[0].delta_omega_rf = self.OFFSET
+
+        with self.assertRaisesRegex(NotImplementedError, "delta_omega_rf"):
+            _run_config(
+                2,
+                self.ENERGY,
+                0.0,
+                3,
+                intensity=0.0,
+                per_turn_hook=hook,
+            )
+
+
+_ORIGINAL_CLOCK_PHASE_LOOP = IQCavityFeedbackCoarseGrid._clock_phase_loop
+
+
+class TestPhaseLoopMeasuresTheBunchItKicks(BLonDTestCase):
+    """The phase loop's measurement refers to the charge it acts on.
+
+    Two properties of what the cavity feedback hands the loop on every
+    passage: the coarse cell it treats as the bunch's own (the frame of
+    the readout and of the deposit) is the forward cell the demodulation
+    actually bins the bunch into, and the centroid it measures is that of
+    the particles inside the feedback's profile window, as a pickup over
+    that window sees it -- not the mean over every macroparticle.
+    """
+
+    def test_the_bunch_cell_is_the_charged_forward_cell(self):
+        """Cell of the readout frame == cell holding the bunch's charge.
+
+        The default window starts at 0.75 t_rf and the bunch sits at
+        1.3 t_rf: counting cells from the window start put the bunch in
+        forward cell 0, while its charge is binned into forward cell 1.
+        """
+        cells = []
+
+        def record(feedbacks, stations):
+            feedback = feedbacks[0]
+            charge = np.abs(feedback.beam_current_forward_coarse_grid)
+            cells.append(
+                (
+                    int(feedback._readout_frame_cell)
+                    - int(feedback.forward_offset),
+                    int(np.argmax(charge)),
+                )
+            )
+
+        _run_config(
+            1,
+            4.0e9,
+            0.0,
+            3,
+            per_turn_hook=record,
+            phase_loop={"gain": 0.05, "n_delay": 1},
+            bunch_shift_t_rf=1.3,
+        )
+        self.assertEqual(len(cells), 3)
+        for readout_cell, charged_cell in cells:
+            self.assertEqual(readout_cell, charged_cell)
+
+    def test_escaped_particles_do_not_move_the_measured_centroid(self):
+        """A few particles far outside the window leave the phase alone.
+
+        Twelve of 50 000 macroparticles moved 300 ns away shifted the
+        measured centroid phase by about 1.7 degrees while it was the
+        mean over every macroparticle; a pickup over the profile window
+        does not see them.
+        """
+        errors = {}
+        for escaped in (False, True):
+
+            def clock(self, beam, span, escaped=escaped):
+                if escaped:
+                    beam._dt.array_local[:12] += 300e-9
+                return _ORIGINAL_CLOCK_PHASE_LOOP(self, beam=beam, span=span)
+
+            with mock.patch.object(
+                IQCavityFeedbackCoarseGrid, "_clock_phase_loop", clock
+            ):
+                rec = _run_config(
+                    1,
+                    4.0e9,
+                    0.0,
+                    1,
+                    phase_loop={"gain": 0.0, "n_delay": 0},
+                )
+            errors[escaped] = np.asarray(rec["phase_loop"].errors)
+        self.assertEqual(len(errors[False]), 1)
+        # The 12 displaced particles drop out of the window, so the
+        # centroid moves only by their missing share of the bunch.
+        np.testing.assert_allclose(
+            errors[True], errors[False], rtol=0.0, atol=np.deg2rad(0.01)
+        )
 
 
 if __name__ == "__main__":

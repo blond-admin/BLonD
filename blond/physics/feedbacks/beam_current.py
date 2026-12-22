@@ -232,11 +232,10 @@ def rf_beam_current(
         default) derives the rotation from ``dT`` as before.
     carrier_phase_offset : float
         Additional demodulation-carrier phase [rad], on top of the
-        ``dT``-derived rotation. Used by the timing class to anchor the
-        carrier to the accumulated actual RF phase
-        (``- int delta_omega_rf dt`` since simulation start) when the
-        parent station runs with an RF-frequency offset. Without one it
-        is exactly ``0.0`` (bit-identical demodulation). A pure phase: it
+        ``dT``-derived rotation. Used by the coarse-grid feedback to
+        anchor the carrier to the phase the beam sees, minus the station
+        phase and the accumulated registration phase. Unused it is
+        exactly ``0.0`` (bit-identical demodulation). A pure phase: it
         must not (and does not) move the fine-to-coarse binning, which
         follows the physical sample times.
     forbid_charge_in_last_coarse_cell : bool
@@ -343,12 +342,12 @@ def rf_beam_current(
     #   * dT is the tail left by the PRECEDING coarse segment, normally
     #     t_rf / 2, so the frame is pi (mod 2 pi) -- which the coarse-grid
     #     caller states exactly rather than deriving;
-    #   * carrier_phase_offset is ``-(phi_rf + carrier_slip_gap)``, i.e.
+    #   * carrier_phase_offset is ``-(phi_rf + accumulated_phase)``, i.e.
     #     minus the total the station's kick and the readout's
     #     phase_correction add back on top of ``angle(V_ant)``;
     #   * the readout itself is POLAR and referenced to the station
     #     setpoint (``cartesian_to_polar`` -> ``phase_correction =
-    #     alpha_sum - angle(station voltage) + carrier_slip_gap``),
+    #     alpha_sum - angle(station voltage) + accumulated_phase``),
     #     applied as ``sin(omega_rf t + phi_rf +
     #     phase_offsets)``.
     # Do NOT re-derive the sign from a lab-frame identity such as

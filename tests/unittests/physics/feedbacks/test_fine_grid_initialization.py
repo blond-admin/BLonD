@@ -74,7 +74,9 @@ class TestFineGridInitialization(BLonDTestCase):
                         detuning=detuning,
                     ):
                         feedback = self.make_feedback(
-                            left, second_order, delta_omega=detuning
+                            left,
+                            second_order,
+                            delta_omega_cavity_resonance=detuning,
                         )
                         exponent = -self.omega / 200 + 1j * detuning
                         expected = np.exp(
@@ -289,7 +291,7 @@ class TestFineGridInitialization(BLonDTestCase):
 
     def test_circuit_track_hands_off_at_the_physical_seed_time(self):
         """Exercise the handoff after the real coarse recursion."""
-        feedback = self.make_feedback(delta_omega=2e7)
+        feedback = self.make_feedback(delta_omega_cavity_resonance=2e7)
         feedback._residual_time_last_rf_centers_calculation = 0
         feedback._last_rf_centers_entry = None
         feedback.antenna_voltage_coarse_grid = None

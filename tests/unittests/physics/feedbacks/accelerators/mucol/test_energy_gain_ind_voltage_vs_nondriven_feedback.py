@@ -183,7 +183,7 @@ class TestEnergyGainMTWvsNonDrivenFeedback(BLonDTestCase):
                 n_cavities=1,
                 initial_voltage=self.V_design,
                 n_rf_periods_per_coarse_grid=1,
-                delta_omega=0.0,
+                delta_omega_cavity_resonance=0.0,
             )
             rf = SingleHarmonicRFStation(
                 voltage=self.V_design,

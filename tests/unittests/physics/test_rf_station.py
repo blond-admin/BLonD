@@ -173,126 +173,6 @@ class TestRFStationBaseClass(BLonDTestCase):
         with self.assertRaisesRegex(AttributeError, "`phi_rf` can not be"):
             shc.phi_rf = 0
 
-    def test_delta_omega_rf_warns_on_post_init_change(self):
-        shc = SingleHarmonicRFStation(
-            section_index=1,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=None,
-        )
-        # Re-assigning the same value (including the init value) must not warn.
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            shc.delta_omega_rf = shc.delta_omega_rf
-        # Changing it after initialisation warns: downstream cavity feedbacks
-        # sample it once per turn and treat it as constant within a turn.
-        with self.assertWarnsRegex(
-            UserWarning, "delta_omega_rf changed after"
-        ):
-            shc.delta_omega_rf = 1.0e3
-
-    def test_delta_omega_rf_change_raises_in_multi_station_ring(self):
-        shc = SingleHarmonicRFStation(
-            section_index=1,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=None,
-        )
-        # Simulate run start in a ring with more than one RF station AND a
-        # cavity feedback somewhere in it -- the reference tracking of that
-        # feedback is the whole reason the offset cannot move mid-run.
-        shc._n_rf_stations_in_ring = 2
-        shc._cavity_feedback_in_ring = True
-        # Re-assigning the same value stays silent.
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            shc.delta_omega_rf = shc.delta_omega_rf
-        # Changing it is forbidden: the cavity-feedback reference tracking
-        # spans the other stations' sections, so a change during the turn
-        # would be applied inconsistently across segments.
-        with self.assertRaisesRegex(RuntimeError, "more than one RF station"):
-            shc.delta_omega_rf = 1.0e3
-
-    def test_delta_omega_rf_change_allowed_without_cavity_feedback(self):
-        """A multi-station ring with no cavity feedback is unconstrained.
-
-        The guard exists because a cavity feedback reconstructs the reference
-        across the OTHER stations' sections, so a mid-run change cannot be
-        applied consistently.  With no cavity feedback anywhere in the ring
-        there is no such reconstruction, and a beam feedback (phase or radial
-        loop) must be free to write the offset every turn -- which is exactly
-        what ``BeamFeedbackBase`` does.
-        """
-        shc = SingleHarmonicRFStation(
-            section_index=1,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=None,
-        )
-        shc._n_rf_stations_in_ring = 2
-        shc._cavity_feedback_in_ring = False
-
-        shc.delta_omega_rf = 1.0e3
-
-        self.assertEqual(shc.delta_omega_rf, 1.0e3)
-
-    def test_on_run_simulation_detects_cavity_feedback_in_ring(self):
-        """The guard arms off the ring's cavity feedbacks, not the count."""
-        from blond.physics.rf_station import RFStationBaseClass
-
-        plain = SingleHarmonicRFStation(
-            section_index=1,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=None,
-        )
-        other = SingleHarmonicRFStation(
-            section_index=2,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=None,
-        )
-        simulation = Mock()
-        simulation.ring.elements.get_elements.return_value = (plain, other)
-        plain._update_n_rf_stations_in_ring(simulation)
-        self.assertFalse(plain._cavity_feedback_in_ring)
-
-        with_feedback = SingleHarmonicRFStation(
-            section_index=2,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=Mock(spec=LocalFeedback),
-        )
-        simulation.ring.elements.get_elements.return_value = (
-            plain,
-            with_feedback,
-        )
-        plain._update_n_rf_stations_in_ring(simulation)
-        self.assertTrue(plain._cavity_feedback_in_ring)
-
-    def test_on_run_simulation_counts_rf_stations_in_ring(self):
-        from blond.physics.rf_station import RFStationBaseClass
-
-        shc = SingleHarmonicRFStation(
-            section_index=1,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=None,
-        )
-        other = SingleHarmonicRFStation(
-            section_index=2,
-            local_wakefield=None,
-            beam_feedback=None,
-            cavity_feedback=None,
-        )
-        simulation = Mock()
-        simulation.ring.elements.get_elements.return_value = (shc, other)
-        shc._update_n_rf_stations_in_ring(simulation)
-        self.assertEqual(shc._n_rf_stations_in_ring, 2)
-        simulation.ring.elements.get_elements.assert_called_once_with(
-            RFStationBaseClass
-        )
-
     def test_beam_feedback_presence_detection(self):
         from blond.physics.feedbacks.beam_feedback import (
             BeamFeedbackBase,
@@ -849,7 +729,7 @@ class TestRFStationBaseClass(BLonDTestCase):
         )
 
 
-class TestAttachCavityFeedbackIndexValidation(unittest.TestCase):
+class TestAttachCavityFeedbackIndexValidation(BLonDTestCase):
     """
     ``attach_cavity_feedback`` slot handling.
 
@@ -2193,6 +2073,103 @@ class TestStationKickMatchesBlonder(BLonDTestCase):
                     atol=1e-9,
                 )
 
+    def test_pooled_kick_applies_the_reference_term_once(self) -> None:
+        """A delayed kick gives the same ``dE`` as the direct kick.
+
+        The pooled kick multiplies everything registered by the beam's
+        signed charge, while the direct kick applies
+        ``charge * V - reference_energy_change``. Registering
+        ``V - reference_energy_change`` therefore scaled the reference term
+        by the charge: wrong in sign for a negative or counter-rotating
+        beam, wrong in size for an ion.
+        """
+        from blond.experimental import PooledInterpolationKick
+
+        t_rf = self._t_rf()
+        reference_energy_change = 5e4
+        time_axis = np.linspace(0.0, t_rf, 64)
+        voltage = self.voltage * np.sin(2 * np.pi * time_axis / t_rf)
+        dt = np.linspace(0.1 * t_rf, 0.9 * t_rf, 11)
+        for particle_type in (mu_minus, mu_plus, lead_82):
+            with self.subTest(charge=float(particle_type.charge)):
+                direct = self._single()
+                beam_direct = Beam(intensity=1e9, particle_type=particle_type)
+                beam_direct.setup_beam(
+                    dt=dt.copy(),
+                    dE=np.zeros_like(dt),
+                    reference_time=0.0,
+                    reference_total_energy=450e9,
+                )
+                direct._track_interp(
+                    beam=beam_direct,
+                    reference_energy_change=reference_energy_change,
+                    time_axis=time_axis,
+                    voltage=voltage,
+                )
+
+                pool = PooledInterpolationKick()
+                pooled = SingleHarmonicRFStation.headless(
+                    section_index=0,
+                    voltage=self.voltage,
+                    phi_rf=0.0,
+                    harmonic=self.harmonic,
+                    circumference=self.circumference,
+                    beam_reference_beta=1.0,
+                    delayed_kick=pool,
+                    delayed_kick_time_axis=time_axis,
+                )
+                beam_pooled = Beam(intensity=1e9, particle_type=particle_type)
+                beam_pooled.setup_beam(
+                    dt=dt.copy(),
+                    dE=np.zeros_like(dt),
+                    reference_time=0.0,
+                    reference_total_energy=450e9,
+                )
+                pooled._track_interp(
+                    beam=beam_pooled,
+                    reference_energy_change=reference_energy_change,
+                    time_axis=time_axis,
+                    voltage=voltage,
+                )
+                pool.track(beam_pooled)
+
+                np.testing.assert_allclose(
+                    copy_to_cpu(beam_pooled.read_partial_dE()),
+                    copy_to_cpu(beam_direct.read_partial_dE()),
+                    rtol=1e-12,
+                    atol=1e-6,
+                )
+
+    def test_window_check_runs_on_power_of_two_kicks(self) -> None:
+        """The window check reads the device on kicks 1, 2, 4, 8, ...
+
+        Each check brings two full-beam reductions to the host, so it must
+        not run on every interpolated kick. A beam that leaves the window
+        at kick 3 is reported at kick 4, the next checked one.
+        """
+        t_rf = self._t_rf()
+        time_axis = np.linspace(0.25 * t_rf, 0.75 * t_rf, 16)
+        station = self._single()
+        reported_at = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for kick in range(1, 9):
+                beam = self._beam(
+                    np.array([0.5 * t_rf, (0.6 if kick < 3 else 0.1) * t_rf])
+                )
+                station._track_interp(
+                    beam=beam,
+                    reference_energy_change=0.0,
+                    time_axis=time_axis,
+                    voltage=np.zeros_like(time_axis),
+                )
+                if not reported_at and any(
+                    "outside the interpolation window" in str(entry.message)
+                    for entry in caught
+                ):
+                    reported_at.append(kick)
+        self.assertEqual(reported_at, [4])
+
     def test_window_warning_says_what_happens_outside(self) -> None:
         """The warning describes what the kernels do outside the window.
 
@@ -2376,7 +2353,7 @@ class TestRFStationUnknownKwargs(BLonDTestCase):
         self.assertEqual(rf_station.main_harmonic_idx, 1)
 
 
-class TestCounterRotatingSynchronousPhase(unittest.TestCase):
+class TestCounterRotatingSynchronousPhase(BLonDTestCase):
     """Analytic ``phi_s`` must respect the collider's CR charge symmetry.
 
     Every acceleration kick in ``cavities.py`` uses
@@ -2504,7 +2481,7 @@ class TestCounterRotatingSynchronousPhase(unittest.TestCase):
         np.testing.assert_allclose(tune_cr, tune_co, rtol=1e-12, atol=0)
 
 
-class TestProbeBeamRefusedByCavityFeedback(unittest.TestCase):
+class TestProbeBeamRefusedByCavityFeedback(BLonDTestCase):
     """A probe beam must not be tracked through a cavity feedback.
 
     A cavity feedback computes the gap voltage from the beam it tracks,
@@ -2713,7 +2690,7 @@ class TestProbeBeamRefusedByCavityFeedback(unittest.TestCase):
             n_cavities=1,
             initial_voltage=voltage,
             n_rf_periods_per_coarse_grid=1,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
         )
         station = SingleHarmonicRFStation(
             voltage=voltage,

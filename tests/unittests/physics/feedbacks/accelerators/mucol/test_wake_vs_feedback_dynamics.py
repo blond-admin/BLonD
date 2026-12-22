@@ -30,7 +30,7 @@ beam-induced voltage is produced:
   the clean design voltage;
 * ring **B** (feedback): an ``IQCavityFeedbackCoarseGrid`` at its matched
   operating point (``initial_voltage = V_DESIGN``,
-  ``generator_current_bias = V_DESIGN / (2 R_over_Q Q_L)``, ``delta_omega = 0``)
+  ``generator_current_bias = V_DESIGN / (2 R_over_Q Q_L)``, ``delta_omega_cavity_resonance = 0``)
   -- its gap voltage bundles the design reconstruction and the beam loading.
 
 Both rings apply the design kick via ``kick_interpolated`` on the *same* profile
@@ -284,7 +284,7 @@ class TestWakeVsFeedbackDynamics(BLonDTestCase):
                 n_cavities=1,
                 initial_voltage=cls.V_DESIGN,
                 n_rf_periods_per_coarse_grid=1,
-                delta_omega=0.0,
+                delta_omega_cavity_resonance=0.0,
             )
             rf = SingleHarmonicRFStation(
                 voltage=cls.V_DESIGN,

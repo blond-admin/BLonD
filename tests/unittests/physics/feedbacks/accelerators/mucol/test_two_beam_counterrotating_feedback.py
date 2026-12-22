@@ -89,7 +89,6 @@ def _build_two_beam_simulation(
     acceleration: bool = False,
     fast_ramp: bool = False,
     n_turns: int = N_TURNS,
-    delta_omega_rf: float = 0.0,
 ):
     """
     Build the two-beam ring: half-drift / station / half-drift per section.
@@ -122,13 +121,6 @@ def _build_two_beam_simulation(
     n_turns
         Number of turns the accelerating cycle is built for (must match the
         run length). Ignored for the static cycle.
-    delta_omega_rf
-        Static RF-frequency offset [rad/s] applied to the feedback stations
-        (``station.delta_omega_rf``) from turn 0. The ``"mtw"`` convolution
-        follows the actual RF through a static resonator retuning
-        ``delta_f = delta_omega_rf / (2 pi)`` (the mapping the single-beam
-        ``delta_omega_rf`` tests validate). Mutually exclusive with
-        ``fast_ramp`` here. Default 0.0 leaves the baseline unchanged.
 
     Returns
     -------
@@ -154,14 +146,6 @@ def _build_two_beam_simulation(
         "allow_delta_t_zero": allow_delta_t_zero,
         "retune_to_rf": fast_ramp,
     }
-    # A static RF-frequency offset enters the convolution reference as a
-    # resonator retuning delta_f = delta_omega_rf / (2 pi) (the same mapping
-    # the single-beam delta_omega_rf tests validate against this solver), and
-    # the feedback side as ``station.delta_omega_rf`` below. Not combined with
-    # fast_ramp here (the two frequency mechanisms are tested separately).
-    if delta_omega_rf != 0.0:
-        solver_kwargs["retune_to_rf"] = True
-        solver_kwargs["delta_f"] = delta_omega_rf / (2 * np.pi)
 
     ring = Ring(
         circumference=_base().MULTITURN_CIRCUMFERENCE,
@@ -213,7 +197,7 @@ def _build_two_beam_simulation(
                 n_cavities=1,
                 initial_voltage=_base().MULTITURN_V_DESIGN,
                 n_rf_periods_per_coarse_grid=1,
-                delta_omega=0.0,
+                delta_omega_cavity_resonance=0.0,
             )
             station = SingleHarmonicRFStation(
                 voltage=_base().MULTITURN_V_DESIGN,
@@ -222,15 +206,6 @@ def _build_two_beam_simulation(
                 cavity_feedback=feedback,
                 section_index=sec,
             )
-            # RF-frequency offset on every feedback station, before the run so
-            # it is active from turn 0 (matches the mtw resonator's static
-            # delta_f). Set pre-run, while the station count is not yet known,
-            # so the multi-station setter guard does not fire; suppress its
-            # once-per-turn advisory warning.
-            if delta_omega_rf != 0.0:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    station.delta_omega_rf = delta_omega_rf
             collected.append(station)
 
         elements += [
@@ -277,7 +252,6 @@ def _run_two_beam_case(
     acceleration: bool = False,
     fast_ramp: bool = False,
     n_turns: int = N_TURNS,
-    delta_omega_rf: float = 0.0,
 ) -> list:
     """
     Run a two-beam Simulation and collect a voltage per turn per section.
@@ -297,8 +271,6 @@ def _run_two_beam_case(
     n_turns
         Number of turns to simulate (and to build the accelerating cycle
         for). Default is the module-level ``N_TURNS``.
-    delta_omega_rf
-        See :func:`_build_two_beam_simulation`.
 
     Returns
     -------
@@ -314,7 +286,6 @@ def _run_two_beam_case(
         acceleration=acceleration,
         fast_ramp=fast_ramp,
         n_turns=n_turns,
-        delta_omega_rf=delta_omega_rf,
     )
     per_turn = []
 
@@ -444,12 +415,6 @@ ACCEL_N_TURNS = 5
 # the much smaller carried-wake error need not decrease from that new floor.
 # A frame-slip sign error grows by percentage points, far above this budget.
 MAX_ACCEL_ERROR_GROWTH = 1e-4
-
-# Static RF-frequency offset for the two-beam delta_omega_rf coverage (the
-# same 2000 rad/s the single-beam multi-section delta_omega_rf test uses), run
-# over five turns so any per-turn slip-anchor error accumulates visibly.
-DELTA_OMEGA_RF = 2.0e3
-DELTA_OMEGA_RF_N_TURNS = 5
 
 
 class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
@@ -628,176 +593,6 @@ class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
         )
 
 
-class TestTwoBeamDeltaOmegaRfOffsetPassages(BLonDTestCase):
-    """
-    Offset two-beam passages with an RF-frequency offset: feedback vs conv.
-
-    The last untested corner of the demodulation slip anchor. The
-    ``delta_omega_rf`` demod-anchoring (design-clock coarse grid plus the
-    accumulated slip ``-(delta_phi_rf + live gap)`` carried as a constant
-    demodulation phase) is validated for the *forward* stream both alone
-    (``test_multiturn_delta_omega_rf_*``) and, here, its lone counter-rotating
-    equivalent -- but a lone beam is tracked *forward* by ``MainloopSingleBeam``
-    regardless of direction. Only the *two-beam*
-    ``MainloopCounterRotatingBeams`` walks the counter-rotating beam through the
-    ring in **reverse** element order, so whether the slip anchor carries the
-    right sign/value for the reverse stream is exercised for the first time
-    here.
-
-    Two sections on the **static** cycle (no acceleration -- the frame slip is
-    purely the RF-frequency offset, isolating it from the ramp frame-slip that
-    :class:`TestTwoBeamAcceleratingOffsetPassages` covers) with
-    ``delta_omega_rf = 2000`` rad/s. Even section count keeps the stations off
-    the meeting azimuths (arrivals ``T_rev / 2`` apart). The feedback's
-    beam-induced part (two-beam gap voltage minus the two-beam zero-intensity
-    reference, both with the offset, so the offset's rotation of the empty-
-    cavity voltage cancels by linearity) must track the two-beam multi-pass
-    **retuning** convolution (``delta_f = delta_omega_rf / (2 pi)``) with no
-    per-turn-growing error. A reverse-stream slip-anchor sign/value error would
-    leave a per-turn-growing phase error in the carried two-beam wake that the
-    lone-beam and zero-offset tests structurally cannot catch.
-    """
-
-    _cache: dict = {}
-
-    @classmethod
-    def _dw_two_beam(cls, mode: str) -> list:
-        """
-        Run (once per mode) and cache the offset two-section case.
-
-        Parameters
-        ----------
-        mode
-            See :func:`_build_two_beam_simulation`.
-
-        Returns
-        -------
-        list
-            ``[turn][section]`` collected voltage arrays.
-        """
-        if mode not in cls._cache:
-            cls._cache[mode] = _run_two_beam_case(
-                2,
-                mode,
-                delta_omega_rf=DELTA_OMEGA_RF,
-                n_turns=DELTA_OMEGA_RF_N_TURNS,
-            )
-        return cls._cache[mode]
-
-    @classmethod
-    def _beam_induced_per_turn(cls) -> list:
-        """
-        Feedback beam-induced voltage ``[turn][section]`` with the offset.
-
-        The two-beam beam run's gap voltage minus the two-beam zero-intensity
-        reference, isolating the beam-induced part by linearity (and
-        cancelling the offset's common rotation of the empty-cavity voltage).
-
-        Returns
-        -------
-        list
-            ``[turn][section]`` beam-induced voltage arrays.
-        """
-        gap_beam = cls._dw_two_beam("fb")
-        gap_reference = cls._dw_two_beam("fb_reference")
-        return [
-            [
-                beam_section - reference_section
-                for beam_section, reference_section in zip(
-                    gap_beam_turn, gap_reference_turn, strict=True
-                )
-            ]
-            for gap_beam_turn, gap_reference_turn in zip(
-                gap_beam, gap_reference, strict=True
-            )
-        ]
-
-    def test_delta_omega_rf_feedback_matches_two_beam_convolution(self):
-        """
-        The offset two-beam feedback matches the two-beam retuning conv.
-
-        Pins the reverse-stream slip anchor: both counter-rotating beams
-        traverse the ring in opposite element orders while the demodulation is
-        anchored to the station's accumulated ``delta_omega_rf`` slip. The
-        beam-induced gap voltage must still match the retuning convolution at
-        every station and turn, to the same order of tolerance as the static
-        offset-passage test (0.5 %).
-        """
-        convolution = self._dw_two_beam("mtw")
-        induced_per_turn = self._beam_induced_per_turn()
-
-        # Non-degenerate: the carried wake carries real voltage by the last
-        # turn (guards against a silently-zeroed comparison).
-        self.assertGreater(float(np.max(np.abs(convolution[-1][0]))), 0.0)
-
-        for turn_i in range(DELTA_OMEGA_RF_N_TURNS):
-            for sec_i in range(2):
-                self.assertLess(
-                    rel_err(
-                        induced_per_turn[turn_i][sec_i],
-                        convolution[turn_i][sec_i],
-                    ),
-                    0.005,
-                    f"turn {turn_i} section {sec_i}",
-                )
-
-    def test_delta_omega_rf_error_does_not_grow_per_turn(self):
-        """
-        The offset two-beam wake error stays bounded, not ramping per turn.
-
-        The structural failure the lone-beam and zero-offset tests cannot
-        catch: a sign or value error in the reverse-stream slip anchor would
-        leave a per-turn-growing phase error in the carried two-beam wake as
-        the accumulated ``delta_omega_rf`` slip builds up. Fits the
-        worst-section relative error against the turn number (skipping the
-        turn-0 single-pass transient) and requires a non-positive-trending
-        slope, plus a last-turn error no larger than turn 0.
-        """
-        convolution = self._dw_two_beam("mtw")
-        induced_per_turn = self._beam_induced_per_turn()
-
-        worst_per_turn = np.array(
-            [
-                max(
-                    rel_err(
-                        induced_per_turn[turn_i][sec_i],
-                        convolution[turn_i][sec_i],
-                    )
-                    for sec_i in range(2)
-                )
-                for turn_i in range(DELTA_OMEGA_RF_N_TURNS)
-            ]
-        )
-
-        # Bounded: every turn stays within the static-order gate.
-        self.assertLess(
-            float(worst_per_turn.max()),
-            0.005,
-            f"unbounded error {worst_per_turn}",
-        )
-
-        # Non-growing: a reverse-stream slip-anchor error ramps positively as
-        # the accumulated offset slip builds; the healthy behaviour is
-        # flat-to-decreasing over the post-transient turns.
-        turns = np.arange(DELTA_OMEGA_RF_N_TURNS)
-        slope_pp_per_turn = np.polyfit(
-            turns[1:], 100.0 * worst_per_turn[1:], 1
-        )[0]
-        self.assertLess(
-            slope_pp_per_turn,
-            0.05,
-            f"per-turn error ramps {slope_pp_per_turn:.4g} pp/turn "
-            f"(worst_per_turn={worst_per_turn})",
-        )
-
-        # Explicitly non-ramping: last-turn error no larger than turn 0.
-        self.assertLessEqual(
-            float(worst_per_turn[-1]),
-            float(worst_per_turn[0]),
-            f"error grew across the run {worst_per_turn}",
-        )
-
-
 #: Section counts for the ``n_sections >= 4`` offset-passage extension.
 #: Four is the smallest layout whose arrival spacing is NOT ``T_rev / 2``
 #: (station ``i`` sees the two beams ``|n - 2 i - 1| / n * t_rev`` apart, so
@@ -810,9 +605,9 @@ EXTENDED_SECTION_COUNTS = (4, 6)
 
 class TestTwoBeamOffsetPassagesManySections(BLonDTestCase):
     """
-    Offset two-beam passages beyond two sections, in all three regimes.
+    Offset two-beam passages beyond two sections, in both regimes.
 
-    The three classes above validate the two-section layout, where every
+    The classes above validate the two-section layout, where every
     station sees the two beams exactly ``T_rev / 2`` apart. That spacing is a
     property of two sections, not of counter-rotating tracking: at ``n``
     sections station ``i`` sees them ``|n - 2 i - 1| / n * t_rev`` apart,
@@ -826,15 +621,15 @@ class TestTwoBeamOffsetPassagesManySections(BLonDTestCase):
     comparisons reach.
 
     These tests close that gap in each regime the two-section classes cover
-    -- static, accelerating fast ramp, and ``delta_omega_rf`` -- reusing
+    -- static and accelerating fast ramp -- reusing
     their assertions and their 0.5 % gate. The gate is *pre-registered*
     (taken from the two-section class, not fitted to what the extension
     measures): the static extension lands at 0.128 % on turn 0 falling to
     0.039 %, within 0.001 percentage points of the two-section numbers at
     every turn, so more sections cost essentially nothing in accuracy.
 
-    Only the static regime is run at both four and six sections; the two
-    frequency-varying regimes use four, the count that removes the half-turn
+    Only the static regime is run at both four and six sections; the
+    accelerating regime uses four, the count that removes the half-turn
     spacing outright.
     """
 
@@ -857,7 +652,7 @@ class TestTwoBeamOffsetPassagesManySections(BLonDTestCase):
             Turns to run.
         **kwargs
             Further keyword arguments for :func:`_run_two_beam_case`, e.g.
-            ``acceleration`` / ``fast_ramp`` or ``delta_omega_rf``.
+            ``acceleration`` / ``fast_ramp``.
 
         Returns
         -------
@@ -963,22 +758,6 @@ class TestTwoBeamOffsetPassagesManySections(BLonDTestCase):
             float(worst[-1] - worst[0]), MAX_ACCEL_ERROR_GROWTH, f"{worst}"
         )
 
-    def test_delta_omega_rf_feedback_matches_two_beam_convolution(self):
-        """
-        RF-frequency offset: the slip anchor survives more sections.
-
-        The four-section counterpart of
-        :class:`TestTwoBeamDeltaOmegaRfOffsetPassages`. The demodulation slip
-        anchor is accumulated across the stations of a turn, so a layout with
-        a non-empty backfill interval exercises it differently from two
-        sections. Bounded and non-growing.
-        """
-        worst = self._worst_error_per_turn(
-            4, DELTA_OMEGA_RF_N_TURNS, delta_omega_rf=DELTA_OMEGA_RF
-        )
-        self.assertLess(float(worst.max()), 0.005, f"{worst}")
-        self.assertLessEqual(float(worst[-1]), float(worst[0]), f"{worst}")
-
     def test_two_beam_loading_exceeds_single_beam(self):
         """
         Guard against a vacuous comparison: the second beam adds loading.
@@ -1075,9 +854,9 @@ class TestBackfillWalkDirectionConsistency(BLonDTestCase):
     case): 10 of 12 backfill calls carry a direction mismatch and none
     reaches the walk; with the early return removed all 10 do.
 
-    The invariant is pinned across all three two-beam regimes exercised in
-    this module (static, accelerating fast ramp, ``delta_omega_rf``),
-    because each moves the reference clock differently and the time
+    The invariant is pinned across both two-beam regimes exercised in
+    this module (static, accelerating fast ramp), because each moves the
+    reference clock differently and the time
     equality must hold bit-exactly in every one.
 
     A note on why the *outcome* cannot be compared instead: forcing the
@@ -1092,7 +871,6 @@ class TestBackfillWalkDirectionConsistency(BLonDTestCase):
     _configs: dict = {
         "static": {},
         "accelerating": {"acceleration": True, "fast_ramp": True},
-        "delta_omega_rf": {"delta_omega_rf": DELTA_OMEGA_RF},
     }
     _records_cache: dict = {}
 

@@ -298,7 +298,7 @@ class GeneratorRegulationMixin:
         **The two grids are not in the same frame.**  The composed
         antenna voltage is ``V_beam + V_gen * r_gen``: the generator
         component is rotated by the generator frame rotation (station
-        clock, kick-clock gap and accumulated phase), while the stored
+        clock and accumulated phase), while the stored
         generator current stays in the design frame that drives
         ``V_gen``.  Subtracting it unrotated mixes frames, which on an
         accelerating multi-section ring -- where the rotation grows turn
@@ -404,21 +404,19 @@ class GeneratorRegulationMixin:
 
         The error is formed in the KICK frame: the demodulation-frame sum
         of this cell rotated by this cell's kick-frame rotation
-        ``exp(+i * carrier slip gap)`` -- the passage's gap over the forward
-        span, and on a backfill cell the gap with the phase accumulated up
-        to that cell (see ``_update_frame_rotations``) -- i.e. the envelope
+        ``exp(+i * accumulated phase)`` -- the passage's phase over the
+        forward span, and on a backfill cell the phase accumulated up to
+        that cell (see ``_update_frame_rotations``) -- i.e. the envelope
         of the kick the station actually applies against ``phi_rf``, so the
         loop regulates the applied voltage, not a bookkeeping frame. The
-        rotation is exactly unity without an RF-frequency offset and
-        without multi-section acceleration.
+        rotation is exactly unity without multi-section acceleration.
 
         It is then rotated into the ACTUATOR frame by the cell's
         ``_pi_error_frame_rotation_of_cell`` (``exp(+i * station clock)``): the
         controller returns a generator current, which drives the
         design-anchored generator component, so the loop gain would
-        otherwise pick up the composition's ``exp(-i * delta_phi_rf)`` and
-        rotate without bound under an RF-frequency offset. Also exactly
-        unity when no offset ever acted.
+        otherwise pick up the composition's ``exp(-i * phi_rf_loop)``.
+        Exactly unity without a phase-loop offset.
 
         Parameters
         ----------

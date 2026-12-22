@@ -44,7 +44,7 @@ def _make_feedback(
     *,
     controller=None,
     voltage_setpoint=None,
-    delta_omega=0.0,
+    delta_omega_cavity_resonance=0.0,
     generator_current_bias=BIAS,
     controller_update_interval=1,
 ):
@@ -59,7 +59,7 @@ def _make_feedback(
         Optional PI controller to attach.
     voltage_setpoint
         Explicit IQ voltage setpoint (avoids needing a parent RF station).
-    delta_omega
+    delta_omega_cavity_resonance
         Cavity detuning [rad/s].
     generator_current_bias
         Feedforward generator-current bias; zero (with no controller)
@@ -78,7 +78,7 @@ def _make_feedback(
         Q_L=Q_L,
         generator_current_bias=generator_current_bias,
         n_cavities=1,
-        delta_omega=delta_omega,
+        delta_omega_cavity_resonance=delta_omega_cavity_resonance,
         controller=controller,
         voltage_setpoint=voltage_setpoint,
         controller_update_interval=controller_update_interval,
@@ -266,7 +266,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         *,
         no_beam,
         controller_kw=None,
-        delta_omega=0.0,
+        delta_omega_cavity_resonance=0.0,
         n=64,
         v_init=3.0e7 + 1.0e6j,
         last_val_generator_current=None,
@@ -285,7 +285,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
             Whether the segment carries no beam.
         controller_kw
             Kwargs for the PI controller, or None for constant current.
-        delta_omega
+        delta_omega_cavity_resonance
             Cavity detuning [rad/s].
         n
             Number of coarse cells.
@@ -317,7 +317,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
             use_kernel,
             controller=controller,
             voltage_setpoint=setpoint,
-            delta_omega=delta_omega,
+            delta_omega_cavity_resonance=delta_omega_cavity_resonance,
         )
         rng = np.random.default_rng(1234)
         beam = None
@@ -542,7 +542,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         """Non-zero detuning with an active PI controller."""
         self._compare(
             no_beam=False,
-            delta_omega=-6.7e3,
+            delta_omega_cavity_resonance=-6.7e3,
             controller_kw={
                 "gain_proportional": 1e-9,
                 "gain_integral": 5e-4,
@@ -571,7 +571,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         """
         Both carried components plus non-unit frame rotations.
 
-        The live multi-section / RF-offset condition: the generator and
+        The live multi-section / phase-loop condition: the generator and
         beam components carry distinct nonzero state and the per-passage
         rotations are away from unity, so the kernel's composition
         ``V_beam + V_gen * generator_frame_rotation`` must reproduce the
@@ -1495,7 +1495,9 @@ class TestProportionalControllerKernel(BLonDTestCase):
     N_CELLS = 48
     SETPOINT = 3.0e7 + 0.0j
 
-    def _run(self, use_kernel, *, interval, max_output, delta_omega):
+    def _run(
+        self, use_kernel, *, interval, max_output, delta_omega_cavity_resonance
+    ):
         controller = GeneratorCurrentPController(
             gain_proportional=1.0e-9,
             generator_current_bias=BIAS,
@@ -1506,7 +1508,7 @@ class TestProportionalControllerKernel(BLonDTestCase):
             use_kernel,
             controller=controller,
             voltage_setpoint=self.SETPOINT,
-            delta_omega=delta_omega,
+            delta_omega_cavity_resonance=delta_omega_cavity_resonance,
             controller_update_interval=interval,
         )
         rng = np.random.default_rng(5)
@@ -1539,17 +1541,17 @@ class TestProportionalControllerKernel(BLonDTestCase):
 
     def test_kernel_matches_the_reference_path(self):
         for interval in (1, 4):
-            for delta_omega in (0.0, 2.0e5):
+            for delta_omega_cavity_resonance in (0.0, 2.0e5):
                 for max_output in (None, 0.02001):
                     with self.subTest(
                         interval=interval,
-                        delta_omega=delta_omega,
+                        delta_omega_cavity_resonance=delta_omega_cavity_resonance,
                         max_output=max_output,
                     ):
                         settings = dict(
                             interval=interval,
                             max_output=max_output,
-                            delta_omega=delta_omega,
+                            delta_omega_cavity_resonance=delta_omega_cavity_resonance,
                         )
                         kernel = self._run(True, **settings)
                         python = self._run(False, **settings)
@@ -1588,7 +1590,12 @@ class TestProportionalControllerKernel(BLonDTestCase):
 
         IQCavityFeedbackCoarseGrid._circuit_track_cells_python = _spy
         try:
-            self._run(True, interval=1, max_output=None, delta_omega=0.0)
+            self._run(
+                True,
+                interval=1,
+                max_output=None,
+                delta_omega_cavity_resonance=0.0,
+            )
         finally:
             IQCavityFeedbackCoarseGrid._circuit_track_cells_python = original
         self.assertEqual(len(calls), 0)

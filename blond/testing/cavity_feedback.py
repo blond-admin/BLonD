@@ -187,19 +187,19 @@ class DiagnosticIQCavityFeedbackCoarseGrid(IQCavityFeedbackCoarseGrid):
             return
         super()._track_forward_span(beam=beam, span=span)
 
-    def _write_station_readout(self, carrier_slip_gap: float) -> None:
+    def _write_station_readout(self, accumulated_phase: float) -> None:
         """
         Write the station readout, or the neutral one in grid-only mode.
 
         Parameters
         ----------
-        carrier_slip_gap
-            The accumulated actual-RF phase [rad] of this passage.
+        accumulated_phase
+            The forward segment's accumulated phase [rad] of this passage.
         """
         if self._grid_only_no_correction:
             self._write_no_correction_readout()
             return
-        super()._write_station_readout(carrier_slip_gap=carrier_slip_gap)
+        super()._write_station_readout(accumulated_phase=accumulated_phase)
 
     def _write_no_correction_readout(self) -> None:
         """

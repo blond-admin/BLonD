@@ -213,7 +213,7 @@ class TestSinglePassInducedVoltage(BLonDTestCase):
             n_cavities=1,
             initial_voltage=0.0,  # antenna voltage starts at zero
             n_rf_periods_per_coarse_grid=1,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
         )
 
         # Beam current on the fine grid, exactly as the feedback computes it
@@ -324,7 +324,7 @@ class TestSinglePassInducedVoltage(BLonDTestCase):
             n_cavities=1,
             initial_voltage=0.0,
             n_rf_periods_per_coarse_grid=1,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
         )
         feedback.beam_current_fine_grid = np.zeros(
             self.n_slices, dtype=complex
@@ -534,8 +534,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         acceleration: bool,
         n_rf_periods: float = 1,
         fast_ramp: bool = False,
-        delta_omega: float = 0.0,
-        delta_omega_rf: float = 0.0,
+        delta_omega_cavity_resonance: float = 0.0,
         generator_current_bias: complex = 0.0,
         n_turns_override: int | None = None,
         harmonic_override: int | None = None,
@@ -576,17 +575,12 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
             reference then uses the retuning solver
             (``retune_to_rf=True``), the counterpart of the
             feedback's always-on-resonance cavity.
-        delta_omega
+        delta_omega_cavity_resonance
             Static cavity detuning [rad/s]. The feedback is built with
-            ``delta_omega=delta_omega`` and the convolution reference resonator
-            is centred at ``1 / t_rf + delta_omega / (2 pi)``; under the
+            ``delta_omega_cavity_resonance=delta_omega_cavity_resonance`` and the convolution reference resonator
+            is centred at ``1 / t_rf + delta_omega_cavity_resonance / (2 pi)``; under the
             retuning (fast) solver the offset folds into ``delta_f`` instead
             (the per-pass retune overwrites the centre frequency).
-        delta_omega_rf
-            RF-frequency offset [rad/s] applied to every feedback RF station
-            after turn 0 (via the callback, mirroring the geometry tests). The
-            convolution reference follows the *actual* RF by retuning with
-            ``delta_f = delta_omega_rf / (2 pi)``.
         generator_current_bias
             Constant generator drive of the feedback [A]. Zero (default) is the
             non-driven cavity; a matched bias
@@ -649,27 +643,23 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
 
             if mode == "mtw":
                 # Reference resonator centre frequency [Hz]: the RF frequency
-                # plus the static cavity detuning ``delta_omega``.
-                f_res = 1.0 / t_rf + delta_omega / (2 * np.pi)
+                # plus the static cavity detuning ``delta_omega_cavity_resonance``.
+                f_res = 1.0 / t_rf + delta_omega_cavity_resonance / (2 * np.pi)
                 # Whether the solver retunes onto the parent RF *design*
                 # frequency each pass, and the static offset [Hz] it adds on
                 # top when it does. ``fast_ramp`` retunes on resonance (zero
-                # offset); a nonzero ``delta_omega_rf`` makes the resonator
-                # follow the actual (offset) RF, which needs retuning too; and
-                # whenever the solver retunes, the static cavity detuning folds
+                # offset); and whenever the solver retunes, the static cavity
+                # detuning folds
                 # into the offset as well (the retune overwrites the centre
                 # frequency, so it cannot be carried by ``f_res`` alone).
                 # KNOWN ISSUE, deliberately preserved here: a slow accelerating
-                # run (``fast_ramp`` false, no ``delta_omega_rf``) gets a fixed
+                # run (``fast_ramp`` false) gets a fixed
                 # resonator while its RF keeps slipping. Changing it moves the
                 # reference values of this module, so it is a separate task.
                 retune_to_rf = fast_ramp
                 delta_f = 0.0
-                if delta_omega_rf != 0.0:
-                    retune_to_rf = True
-                    delta_f = delta_omega_rf / (2 * np.pi)
-                if delta_omega != 0.0 and retune_to_rf:
-                    delta_f += delta_omega / (2 * np.pi)
+                if delta_omega_cavity_resonance != 0.0 and retune_to_rf:
+                    delta_f += delta_omega_cavity_resonance / (2 * np.pi)
                 solver_kwargs = {
                     "decay_fraction_threshold": 1e-12,
                     "retune_to_rf": retune_to_rf,
@@ -708,7 +698,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
                     n_cavities=1,
                     initial_voltage=cls.MULTITURN_V_DESIGN,
                     n_rf_periods_per_coarse_grid=n_rf_periods,
-                    delta_omega=delta_omega,
+                    delta_omega_cavity_resonance=delta_omega_cavity_resonance,
                 )
                 rf_station = SingleHarmonicRFStation(
                     voltage=cls.MULTITURN_V_DESIGN,
@@ -749,18 +739,6 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         )
         beam.reference.total_energy = energy
         beam.setup_beam(dt=np.array([]), dE=np.array([]))
-
-        # RF-frequency offset: set on every feedback station (via the same
-        # ``station.delta_omega_rf = value`` assignment the geometry tests use)
-        # before the run so it is active from turn 0. The convolution reference
-        # follows the actual RF with a *static* ``delta_f = delta_omega_rf /
-        # (2 pi)`` from turn 0, so applying the offset only after turn 0 would
-        # leave turn 0 (and the wake it seeds) inconsistent; a pre-run
-        # assignment keeps the resonator following the actual RF on every turn.
-        # The mtw run needs no offset: its solver retunes through ``delta_f``.
-        if delta_omega_rf != 0.0 and mode != "mtw":
-            for station in ind_volt_elements:
-                station.delta_omega_rf = delta_omega_rf
 
         per_turn = []
         v_ant_per_turn = []
@@ -809,8 +787,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         acceleration: bool,
         n_rf_periods: float = 1,
         fast_ramp: bool = False,
-        delta_omega: float = 0.0,
-        delta_omega_rf: float = 0.0,
+        delta_omega_cavity_resonance: float = 0.0,
         n_turns_override: int | None = None,
         harmonic_override: int | None = None,
     ):
@@ -827,10 +804,8 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
             ``n_rf_periods_per_coarse_grid`` of the feedback.
         fast_ramp
             If True, run the transition-adjacent fast frame-slip regime.
-        delta_omega
+        delta_omega_cavity_resonance
             Static cavity detuning [rad/s] (see ``_run_multiturn_case``).
-        delta_omega_rf
-            RF-frequency offset [rad/s] applied after turn 0.
         n_turns_override
             If given, simulate this many turns instead of the regime default.
         harmonic_override
@@ -852,15 +827,13 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
             acceleration,
             n_rf_periods,
             fast_ramp,
-            delta_omega,
-            delta_omega_rf,
+            delta_omega_cavity_resonance,
             n_turns_override,
             harmonic_override,
         )
         if key not in cls._multiturn_cache:
             common = {
-                "delta_omega": delta_omega,
-                "delta_omega_rf": delta_omega_rf,
+                "delta_omega_cavity_resonance": delta_omega_cavity_resonance,
                 "n_turns_override": n_turns_override,
                 "harmonic_override": harmonic_override,
             }
@@ -908,8 +881,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         acceleration: bool,
         n_rf_periods: float = 1,
         fast_ramp: bool = False,
-        delta_omega: float = 0.0,
-        delta_omega_rf: float = 0.0,
+        delta_omega_cavity_resonance: float = 0.0,
         harmonic_override: int | None = None,
     ):
         """
@@ -925,10 +897,8 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
             ``n_rf_periods_per_coarse_grid`` of the feedback.
         fast_ramp
             If True, run the transition-adjacent fast frame-slip regime.
-        delta_omega
+        delta_omega_cavity_resonance
             Static cavity detuning [rad/s] (see ``_run_multiturn_case``).
-        delta_omega_rf
-            RF-frequency offset [rad/s] applied after turn 0.
         harmonic_override
             If given, use this harmonic instead of the divisibility-reduced
             default (non-divisible geometry test).
@@ -938,8 +908,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
             acceleration,
             n_rf_periods,
             fast_ramp,
-            delta_omega=delta_omega,
-            delta_omega_rf=delta_omega_rf,
+            delta_omega_cavity_resonance=delta_omega_cavity_resonance,
             harmonic_override=harmonic_override,
         )
 
@@ -1137,175 +1106,6 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
             fast_ramp=True,
         )
 
-    def test_multiturn_delta_omega_rf_with_beam(self):
-        """
-        A beam-driven RF-frequency offset is exercised and stays consistent.
-
-        Adds a nonzero RF-frequency offset ``delta_omega_rf`` (the same
-        ``station.delta_omega_rf`` assignment the geometry tests use) on top of
-        the beam-driven single-section static cavity and checks two things:
-
-        1. **Non-triviality (the teeth).** The offset genuinely moves the
-           feedback's beam-induced voltage well above the discretization floor
-           -- last-turn ``|fb(offset) - fb(no offset)| / |fb| ~ 3.4 %`` vs a
-           ~0.1 % floor. A regression that dropped or ignored ``delta_omega_rf``
-           on the beam path would collapse this to ~0 and fail here. This is the
-           gap a plain per-turn consistency gate cannot see: with the offset
-           ignored, the reference-subtracted voltage still sits at the
-           discretization baseline (~88 % of the 2 % gate) and passes anyway.
-        2. **Consistency.** With the small offset the beam-induced voltage still
-           tracks the retuning convolution (``delta_f = delta_omega_rf / 2 pi``)
-           to the 2 % per-turn gate.
-
-        The demodulation carrier is anchored to the accumulated actual RF
-        phase (the station kick clock plus its live tail), so the feedback
-        matches the retuning convolution at the discretization floor for
-        any offset; the tight validation lives in
-        ``test_multiturn_delta_omega_rf_large_offset_consistency`` and
-        ``test_multiturn_delta_omega_rf_differential``. This test keeps
-        the small-offset non-triviality guard: a regression that dropped
-        the offset from the beam path entirely would still pass the
-        consistency gates trivially, but collapses ``fb(offset) -
-        fb(no offset)`` and fails here. Single section, static cycle.
-        """
-        convolution, feedback = self._feedback_vs_convolution(
-            1, False, delta_omega_rf=8.0e2
-        )
-        _, feedback_no_offset = self._feedback_vs_convolution(
-            1, False, delta_omega_rf=0.0
-        )
-
-        # (1) Non-triviality: the offset genuinely moves the beam path. Were it
-        # ignored/dropped, fb(offset) would equal fb(no offset) and this fails.
-        last_move = rel_err(feedback[-1][0], feedback_no_offset[-1][0])
-        self.assertGreater(
-            last_move, 0.01, f"offset barely moved fb ({last_move:.4f})"
-        )
-
-        # (2) Consistency: the small offset run still tracks the convolution.
-        for turn_i, (conv_turn, fb_turn) in enumerate(
-            zip(convolution, feedback, strict=True)
-        ):
-            for section_i, (v_conv, v_fb) in enumerate(
-                zip(conv_turn, fb_turn, strict=True)
-            ):
-                self.assertLess(
-                    rel_err(v_fb, v_conv),
-                    0.02,
-                    f"turn {turn_i} section {section_i}",
-                )
-
-    def test_multiturn_delta_omega_rf_large_offset_consistency(self):
-        """
-        A large RF-frequency offset stays consistent turn over turn.
-
-        Same layout as ``test_multiturn_delta_omega_rf_with_beam`` but with
-        an offset of 2e3 rad/s (past half the ~3.2e3 rad/s cavity
-        half-bandwidth) where the demodulation-frame slip, if present,
-        dominates the discretization floor: the slip grows by
-        ``delta_omega_rf * t_rev`` (~4 % vector error) per turn, so an
-        unanchored demodulation carrier fails the 2 % gate within two
-        turns. Guards the accumulated ``int omega dt`` anchoring of the
-        beam-current demodulation against the retuning convolution.
-        """
-        convolution, feedback = self._feedback_vs_convolution(
-            1, False, delta_omega_rf=2.0e3
-        )
-        for turn_i, (conv_turn, fb_turn) in enumerate(
-            zip(convolution, feedback, strict=True)
-        ):
-            for section_i, (v_conv, v_fb) in enumerate(
-                zip(conv_turn, fb_turn, strict=True)
-            ):
-                self.assertLess(
-                    rel_err(v_fb, v_conv),
-                    0.02,
-                    f"turn {turn_i} section {section_i}",
-                )
-
-    def test_multiturn_delta_omega_rf_differential(self):
-        """
-        The offset-induced *change* of the feedback matches the convolution.
-
-        Difference-of-differences at the small (8e2 rad/s) offset: the
-        offset-induced move of the feedback's beam-induced voltage,
-        ``fb(offset) - fb(no offset)``, must equal the retuning
-        convolution's move ``conv(offset) - conv(no offset)`` -- the
-        per-turn baseline discretization error cancels in each difference,
-        so this isolates the offset chain itself. Normalized by the full
-        voltage magnitude (the moves themselves start at zero on turn 0,
-        where the convolution does not move).
-
-        With the demodulation carrier anchored to the accumulated actual
-        RF phase this agrees to well below the gate; an unanchored (or
-        per-turn re-anchored) carrier leaves a spurious move of
-        ~``delta_omega_rf * t_elapsed`` (0.9 %-1.7 % of ``|V|`` here) and
-        fails.
-        """
-        conv_off, fb_off = self._feedback_vs_convolution(
-            1, False, delta_omega_rf=8.0e2
-        )
-        conv_no, fb_no = self._feedback_vs_convolution(
-            1, False, delta_omega_rf=0.0
-        )
-        for turn_i in range(len(fb_off)):
-            fb_move = fb_off[turn_i][0] - fb_no[turn_i][0]
-            cv_move = conv_off[turn_i][0] - conv_no[turn_i][0]
-            spurious = np.linalg.norm(fb_move - cv_move) / np.linalg.norm(
-                conv_off[turn_i][0]
-            )
-            self.assertLess(spurious, 0.005, f"turn {turn_i}")
-
-    def test_multiturn_delta_omega_rf_substepped(self):
-        """
-        The large RF-frequency offset also holds on the sub-stepped grid.
-
-        Same large offset as
-        ``test_multiturn_delta_omega_rf_large_offset_consistency`` but with
-        ``n_rf_periods_per_coarse_grid = 0.5``: the tiling grid (no per-turn
-        bucket re-seed) exercises the residual carry-over and the tiling-gap
-        demodulation frame together with the offset's carrier anchoring --
-        historically the most delicate frame bookkeeping in the class.
-        """
-        convolution, feedback = self._feedback_vs_convolution(
-            1, False, n_rf_periods=0.5, delta_omega_rf=2.0e3
-        )
-        for turn_i, (conv_turn, fb_turn) in enumerate(
-            zip(convolution, feedback, strict=True)
-        ):
-            for section_i, (v_conv, v_fb) in enumerate(
-                zip(conv_turn, fb_turn, strict=True)
-            ):
-                self.assertLess(
-                    rel_err(v_fb, v_conv),
-                    0.02,
-                    f"turn {turn_i} section {section_i}",
-                )
-
-    def test_multiturn_delta_omega_rf_multisection(self):
-        """
-        The large RF-frequency offset also holds with two RF stations.
-
-        Two sections at the large offset (set on both stations before the
-        run): the backfill segments, the per-station kick clocks
-        (each anchored at its own first passage) and the multi-section
-        frame correction must stay consistent with the carrier anchoring.
-        """
-        convolution, feedback = self._feedback_vs_convolution(
-            2, False, delta_omega_rf=2.0e3
-        )
-        for turn_i, (conv_turn, fb_turn) in enumerate(
-            zip(convolution, feedback, strict=True)
-        ):
-            for section_i, (v_conv, v_fb) in enumerate(
-                zip(conv_turn, fb_turn, strict=True)
-            ):
-                self.assertLess(
-                    rel_err(v_fb, v_conv),
-                    0.02,
-                    f"turn {turn_i} section {section_i}",
-                )
-
     def test_multiturn_secular_drift_long_horizon(self):
         """
         Bounded secular drift over a long horizon (guards the 5-turn gate).
@@ -1478,7 +1278,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         """
         Regression-lock the proven-good detuned-cavity probe regimes.
 
-        A static cavity detuning ``delta_omega`` moves the resonance off the RF
+        A static cavity detuning ``delta_omega_cavity_resonance`` moves the resonance off the RF
         by a few to ~10 half-bandwidths (the cavity half-bandwidth is
         ``omega_res / (2 Q_L) ~ 3.2e3`` rad/s). Both signs and a large detuning
         are locked across the static single-, fast single- and fast two-section
@@ -1487,22 +1287,27 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         Measured errors are < 0.3 %, well inside the 2 % gate.
         """
         cases = [
-            # (n_sections, acceleration, fast_ramp, delta_omega [rad/s])
+            # (n_sections, acceleration, fast_ramp, delta_omega_cavity_resonance [rad/s])
             (1, False, False, +6.4e3),
             (1, True, True, -6.4e3),
             (2, True, True, +3.2e4),
         ]
-        for n_sections, acceleration, fast_ramp, delta_omega in cases:
+        for (
+            n_sections,
+            acceleration,
+            fast_ramp,
+            delta_omega_cavity_resonance,
+        ) in cases:
             with self.subTest(
                 n_sections=n_sections,
                 fast_ramp=fast_ramp,
-                delta_omega=delta_omega,
+                delta_omega_cavity_resonance=delta_omega_cavity_resonance,
             ):
                 self._assert_multiturn_consistency(
                     n_sections=n_sections,
                     acceleration=acceleration,
                     fast_ramp=fast_ramp,
-                    delta_omega=delta_omega,
+                    delta_omega_cavity_resonance=delta_omega_cavity_resonance,
                 )
 
     def test_multiturn_driven_generator_beam_part_linearity(self):
@@ -1591,18 +1396,21 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         downsampling against the convolution reference carrying the same offset.
         """
         cases = [
-            # (acceleration, fast_ramp, delta_omega [rad/s])
+            # (acceleration, fast_ramp, delta_omega_cavity_resonance [rad/s])
             (False, False, +6.4e3),
             (True, True, -6.4e3),
         ]
-        for acceleration, fast_ramp, delta_omega in cases:
-            with self.subTest(fast_ramp=fast_ramp, delta_omega=delta_omega):
+        for acceleration, fast_ramp, delta_omega_cavity_resonance in cases:
+            with self.subTest(
+                fast_ramp=fast_ramp,
+                delta_omega_cavity_resonance=delta_omega_cavity_resonance,
+            ):
                 self._assert_multiturn_consistency(
                     n_sections=1,
                     acceleration=acceleration,
                     n_rf_periods=0.5,
                     fast_ramp=fast_ramp,
-                    delta_omega=delta_omega,
+                    delta_omega_cavity_resonance=delta_omega_cavity_resonance,
                 )
 
     def test_multiturn_counter_rotating_mu_minus_matches_mu_plus(self):
@@ -1648,71 +1456,6 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
                     self.assertGreater(
                         float(np.max(np.abs(per_turn_plus[-1][0]))), 0.0
                     )
-
-    def test_multiturn_counter_rotating_mu_minus_matches_mu_plus_with_delta_omega_rf(
-        self,
-    ):
-        """
-        A counter-rotating mu- beam matches the mu+ run under an RF offset.
-
-        Extends ``test_multiturn_counter_rotating_mu_minus_matches_mu_plus``
-        to a nonzero ``delta_omega_rf``. The symmetric-ring invariant is that
-        the direction-signed gap current of the counter-rotating mu-minus beam
-        equals the co-rotating mu-plus beam's, so every collected voltage must
-        reproduce the co-rotating run bit-for-bit -- *including* the whole
-        demodulation-anchoring slip chain. That anchoring (a design-clock
-        coarse grid plus the accumulated constant phase
-        ``-(delta_phi_rf + live gap)``, see the class docstring in
-        ``cavity_feedback.py``) was validated only for the co-rotating forward
-        stream, so a direction-dependent sign or value in the slip anchor would
-        surface here as a mismatch under the offset while the
-        ``delta_omega_rf == 0`` invariant stayed green.
-
-        Runs the feedback (beam and no-beam reference runs) and the retuning
-        convolution (``delta_f = delta_omega_rf / 2 pi``) once per beam and
-        compares the collected voltages per turn bit-for-bit:
-
-        * feedback station gap voltage (beam run and no-beam reference run),
-        * multi-pass convolution induced voltage.
-
-        Static cycle, single section (the single-stream geometry where the
-        counter-rotating reference walk is the mirror identity). Two
-        substantial offsets are swept -- 2e3 rad/s (past half the ~3.2e3 rad/s
-        cavity half-bandwidth, where an unanchored demodulation slip would
-        dominate the discretization floor within two turns) and 8e2 rad/s.
-        """
-        for delta_omega_rf in (2.0e3, 8.0e2):
-            for mode in ("fb", "fb_reference", "mtw"):
-                with self.subTest(delta_omega_rf=delta_omega_rf, mode=mode):
-                    per_turn_plus = self._run_multiturn_case(
-                        mode,
-                        n_sections=1,
-                        acceleration=False,
-                        delta_omega_rf=delta_omega_rf,
-                    )
-                    per_turn_minus_cr = self._run_multiturn_case(
-                        mode,
-                        n_sections=1,
-                        acceleration=False,
-                        delta_omega_rf=delta_omega_rf,
-                        counter_rotating_mu_minus=True,
-                    )
-                    for turn_i, (turn_plus, turn_minus) in enumerate(
-                        zip(per_turn_plus, per_turn_minus_cr, strict=True)
-                    ):
-                        np.testing.assert_array_equal(
-                            turn_minus[0],
-                            turn_plus[0],
-                            err_msg=(
-                                f"offset {delta_omega_rf} mode {mode} "
-                                f"turn {turn_i}"
-                            ),
-                        )
-                    # Non-degenerate: the beam-driven runs carry voltage.
-                    if mode != "fb_reference":
-                        self.assertGreater(
-                            float(np.max(np.abs(per_turn_plus[-1][0]))), 0.0
-                        )
 
     def _plot_multiturn(self, v_convolution_turns, v_feedback_turns):
         """
@@ -1781,7 +1524,7 @@ class TestExponentialSolverEndToEnd(BLonDTestCase):
     # Large-detuning regime (single section, static cycle, standard Q_L
     # and harmonic): ~1100 cavity half-bandwidths (half-bandwidth
     # ``omega / (2 Q_L) ~= 3.2e3`` rad/s), i.e. a per-step envelope
-    # rotation ``theta = delta_omega * t_rf ~= 2.7e-3`` rad. A first-order
+    # rotation ``theta = delta_omega_cavity_resonance * t_rf ~= 2.7e-3`` rad. A first-order
     # step's factor ``|1 + i theta| = sqrt(1 + theta^2)`` grows the
     # magnitude by ``theta^2 / 2`` per step -- ``exp(N theta^2 / 2) - 1
     # ~= 10 %`` per turn over the ``N = 25900`` coarse cells. The exact
@@ -1910,10 +1653,10 @@ class TestExponentialSolverEndToEnd(BLonDTestCase):
 
         Standard operating point (``Q_L = 1.29e6``, harmonic 25900) with a
         static cavity detuning of 3.5e6 rad/s (~1100 half-bandwidths): the
-        per-step envelope rotation is ``theta = delta_omega * t_rf ~=
+        per-step envelope rotation is ``theta = delta_omega_cavity_resonance * t_rf ~=
         2.7e-3`` rad, and the exponential propagator is exact in that
         rotation (magnitude 1). Against the detuned convolution reference
-        (resonator centred at ``1/t_rf + delta_omega / 2 pi``), measured
+        (resonator centred at ``1/t_rf + delta_omega_cavity_resonance / 2 pi``), measured
         2026-09-11, ``rel_err(v, conv)`` per turn: 4.29e-4, 7.53e-4,
         8.49e-4 (gate 0.01).
 
@@ -1928,7 +1671,7 @@ class TestExponentialSolverEndToEnd(BLonDTestCase):
         convolution, feedback = self.harness._feedback_vs_convolution(
             n_sections=1,
             acceleration=False,
-            delta_omega=self.DETUNING_LARGE,
+            delta_omega_cavity_resonance=self.DETUNING_LARGE,
         )
         for turn_i in range(len(convolution)):
             self.assertLess(

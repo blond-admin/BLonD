@@ -57,7 +57,7 @@ class TestCavityFeedback(BLonDTestCase):
         self.generator_current = 0.0233441090290177 + 0.04958176818202371j
         self.initial_voltage = 30e6
         self.n_rf_periods_per_coarse_grid = 1  # TODO: check for 2 and 0.5
-        self.delta_omega = -6717.47508329349
+        self.delta_omega_cavity_resonance = -6717.47508329349
 
         self.cav_fdbk = IQCavityFeedbackCoarseGrid(
             profile=self.prof,
@@ -67,17 +67,17 @@ class TestCavityFeedback(BLonDTestCase):
             n_cavities=self.n_cavities,
             initial_voltage=self.initial_voltage,
             n_rf_periods_per_coarse_grid=self.n_rf_periods_per_coarse_grid,
-            delta_omega=self.delta_omega,
+            delta_omega_cavity_resonance=self.delta_omega_cavity_resonance,
         )
 
     def test_circuit_track_applies_delta_omega_phase_shift(self):
         """
-        Check circuit_track() applies the delta_omega phase shift.
+        Check circuit_track() applies the delta_omega_cavity_resonance phase shift.
 
-        circuit_track() feeds `relative_detuning = delta_omega / omega_input`
+        circuit_track() feeds `relative_detuning = delta_omega_cavity_resonance / omega_input`
         into the coarse step, which advances the antenna voltage each
         coarse-grid step by the exact propagator `exp(L)` with
-        `L = -0.5 * omega * dt / Q_L + 1j * delta_omega * dt`.
+        `L = -0.5 * omega * dt / Q_L + 1j * delta_omega_cavity_resonance * dt`.
 
         This test drives circuit_track() with a hand-built, constant-step
         rf_centers grid and zero generator/beam current (no_beam=True), so
@@ -132,7 +132,8 @@ class TestCavityFeedback(BLonDTestCase):
 
         omega_times_dt = omega_input * dt
         step_exponent = (
-            -0.5 * omega_times_dt / self.Q_L + 1j * self.delta_omega * dt
+            -0.5 * omega_times_dt / self.Q_L
+            + 1j * self.delta_omega_cavity_resonance * dt
         )
         expected = v0 * np.exp(step_exponent * np.arange(1, n_steps + 1))
 
@@ -150,7 +151,7 @@ class TestFineGridResonatorBenchmark(BLonDTestCase):
     The fine-grid antenna voltage (generator current zeroed) is the purely
     beam-induced voltage. Demodulated at omega_rf, it is remodulated to the
     lab frame and compared to the induced voltage of a matching Resonators
-    source (R_s = R_over_Q * Q_L, Q = Q_L, f_r = f_rf + delta_omega/2pi)
+    source (R_s = R_over_Q * Q_L, Q = Q_L, f_r = f_rf + delta_omega_cavity_resonance/2pi)
     convolved with the same profile.
     """
 
@@ -190,7 +191,7 @@ class TestFineGridResonatorBenchmark(BLonDTestCase):
         profile.track(beam=beam)
         return beam, profile
 
-    def _cavity_lab_voltage(self, beam, profile, delta_omega):
+    def _cavity_lab_voltage(self, beam, profile, delta_omega_cavity_resonance):
         omega_rf = 2.0 * np.pi * self.f_rf
         charges_fine = rf_beam_current(
             beam=beam,
@@ -205,7 +206,7 @@ class TestFineGridResonatorBenchmark(BLonDTestCase):
             generator_current_bias=0.0 + 0.0j,
             n_cavities=1,
             initial_voltage=0.0,
-            delta_omega=delta_omega,
+            delta_omega_cavity_resonance=delta_omega_cavity_resonance,
         )
         cav.beam_current_fine_grid = charges_fine / profile.hist_step
         cav.generator_current_fine_grid = np.zeros(self.n_bins, dtype=complex)
@@ -213,7 +214,7 @@ class TestFineGridResonatorBenchmark(BLonDTestCase):
             initial_voltage_fine_grid=0.0,
             initial_generator_current_fine_grid=0.0,
             omega_times_dt_fine_grid=omega_rf * profile.hist_step,
-            relative_detuning=delta_omega / omega_rf,
+            relative_detuning=delta_omega_cavity_resonance / omega_rf,
         )
         return lab_frame_voltage(
             cav.antenna_voltage_fine_grid,
@@ -221,11 +222,14 @@ class TestFineGridResonatorBenchmark(BLonDTestCase):
             profile.hist_x,
         )
 
-    def _resonator_induced_voltage(self, beam, profile, delta_omega):
+    def _resonator_induced_voltage(
+        self, beam, profile, delta_omega_cavity_resonance
+    ):
         res = Resonators(
             shunt_impedances=self.R_over_Q * self.Q_L,
             quality_factors=self.Q_L,
-            center_frequencies=self.f_rf + delta_omega / (2.0 * np.pi),
+            center_frequencies=self.f_rf
+            + delta_omega_cavity_resonance / (2.0 * np.pi),
         )
         wf = WakeField(
             sources=(res,),
@@ -235,10 +239,14 @@ class TestFineGridResonatorBenchmark(BLonDTestCase):
         wf.solver.on_wakefield_init_simulation(Mock(), wf)
         return copy_to_cpu(wf.solver.calc_induced_voltage(beam=beam))
 
-    def _assert_matches(self, delta_omega):
+    def _assert_matches(self, delta_omega_cavity_resonance):
         beam, profile = self._build_beam_and_profile()
-        v_cav = self._cavity_lab_voltage(beam, profile, delta_omega)
-        v_res = self._resonator_induced_voltage(beam, profile, delta_omega)
+        v_cav = self._cavity_lab_voltage(
+            beam, profile, delta_omega_cavity_resonance
+        )
+        v_res = self._resonator_induced_voltage(
+            beam, profile, delta_omega_cavity_resonance
+        )
 
         # Best-fit amplitude scale (should be ~1 with the sign convention
         # already folded into v_cav).
@@ -250,31 +258,33 @@ class TestFineGridResonatorBenchmark(BLonDTestCase):
         corr = np.corrcoef(v_cav, v_res)[0, 1]
 
         self.assertGreater(
-            corr, 0.999, f"shape mismatch (corr={corr}) for {delta_omega=}"
+            corr,
+            0.999,
+            f"shape mismatch (corr={corr}) for {delta_omega_cavity_resonance=}",
         )
         self.assertAlmostEqual(
             scale,
             1.0,
             delta=0.05,
-            msg=f"amplitude scale off ({scale}) for {delta_omega=}",
+            msg=f"amplitude scale off ({scale}) for {delta_omega_cavity_resonance=}",
         )
         self.assertLess(
             nrmse,
             1e-2,
-            f"waveform mismatch (nrmse={nrmse}) for {delta_omega=}",
+            f"waveform mismatch (nrmse={nrmse}) for {delta_omega_cavity_resonance=}",
         )
 
     def test_fine_grid_matches_resonator_on_resonance(self):
         """On resonance, fine-grid response matches the resonator model."""
-        self._assert_matches(delta_omega=0.0)
+        self._assert_matches(delta_omega_cavity_resonance=0.0)
 
     def test_fine_grid_matches_resonator_positive_detuning(self):
         """With positive detuning, the phase shift matches a detuned resonator."""
-        self._assert_matches(delta_omega=5e6)
+        self._assert_matches(delta_omega_cavity_resonance=5e6)
 
     def test_fine_grid_matches_resonator_negative_detuning(self):
         """With negative detuning, the phase shift matches a detuned resonator."""
-        self._assert_matches(delta_omega=-2e7)
+        self._assert_matches(delta_omega_cavity_resonance=-2e7)
 
 
 class TestCavityPrefill(BLonDTestCase):
@@ -283,7 +293,7 @@ class TestCavityPrefill(BLonDTestCase):
 
     The no-beam, constant-current cavity fills from cold as
     ``V(t) = V_ss * (1 - exp(lambda t))`` with
-    ``lambda = -omega/(2 Q_L) + 1j delta_omega`` and
+    ``lambda = -omega/(2 Q_L) + 1j delta_omega_cavity_resonance`` and
     ``V_ss = -(R/Q) omega I_gen / lambda``. ``pretrack_fill_voltage`` returns
     the complex seed antenna voltage; with ``injection_voltage`` it returns the
     fill-transient value when ``|V|`` first reaches that target.
@@ -302,7 +312,7 @@ class TestCavityPrefill(BLonDTestCase):
         self,
         n_pretrack,
         seed,
-        delta_omega=0.0,
+        delta_omega_cavity_resonance=0.0,
         generator_current=None,
         injection_voltage=None,
     ):
@@ -329,7 +339,7 @@ class TestCavityPrefill(BLonDTestCase):
             Cavity fill budget in turns (the plotted window).
         seed
             Complex seed antenna voltage returned by ``pretrack_fill_voltage``.
-        delta_omega
+        delta_omega_cavity_resonance
             Cavity resonance detuning [rad/s] used for the fill.
         generator_current
             Constant generator current [A]; defaults to the on-resonance
@@ -339,7 +349,10 @@ class TestCavityPrefill(BLonDTestCase):
         """
         if generator_current is None:
             generator_current = self.I_g + 0.0j
-        lam = -self.omega_rf / (2.0 * self.Q_L) + 1j * delta_omega
+        lam = (
+            -self.omega_rf / (2.0 * self.Q_L)
+            + 1j * delta_omega_cavity_resonance
+        )
         v_ss = -(self.R_over_Q * self.omega_rf) * generator_current / lam
         t = np.linspace(0.0, n_pretrack * self.t_rev, 2000)
         turns = t / self.t_rev
@@ -409,7 +422,7 @@ class TestCavityPrefill(BLonDTestCase):
             r_over_q=self.R_over_Q,
             q_l=self.Q_L,
             omega=self.omega_rf,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
             generator_current=self.I_g + 0.0j,
             n_pretrack=500,  # well past the ~16-turn fill time constant
             t_rev=self.t_rev,
@@ -428,7 +441,7 @@ class TestCavityPrefill(BLonDTestCase):
             r_over_q=self.R_over_Q,
             q_l=self.Q_L,
             omega=self.omega_rf,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
             generator_current=self.I_g + 0.0j,
             n_pretrack=500,
             t_rev=self.t_rev,
@@ -453,7 +466,7 @@ class TestCavityPrefill(BLonDTestCase):
                 r_over_q=self.R_over_Q,
                 q_l=self.Q_L,
                 omega=self.omega_rf,
-                delta_omega=0.0,
+                delta_omega_cavity_resonance=0.0,
                 generator_current=self.I_g + 0.0j,
                 n_pretrack=500,
                 t_rev=self.t_rev,
@@ -512,7 +525,7 @@ class TestCavityPrefill(BLonDTestCase):
             "n_cavities": 1,
             "initial_voltage": 0.0,
             "n_rf_periods_per_coarse_grid": 1,
-            "delta_omega": 0.0,
+            "delta_omega_cavity_resonance": 0.0,
         }
         params.update(kwargs)
         feedback = IQCavityFeedbackCoarseGrid(**params)
@@ -539,7 +552,7 @@ class TestCavityPrefill(BLonDTestCase):
             r_over_q=feedback.R_over_Q,
             q_l=feedback.Q_L,
             omega=feedback.omega_rf,
-            delta_omega=feedback.delta_omega,
+            delta_omega_cavity_resonance=feedback.delta_omega_cavity_resonance,
             generator_current=feedback._generator_current_bias,
             n_pretrack=50,
             t_rev=feedback.t_rev,
@@ -557,7 +570,7 @@ class TestCavityPrefill(BLonDTestCase):
             Q_L=self.Q_L,
             generator_current_bias=self.I_g + 0.0j,
             n_cavities=1,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
         )
         # On resonance the fill seed is V_ss = 2 (R/Q) Q_L I_g = V0.
         v_ss = self.V0 + 0.0j
@@ -593,7 +606,7 @@ class TestCavityPrefill(BLonDTestCase):
     def test_detuned_fill_seed_is_an_equilibrium_of_the_coarse_step(self):
         """The seed carries the detuning phase, so a detuned fill is flat.
 
-        At ``delta_omega = 0`` the no-beam fixed point
+        At ``delta_omega_cavity_resonance = 0`` the no-beam fixed point
         ``V* = -(R/Q) omega I_gen / lambda`` is real and positive, so a
         seed in the wrong frame is indistinguishable from one in the right
         frame -- the sibling test above cannot see a phase convention at
@@ -610,16 +623,19 @@ class TestCavityPrefill(BLonDTestCase):
         dt = 1.0 / self.f_rf
         # Half a bandwidth of detuning: enough to rotate the fixed point
         # well away from the real axis (arg = -26.6 deg here).
-        delta_omega = 0.5 * self.omega_rf / (2.0 * self.Q_L)
+        delta_omega_cavity_resonance = 0.5 * self.omega_rf / (2.0 * self.Q_L)
         cav = IQCavityFeedbackCoarseGrid(
             profile=Mock(StaticProfile),
             R_over_Q=self.R_over_Q,
             Q_L=self.Q_L,
             generator_current_bias=self.I_g + 0.0j,
             n_cavities=1,
-            delta_omega=delta_omega,
+            delta_omega_cavity_resonance=delta_omega_cavity_resonance,
         )
-        lam = -self.omega_rf / (2.0 * self.Q_L) + 1j * delta_omega
+        lam = (
+            -self.omega_rf / (2.0 * self.Q_L)
+            + 1j * delta_omega_cavity_resonance
+        )
         v_ss = -(self.R_over_Q * self.omega_rf) * (self.I_g + 0.0j) / lam
         # Guard the premise: the fixed point really is off the real axis.
         self.assertGreater(abs(np.angle(v_ss)), 0.4)
@@ -666,76 +682,6 @@ class TestCavityPrefill(BLonDTestCase):
             )
         self.assertIn("n_pretrack", str(cm.exception))
 
-    def test_fill_seed_uses_the_design_clock_under_an_rf_offset(self):
-        """The pre-fill seed is the DESIGN-clock coarse fixed point.
-
-        The coarse recursion drives every step at the design RF
-        frequency (``calc_omega_rf_design``), so its no-beam fixed
-        point is ``V* = -(R/Q) omega_design I_gen / lambda(omega_design)``.
-        Evaluating the fill at the *actual* RF frequency (design plus
-        ``delta_omega_rf``) misses that fixed point by
-        ``O(delta_omega_rf / omega)``, so a cavity started at the seed
-        drifts instead of sitting still -- exactly the spurious
-        injection transient the pre-fill exists to avoid.
-
-        A cavity detuning (``delta_omega != 0``) is what makes the seed
-        frequency-dependent at all: on resonance
-        ``V_ss = 2 (R/Q) Q_L I_gen`` carries no ``omega``.
-        """
-        t_rf = 1.0e-9
-        omega_design = 2.0 * np.pi / t_rf
-        # One permille RF-frequency offset, and a cavity detuning of the
-        # order of the cavity half-bandwidth (~50 deg loading angle).
-        delta_omega_rf = 1.0e-3 * omega_design
-        feedback, rf = self._build_feedback(
-            t_rf, n_pretrack=5, delta_omega=3.0e5
-        )
-        with warnings.catch_warnings():
-            # Programming the offset after construction warns by design
-            # (single station); here it is just run-start configuration.
-            warnings.simplefilter("ignore", UserWarning)
-            rf.delta_omega_rf = delta_omega_rf
-        self._run_on_run_simulation(feedback, rf, t_rf, omega_design)
-        # Guard the premise: the two clocks really do disagree here.
-        self.assertNotAlmostEqual(
-            feedback.omega_rf / feedback.omega_rf_design, 1.0, places=6
-        )
-
-        n_steps = 300
-        feedback._rf_centers = np.arange(1, n_steps + 1) * t_rf
-        feedback._rf_centers_lengths = np.array([n_steps])
-        feedback._residual_time_last_rf_centers_calculation = 0.0
-        feedback._last_rf_centers_entry = None
-        feedback.generator_current_coarse_grid = np.full(
-            n_steps, feedback._generator_current_bias, dtype=complex
-        )
-        feedback._last_val_generator_current = feedback._generator_current_bias
-        # The pre-fill seed is generator-established: gen component.
-        feedback._last_val_ant_voltage = feedback._init_voltage
-        feedback._last_val_ant_voltage_gen = feedback._init_voltage
-        feedback._last_val_ant_voltage_beam = 0.0 + 0.0j
-        feedback.antenna_voltage_coarse_grid = np.zeros(n_steps, dtype=complex)
-        feedback.antenna_voltage_gen_coarse_grid = np.zeros(
-            n_steps, dtype=complex
-        )
-        feedback.antenna_voltage_beam_coarse_grid = np.zeros(
-            n_steps, dtype=complex
-        )
-
-        # The forward span is always tracked at the design frequency.
-        feedback.circuit_track(
-            omega_input=feedback.omega_rf_design,
-            no_beam=True,
-            start_index=0,
-            end_index=n_steps,
-        )
-
-        np.testing.assert_allclose(
-            feedback.antenna_voltage_coarse_grid,
-            feedback._init_voltage * np.ones(n_steps),
-            rtol=1e-9,
-        )
-
 
 class TestExactCoarsePropagator(BLonDTestCase):
     """
@@ -743,7 +689,7 @@ class TestExactCoarsePropagator(BLonDTestCase):
 
     Over one coarse step of length ``dt`` the per-cavity envelope obeys
     ``dV/dt = lambda V + s`` with ``lambda = -omega / (2 Q_L) + 1j
-    delta_omega`` and the source ``s = (R/Q) omega (I_gen - I_beam / 2)``
+    delta_omega_cavity_resonance`` and the source ``s = (R/Q) omega (I_gen - I_beam / 2)``
     held constant, so ``V_next = e^L V + s dt (e^L - 1) / L`` with
     ``L = lambda dt``. A default-constructed feedback must advance the
     coarse grid by exactly that, on the per-cell reference path and on the
@@ -759,7 +705,7 @@ class TestExactCoarsePropagator(BLonDTestCase):
         Q_L = 20.0
         t_rf = 1.0 / 1.3e9
         omega = 2.0 * np.pi / t_rf
-        delta_omega = 0.3 / t_rf
+        delta_omega_cavity_resonance = 0.3 / t_rf
         feedback = IQCavityFeedbackCoarseGrid(
             profile=Mock(StaticProfile),
             R_over_Q=self.R_over_Q,
@@ -770,10 +716,16 @@ class TestExactCoarsePropagator(BLonDTestCase):
         v_prev, i_gen, i_beam = 30e6 + 1e6j, 0.02 + 0.01j, 0.005j
 
         got = feedback._advance_coarse_voltage(
-            v_prev, i_gen, i_beam, omega * t_rf, delta_omega / omega
+            v_prev,
+            i_gen,
+            i_beam,
+            omega * t_rf,
+            delta_omega_cavity_resonance / omega,
         )
 
-        step_exponent = (-omega / (2.0 * Q_L) + 1j * delta_omega) * t_rf
+        step_exponent = (
+            -omega / (2.0 * Q_L) + 1j * delta_omega_cavity_resonance
+        ) * t_rf
         source = self.R_over_Q * omega * (i_gen - 0.5 * i_beam)
         expected = (
             np.exp(step_exponent) * v_prev
@@ -794,7 +746,7 @@ class TestExactCoarsePropagator(BLonDTestCase):
         Q_L = 50.0
         t_rf = 1.0e-9
         omega = 2.0 * np.pi / t_rf
-        delta_omega = 0.2 / t_rf
+        delta_omega_cavity_resonance = 0.2 / t_rf
         n_cells = 5
         bias = 0.02 + 0.01j
         carried_generator_current = 0.03 - 0.005j
@@ -808,7 +760,9 @@ class TestExactCoarsePropagator(BLonDTestCase):
         voltage_gen_init = 1.0e6 + 2.0e5j
         voltage_beam_init = -3.0e3 + 1.0e3j
 
-        step_exponent = (-omega / (2.0 * Q_L) + 1j * delta_omega) * t_rf
+        step_exponent = (
+            -omega / (2.0 * Q_L) + 1j * delta_omega_cavity_resonance
+        ) * t_rf
         propagator = np.exp(step_exponent)
         drive_weight = (np.exp(step_exponent) - 1.0) / step_exponent
         expected_gen = np.empty(n_cells, dtype=complex)
@@ -840,7 +794,7 @@ class TestExactCoarsePropagator(BLonDTestCase):
                     Q_L=Q_L,
                     generator_current_bias=bias,
                     n_cavities=1,
-                    delta_omega=delta_omega,
+                    delta_omega_cavity_resonance=delta_omega_cavity_resonance,
                 )
                 feedback.use_numba_envelope_kernel = use_kernel
                 feedback._rf_centers = np.arange(1, n_cells + 1) * t_rf
@@ -900,8 +854,8 @@ class TestExactCoarsePropagator(BLonDTestCase):
         Preserve ``|V|`` under pure detuning (an exact rotation).
 
         The retired forward-Euler step grew the magnitude by
-        ``sqrt(1 + (delta_omega dt)^2)`` per step here (``~1.118`` at
-        ``delta_omega dt = 0.5``); the exact step only rotates.
+        ``sqrt(1 + (delta_omega_cavity_resonance dt)^2)`` per step here (``~1.118`` at
+        ``delta_omega_cavity_resonance dt = 0.5``); the exact step only rotates.
         """
         # No decay (Q_L huge), no drive, a large per-step detuning rotation.
         feedback = IQCavityFeedbackCoarseGrid(
@@ -912,7 +866,7 @@ class TestExactCoarsePropagator(BLonDTestCase):
             n_cavities=1,
         )
         v_prev = 30e6 + 0.0j
-        # delta_omega * dt = 0.5
+        # delta_omega_cavity_resonance * dt = 0.5
         omega_times_dt, rel_det = 2.0 * np.pi, 0.5 / (2.0 * np.pi)
         v_next = feedback._advance_coarse_voltage(
             v_prev, 0.0, 0.0, omega_times_dt, rel_det
@@ -1155,7 +1109,7 @@ class TestFineGridSeedPrecedesTheWindow(BLonDTestCase):
             Q_L=self.Q_L,
             generator_current_bias=0.0 + 0.0j,
             n_cavities=1,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
             initial_voltage=0.0,
         )
         cav._rf_centers = (np.arange(self.n_steps) + 0.5) * self.t_rf

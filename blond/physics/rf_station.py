@@ -359,20 +359,14 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         #: Whether the interpolated kick has already reported particles
         #: outside its window; the report is once per station.
         self._interp_window_warning_issued: bool = False
+        #: Interpolated kicks seen by that check, which runs on kicks
+        #: 1, 2, 4, 8, ...
+        self._n_interp_window_checks: int = 0
         if local_wakefield is not None:
             self._local_wakefield._parent_rf_station = self
 
         self._magnetic_cycle: MagneticCycleBase | None = None
         self._ring: Ring | None = None
-
-        # Number of RF stations in the ring, counted at run start. With more
-        # than one station, the delta_omega_rf setter forbids changes (see
-        # its docstring); None (before run start) leaves changes warn-only.
-        self._n_rf_stations_in_ring: int | None = None
-        #: Whether any RF station in the ring carries a cavity feedback.
-        #: Set at run start; arms the ``delta_omega_rf`` guard together
-        #: with the station count (see the setter).
-        self._cavity_feedback_in_ring: bool = False
 
         self.omega_rf_design: NumpyArray | float | None = None
         """Design angular frequency relating to the harmonic numbers, in [rad/s]."""
@@ -530,98 +524,6 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         )
 
     @property
-    def delta_omega_rf(self) -> NumpyArray | float | None:
-        """
-        RF angular-frequency offset from the design frequency [rad/s].
-
-        Added on top of ``omega_rf_design`` to form ``omega_rf``. Downstream
-        cavity feedbacks sample it once per turn and treat it as constant
-        within a turn's tracking, so it is meant to be a (near-)static
-        configuration. Changing it after initialisation emits a warning: a
-        slow frequency loop updating it at most once per turn is fine, but a
-        mid-turn change would make the coarse-grid sampling inconsistent.
-
-        Returns
-        -------
-        delta_omega_rf
-            Currently set delta_omega_rf [rad/s].
-        """
-        return self._delta_omega_rf
-
-    @delta_omega_rf.setter
-    def delta_omega_rf(self, value: NumpyArray | float | None) -> None:
-        """
-        Store the RF angular-frequency offset, guarding post-init changes.
-
-        The first assignment (during ``__init__``, when no previous value
-        exists) is silent, and re-assigning the current value is silent too. A
-        change to a *different* value after initialisation is guarded:
-        downstream cavity feedbacks sample ``delta_omega_rf`` once per turn
-        and treat it as constant within a turn's tracking, so it is meant to
-        be a (near-)static configuration.
-
-        * In a **single-station** ring the change emits a ``UserWarning``: a
-          slow frequency loop updating it at most once per turn (i.e. at the
-          turn boundary, which coincides with the station boundary) is fine,
-          but a mid-turn change would make the coarse-grid sampling
-          inconsistent. The write itself is not blocked.
-        * In a **multi-station** ring (known once ``on_run_simulation`` has
-          counted the stations) AND at least one station in that ring
-          carries a cavity feedback, the change raises a ``RuntimeError``:
-          the cavity-feedback reference tracking spans the *other*
-          stations' sections and reconstructs past segments with the
-          current offset, so every change is effectively mid-turn for some
-          feedback and cannot be applied consistently. With no cavity
-          feedback in the ring there is no such reconstruction, the offset
-          stays writable, and an ordinary phase or radial loop keeps
-          working on a multi-station ring.
-
-        Runtime writers should be beam feedbacks (``BeamFeedbackBase``),
-        which are detected at run start to arm the phase-slip clock. Custom
-        code switching the offset on from exactly zero mid-run without a beam
-        feedback in the ring loses the first active revolution's phase slip
-        (the elapsed time is only measured once the clock is armed).
-
-        Parameters
-        ----------
-        value
-            RF angular-frequency offset [rad/s]; a scalar for single-harmonic
-            stations, or a per-harmonic array for multi-harmonic stations.
-        """
-        old = getattr(self, "_delta_omega_rf", None)
-        if old is not None and np.any(value != old):
-            n_stations = getattr(self, "_n_rf_stations_in_ring", None)
-            # Both conditions are required. The obstacle is a CAVITY
-            # FEEDBACK reconstructing the reference across the other
-            # stations' sections, so with no cavity feedback in the ring
-            # there is nothing a mid-run change could be inconsistent
-            # with -- and a beam feedback (phase/radial loop) must stay
-            # free to write the offset every turn, which is exactly what
-            # BeamFeedbackBase does. Arming on the station count alone
-            # made every multi-station ring with a phase loop unrunnable.
-            if (
-                n_stations is not None
-                and n_stations > 1
-                and getattr(self, "_cavity_feedback_in_ring", False)
-            ):
-                raise RuntimeError(
-                    "delta_omega_rf can not be changed while the ring has "
-                    "more than one RF station: the cavity-feedback reference "
-                    "tracking spans the other stations' sections, so any "
-                    "change during the run is effectively mid-turn and would "
-                    "be applied inconsistently across segments. Configure "
-                    "delta_omega_rf before run_simulation()."
-                )
-            warnings.warn(
-                "delta_omega_rf changed after initialisation; the cavity "
-                "feedback samples it once per turn and treats it as constant "
-                "within a turn's tracking. Update it at most once per turn "
-                "(e.g. from a slow frequency loop), never mid-turn.",
-                stacklevel=2,
-            )
-        self._delta_omega_rf = value
-
-    @property
     def phi_rf(self) -> NumpyArray | float:
         """
         RF angular phase.
@@ -712,7 +614,6 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         # First, so that a refused run leaves no run-start state behind.
         self._refuse_probe_beam_through_cavity_feedback(beam=beam)
         super().on_run_simulation(simulation, beam, n_turns, **kwargs)
-        self._update_n_rf_stations_in_ring(simulation)
         self._update_beam_feedback_presence(simulation)
         self._delta_omega_rf_preset = bool(np.any(self.delta_omega_rf != 0))
 
@@ -794,28 +695,6 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         self._beam_feedback_in_simulation = bool(
             simulation.ring.elements.get_elements(BeamFeedbackBase)
         ) or any(station._beam_feedback is not None for station in stations)
-
-    def _update_n_rf_stations_in_ring(self, simulation: Simulation) -> None:
-        """
-        Count the RF stations in the ring and arm the delta_omega_rf guard.
-
-        Called at run start. The ``delta_omega_rf`` setter raises on a
-        change only when the ring holds more than one RF station *and* at
-        least one of them carries a cavity feedback (see its docstring):
-        it is that feedback's reference tracking, spanning the other
-        stations' sections, that a mid-run change would break. Both facts
-        are collected here, in one walk of the ring.
-
-        Parameters
-        ----------
-        simulation
-            `Simulation` context manager providing the ring.
-        """
-        stations = simulation.ring.elements.get_elements(RFStationBaseClass)
-        self._n_rf_stations_in_ring = len(stations)
-        self._cavity_feedback_in_ring = any(
-            station.any_feedback_not_none for station in stations
-        )
 
     def configure_run(
         self,
@@ -1372,7 +1251,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         """
         # Before the beam, the schedules or any feedback are touched.
         self._refuse_probe_beam_through_cavity_feedback(beam=beam)
-        # Before the cavity feedback reads the clock below.
+        # Before the phase-slip clock is first read.
         self._arm_phase_slip_clock_for_preset_offset(beam=beam)
         super()._track(beam=beam)
 
@@ -1391,7 +1270,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         # any beam-feedback ring element behind the station updates
         # delta_omega_rf for the next revolution), so the currently active
         # offset is paired with the revolution it acted on -- a blond2-era
-        # convention the mucol carrier-slip machinery is built on.
+        # convention.
         # With a beam feedback in the simulation the clock must follow every
         # passage even while the offset is still zero -- otherwise the first
         # revolution after the loop switches the offset on would be lost (or
@@ -1417,9 +1296,16 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
             beam=beam, time_axis=time_axis
         )
         if self._delayed_kick is not None:
+            # The pooled kick multiplies everything registered by the
+            # signed charge, while the reference term enters dE once, as
+            # in the direct kick below (charge * V - reference_energy_change).
+            # Registering it divided by the charge keeps the two equal for
+            # any charge and direction.
             self._delayed_kick.register(
                 time_axis=time_axis,
-                voltage=voltage - reference_energy_change,
+                voltage=voltage
+                - reference_energy_change
+                / beam.signed_charge_with_direction(),
                 sparse_metadata=sparse_metadata,
             )
         else:
@@ -1477,16 +1363,23 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         property of the geometry rather than of a particular turn, and a
         per-turn repeat would drown the log.
 
-        Cost: two reductions over ``dt`` per call while the beam still fits
-        (no allocation, so it is cheap on GPU too), and nothing at all once
-        the warning has fired. Deliberately in this wrapper and not in the
-        kernel -- the per-particle loops stay guard-free by design.
+        Cost: two reductions over ``dt``, and their two results brought to
+        the host, on calls 1, 2, 4, 8, ... of this station -- not on every
+        call, since on a GPU backend each is a synchronisation inside the
+        tracking loop -- and nothing at all once the warning has fired. A
+        beam drifting out of the window is reported at most twice as late
+        as its first incomplete kick. Deliberately in this wrapper and not
+        in the kernel -- the per-particle loops stay guard-free by design.
         """
         if self._interp_window_warning_issued:
             return
         # A window needs two bin centres before it has any extent.
         minimum_bin_centres = 2
         if beam.common_array_size == 0 or len(time_axis) < minimum_bin_centres:
+            return
+        self._n_interp_window_checks += 1
+        kick = self._n_interp_window_checks
+        if kick & (kick - 1):  # only on kicks 1, 2, 4, 8, ...
             return
 
         dt = beam.read_partial_dt()
@@ -1574,8 +1467,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
         loop) placed behind the station in the ring writes ``delta_omega_rf``
         *after* the station tracks, so sampling the offset here pairs the
         currently active value with the revolution it actually acted on (a
-        blond2-era convention the mucol carrier-slip machinery is built
-        on). The accumulated offset
+        blond2-era convention). The accumulated offset
         is copied into ``delta_phi_rf`` at the start of the *next* turn's
         ``_track``. Without an earlier tick the first passage only
         initialises the clock. An offset that was already nonzero at run

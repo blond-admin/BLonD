@@ -176,19 +176,6 @@ class TestMultiHarmonicParentResolution:
 
         assert feedback.omega_rf == 2.2e9
 
-    def test_delta_phi_rf_is_zero_before_any_slip(self) -> None:
-        # The parent's kick clock is None before the first passage; the
-        # accessor must report "no accumulated slip", not crash.
-        feedback = self._feedback_with_stub_parent()
-
-        assert feedback.delta_phi_rf == 0.0
-
-    def test_delta_phi_rf_indexes_the_per_harmonic_array(self) -> None:
-        feedback = self._feedback_with_stub_parent()
-        feedback._parent_rf_station.delta_phi_rf = np.array([0.5, 1.5])
-
-        assert feedback.delta_phi_rf == 1.5
-
 
 def _make_two_harmonic_station(
     second_harmonic_voltage: float = 0.5 * STATION_VOLTAGE,
@@ -694,7 +681,7 @@ class TestCoarseCellStepSizing:
         # compensation current the loop holds.
         #
         # Why no existing test caught this: every tracked configuration runs
-        # a matched bias at delta_omega = 0, where the compensation current
+        # a matched bias at delta_omega_cavity_resonance = 0, where the compensation current
         # the PI settles on IS the bias, so held and bias coincide. They
         # part company exactly when the cavity is detuned, which is the
         # combination the suite never exercised -- so the fixture below

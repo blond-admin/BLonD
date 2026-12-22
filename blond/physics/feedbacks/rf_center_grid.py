@@ -80,8 +80,8 @@ the whole per-harmonic array; a single-harmonic one is untouched). Beyond
 that dispatch the mixin reads none of the host's RF properties -- not
 ``omega_rf``, ``omega_rf_design``, ``harmonic``, ``delta_omega_rf`` or
 ``sampling_time_coarse``, and the host has no ``t_rf`` accessor at all. The
-grid geometry is design-clock only; the RF-frequency offset enters solely as
-a demodulation/readout phase. The traversals and the segment generation were
+grid geometry is design-clock only; the feedback refuses an RF-frequency
+offset. The traversals and the segment generation were
 extracted verbatim from ``cavity_feedback.py`` for readability.
 """
 
@@ -253,23 +253,11 @@ class RFCenterGridMixin:
 
         self._forward_tracking_time = dummy_reference.time - start_time
         # The coarse-grid GEOMETRY (spacing, tiling, residuals) AND the
-        # beam-current demodulation carrier both stay on the *design* RF
-        # clock even under an RF-frequency offset, so every time-valued
-        # bookkeeping quantity (residuals, dT demodulation shifts) is
-        # independent of delta_omega_rf. The offset enters only as the
-        # accumulated kick-clock slip ``int delta_omega_rf dt`` (the parent
-        # station's ``delta_phi_rf`` plus its live end-of-track tail),
-        # applied as an explicit constant phase on the demodulation and
-        # readout sides (see IQCavityFeedbackCoarseGrid docstring). Feeding
-        # the offset into the grid times instead (detuned spacing or a
-        # slipping seed) drags the whole envelope timeline against the
-        # readout -- a frame drift no per-deposit bookkeeping can compensate
-        # (measured against the retuning convolution). The only residual is
-        # the intra-window mismatch delta_omega_rf * hist_x between the
-        # design demodulation carrier and the actual RF; that is bounded by
-        # the bunch-local time (order t_rf, reset each turn) to ~1e-6 rad and
-        # never accumulates, so demodulating at the design carrier is
-        # exact to well within the discretization floor.
+        # beam-current demodulation carrier both run on the *design* RF
+        # clock, so every time-valued bookkeeping quantity (residuals, dT
+        # demodulation shifts) follows the design programme. The feedback
+        # refuses an RF-frequency offset (see IQCavityFeedbackCoarseGrid
+        # docstring), so the design clock is the RF clock.
         # _resolve_main_harmonic: calc_omega_rf_design returns the whole
         # per-harmonic array for a MultiHarmonicRFStation; the grid runs
         # on THIS feedback's harmonic (a no-op for a single-harmonic
@@ -854,9 +842,8 @@ class RFCenterGridMixin:
         # Segments always seed at the design bucket phase: the first centre
         # sits on the falling-edge zero half an RF period into the segment
         # (sin(omega * t) crosses zero falling at t = t_rf / 2). Station
-        # phases (phi_rf_design, the accumulated delta_omega_rf kick-clock
-        # slip) never shift the seed -- they are applied as explicit
-        # demodulation/readout phases, keeping the grid geometry a pure
+        # phases (phi_rf_design, the phase-loop offset) never shift the
+        # seed -- they are applied as explicit demodulation/readout phases, keeping the grid geometry a pure
         # function of the design frequency and the reference times.
         time_to_next_falling_edge_zero = t_rf / 2
 
@@ -987,8 +974,8 @@ class RFCenterGridMixin:
         that would also rotate the generator-driven field, which is
         re-injected on the current grid every coarse cell and carries no
         such phase, and the phase error would become an amplitude drift. It
-        is also separate from the cavity resonance detuning ``delta_omega``,
-        whose precession the coarse recursion already applies on every
+        is also separate from the cavity resonance detuning
+        ``delta_omega_cavity_resonance``, whose precession the coarse recursion already applies on every
         step.
         """
         carried_phase, carrier_omega = self._carried_phase_reference()
@@ -1069,10 +1056,8 @@ class RFCenterGridMixin:
         """
         self.get_passed_time_forward_direction(beam=beam)
         # The grid stays fully on the *design* RF clock (design spacing,
-        # phase 0 at the bucket edges) even under an RF-frequency offset:
-        # the accumulated phase slip ``int delta_omega_rf dt`` is carried as
-        # a pure phase by the parent station's kick clock (``delta_phi_rf``)
-        # and applied to the beam-current demodulation (see
+        # phase 0 at the bucket edges); station phases are applied to the
+        # beam-current demodulation (see
         # ``calculate_rf_beam_current_partial``) -- never as a time shift or
         # spacing change of the grid (see forward_segment_omega_design).
 

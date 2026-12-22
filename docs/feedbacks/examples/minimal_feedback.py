@@ -48,7 +48,8 @@ Q_L = 1.29e6
 N_BINS = 1024
 N_MACROPARTICLES = 1000
 
-# Resonant (delta_omega = 0) no-beam equilibrium generator current [A].
+# Resonant (delta_omega_cavity_resonance = 0) no-beam equilibrium generator
+# current [A].
 GENERATOR_CURRENT = VOLTAGE_PER_CAVITY / (2.0 * R_OVER_Q * Q_L)
 # Demonstration gains only -- not an RCS tuning prescription.
 GAIN_PROPORTIONAL = 0.1 / (R_OVER_Q * 2.0 * np.pi)  # [A/V]
@@ -146,7 +147,7 @@ def run_example(
             generator_current_bias=GENERATOR_CURRENT + 0.0j,
             n_cavities=N_CAVITIES,
             initial_voltage=VOLTAGE_PER_CAVITY,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
             controller=controller,
         )
         station = SingleHarmonicRFStation(

@@ -18,13 +18,13 @@ plus strong beam loading, for ``300`` turns (~``30`` synchrotron periods at
 ``Q_s ~ 0.10``).  It records the bunch centroid ``<dt>`` each turn -- the
 coherent-dipole amplitude -- and fits the growth rate of its oscillation
 envelope.  Two configurations are compared, differing *only* in the sign of
-the cavity resonance detuning ``delta_omega``:
+the cavity resonance detuning ``delta_omega_cavity_resonance``:
 
-* **nominal** (``delta_omega = -DELTA_OMEGA``): the empirically stabilizing
+* **nominal** (``delta_omega_cavity_resonance = -DELTA_OMEGA``): the empirically stabilizing
   sign at this above-transition operating point -- the dipole envelope decays
   hard, ~``-5e-3`` per turn, with a clean exponential shape (log-envelope fit
   ``r^2 = 0.96..0.98``);
-* **perturbed** (``delta_omega = +DELTA_OMEGA``): the flipped sign -- most of
+* **perturbed** (``delta_omega_cavity_resonance = +DELTA_OMEGA``): the flipped sign -- most of
   that damping is gone, leaving the envelope only MARGINALLY stable.
 
 The asserted quantity is the **gap between the two damping rates**, not growth
@@ -160,10 +160,10 @@ N_DELAY = 25
 
 # --- Robinson knob: the cavity resonance detuning sign ---------------------
 # Nominal uses -DELTA_OMEGA (empirically stabilizing here); perturbed flips it
-# to +DELTA_OMEGA (destabilizing). |delta_omega| ~ 2e5 rad/s is ~65x LARGER
+# to +DELTA_OMEGA (destabilizing). |delta_omega_cavity_resonance| ~ 2e5 rad/s is ~65x LARGER
 # than the cavity bandwidth omega_rf/(2 Q_L) ~ 3e3 rad/s -- this detuning is
 # well outside the cavity's own resonance width, not a small perturbation of
-# it (per-step detuning phase delta_omega * t_rf ~ 1.5e-4 rad).
+# it (per-step detuning phase delta_omega_cavity_resonance * t_rf ~ 1.5e-4 rad).
 DELTA_OMEGA = 200_000.0
 
 # Fit the envelope growth over turns [FIT_START, N_TURNS], skipping the first
@@ -241,7 +241,7 @@ def _growth_rate_per_turn(
     return float(slope)
 
 
-def _run_closed_loop(delta_omega: float) -> dict:
+def _run_closed_loop(delta_omega_cavity_resonance: float) -> dict:
     """
     Track a kicked matched bunch through the driven feedback and record it.
 
@@ -253,7 +253,7 @@ def _run_closed_loop(delta_omega: float) -> dict:
 
     Parameters
     ----------
-    delta_omega
+    delta_omega_cavity_resonance
         Cavity resonance detuning [rad/s] (the Robinson sign knob).
 
     Returns
@@ -285,7 +285,7 @@ def _run_closed_loop(delta_omega: float) -> dict:
         n_cavities=1,
         initial_voltage=V_DESIGN,
         n_rf_periods_per_coarse_grid=1,
-        delta_omega=delta_omega,
+        delta_omega_cavity_resonance=delta_omega_cavity_resonance,
         controller=controller,
         voltage_setpoint=V_DESIGN + 0.0j,
     )

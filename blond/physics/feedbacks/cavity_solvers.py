@@ -61,7 +61,7 @@ def propagate_beam_free_voltage(
     omega: float,
     R_over_Q: float,
     Q_L: float,
-    delta_omega: float,
+    delta_omega_cavity_resonance: float,
 ) -> complex:
     """
     Evolve a coarse seed to a new time without depositing beam charge.
@@ -85,8 +85,8 @@ def propagate_beam_free_voltage(
         Cavity R over Q [ohm].
     Q_L
         Loaded quality factor.
-    delta_omega
-        Cavity detuning [rad/s].
+    delta_omega_cavity_resonance
+        Cavity detuning, resonance minus RF [rad/s].
 
     Returns
     -------
@@ -99,7 +99,9 @@ def propagate_beam_free_voltage(
     endpoints = np.append(rf_centers[1:stop_index], end_time)
     for index, next_time in enumerate(endpoints):
         time_step = next_time - start_time
-        step_exponent = (-omega / (2 * Q_L) + 1j * delta_omega) * time_step
+        step_exponent = (
+            -omega / (2 * Q_L) + 1j * delta_omega_cavity_resonance
+        ) * time_step
         voltage = np.exp(
             step_exponent
         ) * voltage + R_over_Q * omega * time_step * generator_current[
@@ -325,7 +327,7 @@ def pretrack_fill_voltage(
     r_over_q: float,
     q_l: float,
     omega: float,
-    delta_omega: float,
+    delta_omega_cavity_resonance: float,
     generator_current: complex,
     n_pretrack: int,
     t_rev: float,
@@ -368,8 +370,8 @@ def pretrack_fill_voltage(
         Loaded quality factor of the cavity.
     omega
         RF angular frequency [rad/s].
-    delta_omega
-        Cavity resonance detuning [rad/s].
+    delta_omega_cavity_resonance
+        Cavity detuning, resonance minus RF [rad/s].
     generator_current
         Constant (feedforward) generator current [A].
     n_pretrack
@@ -386,7 +388,7 @@ def pretrack_fill_voltage(
     complex
         Seed antenna voltage [V].
     """
-    lam = -omega / (2.0 * q_l) + 1j * delta_omega
+    lam = -omega / (2.0 * q_l) + 1j * delta_omega_cavity_resonance
     v_ss = -(r_over_q * omega) * generator_current / lam
 
     fill_time = n_pretrack * t_rev
@@ -450,7 +452,7 @@ def coarse_step_exponent(
         The loaded quality factor of the cavity.
     relative_detuning
         The detuning of the cavity normalised to the step frequency
-        (``delta_omega / omega``).
+        (``delta_omega_cavity_resonance / omega``).
 
     Returns
     -------

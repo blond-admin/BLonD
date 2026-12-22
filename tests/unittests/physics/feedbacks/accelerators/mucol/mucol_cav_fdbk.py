@@ -207,7 +207,7 @@ def setup_and_run(  # noqa: PLR0915
     n_cavities = voltage_per_station / voltage_per_cavity * n_stations
     cav_per_station = n_cavities / n_stations
 
-    # delta_omega = 2 * np.pi * f_det
+    # delta_omega_cavity_resonance = 2 * np.pi * f_det
 
     ring = Ring(circumference=circumference, check_section_indices=False)
     magnetic_cycle = MagneticCyclePerTurnAllRFStations(
@@ -243,7 +243,7 @@ def setup_and_run(  # noqa: PLR0915
     )
     omega_rf = 1 / t_rf * 2 * np.pi
 
-    delta_omega = (
+    delta_omega_cavity_resonance = (
         omega_rf
         * R_over_Q
         * np.abs(F_b)
@@ -251,8 +251,8 @@ def setup_and_run(  # noqa: PLR0915
         * np.cos(phi_s)
         / (voltage_per_cavity)
     ) / np.sin(phi_s - np.pi / 2) ** 2
-    # delta_omega = 0
-    f_det = delta_omega / (2 * np.pi)
+    # delta_omega_cavity_resonance = 0
+    f_det = delta_omega_cavity_resonance / (2 * np.pi)
     # phi_s = np.pi / 2
     Q_L = voltage_per_cavity / (
         R_over_Q
@@ -260,7 +260,9 @@ def setup_and_run(  # noqa: PLR0915
             (2 * np.abs(F_b) * beam_current * np.sin(phi_s)) ** 2
             + (
                 -np.abs(F_b) * beam_current * np.cos(phi_s)
-                + voltage_per_cavity * delta_omega / (omega_rf * R_over_Q)
+                + voltage_per_cavity
+                * delta_omega_cavity_resonance
+                / (omega_rf * R_over_Q)
             )
             ** 2
         )
@@ -269,8 +271,8 @@ def setup_and_run(  # noqa: PLR0915
     I_g = (
         voltage_per_cavity
         / (2 * R_over_Q)
-        # * (1 / Q_L - 5.2 / 2 * 1j * delta_omega / omega_rf)
-        * (1 / Q_L - 2j * delta_omega / omega_rf)
+        # * (1 / Q_L - 5.2 / 2 * 1j * delta_omega_cavity_resonance / omega_rf)
+        * (1 / Q_L - 2j * delta_omega_cavity_resonance / omega_rf)
         # + np.abs(F_b) * beam_current * np.exp(1j * (phi_s - np.pi/2)) * 0.125
     )
 
@@ -279,7 +281,7 @@ def setup_and_run(  # noqa: PLR0915
 
     # initial_voltage = voltage_per_cavity + (
     #             -voltage_per_cavity / (2 * Q_L / omega_rf) + R_over_Q * omega_rf * I_g_ampl * np.cos(np.angle)) * t_rf * harmonic / 2
-    # initial_phase = (delta_omega + R_over_Q * omega_rf * I_g_ampl * np.sin(I_g_angle) / voltage_per_cavity) * t_rf * harmonic / 2
+    # initial_phase = (delta_omega_cavity_resonance + R_over_Q * omega_rf * I_g_ampl * np.sin(I_g_angle) / voltage_per_cavity) * t_rf * harmonic / 2
 
     beam = Beam(
         intensity=bunch_intensity,
@@ -356,7 +358,7 @@ def setup_and_run(  # noqa: PLR0915
                 generator_current_bias=I_g,
                 n_cavities=cav_per_station,
                 initial_voltage=voltage_per_cavity,
-                delta_omega=delta_omega,
+                delta_omega_cavity_resonance=delta_omega_cavity_resonance,
                 controller=controller,
             )
         else:
@@ -368,7 +370,7 @@ def setup_and_run(  # noqa: PLR0915
                 generator_current_bias=I_g,
                 n_cavities=cav_per_station,
                 initial_voltage=voltage_per_cavity,
-                delta_omega=delta_omega,
+                delta_omega_cavity_resonance=delta_omega_cavity_resonance,
             )
         cav_fdbk_obs_list.append(
             IQCavityFeedbackObservation(
@@ -388,7 +390,7 @@ def setup_and_run(  # noqa: PLR0915
                 section_index=cavity_i,
             )
         )
-        # shc_list[-1].delta_omega_rf = delta_omega
+        # shc_list[-1].delta_omega_rf = delta_omega_cavity_resonance
         ind_volt_obs_list.append(
             InducedVoltageObservationCR(
                 each_turn_i=1,

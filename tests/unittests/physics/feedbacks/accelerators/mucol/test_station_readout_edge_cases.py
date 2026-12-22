@@ -61,7 +61,7 @@ def _feedback(profile):
         n_cavities=1,
         initial_voltage=V_DESIGN,
         n_rf_periods_per_coarse_grid=1,
-        delta_omega=0.0,
+        delta_omega_cavity_resonance=0.0,
     )
 
 

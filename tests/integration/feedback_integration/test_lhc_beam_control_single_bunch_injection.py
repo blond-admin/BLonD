@@ -271,7 +271,9 @@ class TestSingleBunchInjectionWithPhaseLoop(BLonDTestCase):
 
             phi_rf[i] = cavity.phi_rf[0]
             beam_loop_error[i] = beam_control.dphi * 180 / np.pi
-            synchro_loop_error[i] = cavity._dphi_rf_next[0] * 180 / np.pi
+            synchro_loop_error[i] = (
+                cavity.phase_correction_frequency_offset[0] * 180 / np.pi
+            )
 
         return beam_loop_error, synchro_loop_error, omega_rf, phi_rf
 

@@ -99,13 +99,6 @@ def check_fail_printing(bool_expr: bool, msg: str):
 
 
 _phase_shifts = [0, -1, 1]
-# delta_omega_factor scales the RF-frequency offset applied to the station
-# (delta_omega_rf = factor * omega_rf). The coarse-grid GEOMETRY stays on the
-# *design* RF clock under an offset (see forward_segment_omega_design): the
-# offset enters only as explicit carrier/kick-clock phases, never as a
-# spacing or seed-time change, so the distance checks compare against the
-# design period regardless of the offset.
-_delta_omega_factors = [0.0, 0.13, -0.13]
 # Each entry is (n_rf_periods_per_coarse_grid, Q_L):
 #   - integer n >= 1 places one coarse point every n RF periods;
 #   - n < 1 is the sub-stepping mode (several coarse points per RF period);
@@ -125,9 +118,8 @@ _n_ql_settings = [
     (0.6, 4),
 ]
 test_data_discontinuity = [
-    (phase_shift, delta_omega_factor, n_rf_points, q_l)
+    (phase_shift, n_rf_points, q_l)
     for (n_rf_points, q_l) in _n_ql_settings
-    for delta_omega_factor in _delta_omega_factors
     for phase_shift in _phase_shifts
 ]
 
@@ -195,13 +187,12 @@ class TestIQCavityFeedbackCoarseGrid:
 
     @pytest.mark.backend_mutation
     @pytest.mark.parametrize(
-        "phase_shift,delta_omega_factor,n_rf_points,Q_L",
+        "phase_shift,n_rf_points,Q_L",
         test_data_discontinuity,
     )
     def test_for_discontinuity_distances_single_section_no_acceleration(
         self,
         phase_shift: float,
-        delta_omega_factor: float,
         n_rf_points: float,
         Q_L: float,
     ) -> None:
@@ -258,9 +249,6 @@ class TestIQCavityFeedbackCoarseGrid:
             rf_centers_array.append(cav_fdbk_timing._rf_centers)
             if simulation.turn_i.value == 0:
                 self.t_rf_init = 2 * np.pi / self.rf_station.omega_rf_design
-                self.rf_station.delta_omega_rf = (
-                    delta_omega_factor * self.rf_station.omega_rf
-                )
 
         n_turns_to_simulate = 10
 
@@ -302,9 +290,8 @@ class TestIQCavityFeedbackCoarseGrid:
                 voltage_array[ind - 1][-1] + 3, voltage_array[ind][0] + 3
             )  # +3 to be robust against zero-relative problems
 
-        # distance testing: the grid geometry stays on the design RF clock
-        # under an RF-frequency offset (the offset is carried as pure
-        # phase), so the expected spacing uses omega_rf_design.
+        # distance testing: the grid geometry runs on the design RF clock,
+        # so the expected spacing uses omega_rf_design.
         timestep_end = (
             2
             * np.pi
@@ -332,13 +319,12 @@ class TestIQCavityFeedbackCoarseGrid:
 
     @pytest.mark.backend_mutation
     @pytest.mark.parametrize(
-        "phase_shift,delta_omega_factor,n_rf_points,Q_L",
+        "phase_shift,n_rf_points,Q_L",
         test_data_discontinuity,
     )
     def test_matched_generator_envelope_invariant_acceleration(
         self,
         phase_shift: float,
-        delta_omega_factor: float,
         n_rf_points: float,
         Q_L: float,
     ) -> None:
@@ -346,7 +332,7 @@ class TestIQCavityFeedbackCoarseGrid:
         Matched-generator antenna envelope is the exact coarse fixed point.
 
         Physics extension of the (grid-only) discontinuity sweep: with the
-        cavity on resonance (``delta_omega = 0``) and the generator current
+        cavity on resonance (``delta_omega_cavity_resonance = 0``) and the generator current
         matched to the setpoint, ``V_ss = 2 (R/Q) Q_L I_g`` is the *exact*
         fixed point of the exact coarse-grid step -- both the step
         size and the RF frequency cancel out of the fixed-point condition.
@@ -354,14 +340,11 @@ class TestIQCavityFeedbackCoarseGrid:
         ``V_ss`` (at phase 0: the drive is design-locked, and that
         component is natively design-anchored) on every coarse sample,
         across every segment and turn boundary, under the violent
-        per-turn ramp, the station RF-frequency offsets and the
-        substepping ratios of the sweep. Any bookkeeping error that
-        double-counts, drops or mis-sizes a step would show up as a
-        departure from ``V_ss``. The composed demodulation-frame sum
-        holds the same magnitude but appears rotated by minus the
-        accumulated kick-clock slip -- the physical walk-off of a
-        design-locked drive under a station RF-frequency offset (see
-        ``_update_frame_rotations``), so only its ``abs`` is invariant.
+        per-turn ramp and the substepping ratios of the sweep. Any
+        bookkeeping error that double-counts, drops or mis-sizes a step
+        would show up as a departure from ``V_ss``. The composed
+        demodulation-frame sum holds the same magnitude, rotated by the
+        frame rotations of the ramp, so only its ``abs`` is invariant.
         """
         # Keep the single-segment turn at least two coarse steps long --
         # see the discontinuity test above (the >=2-centres invariant of
@@ -406,10 +389,6 @@ class TestIQCavityFeedbackCoarseGrid:
             envelopes_gen.append(
                 np.copy(cav_fdbk_timing.antenna_voltage_gen_coarse_grid)
             )
-            if simulation.turn_i.value == 0:
-                self.rf_station.delta_omega_rf = (
-                    delta_omega_factor * self.rf_station.omega_rf
-                )
 
         sim.run_simulation(
             self.beam, n_turns=n_turns_to_simulate, callbacks=(callback,)
@@ -429,8 +408,8 @@ class TestIQCavityFeedbackCoarseGrid:
                 atol=0,
                 err_msg=f"envelope left the fixed point in turn {turn_ind}",
             )
-            # The demodulation-frame sum is that component rotated by
-            # minus the accumulated kick-clock slip: magnitude-invariant.
+            # The demodulation-frame sum is that component rotated by the
+            # frame rotations: magnitude-invariant.
             np.testing.assert_allclose(
                 np.abs(envelope),
                 v_ss,
@@ -444,13 +423,12 @@ class TestIQCavityFeedbackCoarseGrid:
     # @pytest.mark.skip
     @pytest.mark.backend_mutation
     @pytest.mark.parametrize(
-        "phase_shift,delta_omega_factor,n_rf_points,Q_L",
+        "phase_shift,n_rf_points,Q_L",
         test_data_discontinuity,
     )
     def test_for_discontinuity_distances_single_section_acceleration(
         self,
         phase_shift: float,
-        delta_omega_factor: float,
         n_rf_points: float,
         Q_L: float,
     ) -> None:
@@ -519,7 +497,6 @@ class TestIQCavityFeedbackCoarseGrid:
             omega_rf_save.append(cav_fdbk_timing._forward_segment_omega_design)
             print(cav_fdbk_timing.omega_rf)
             print(cav_fdbk_timing._forward_segment_omega_design)
-            print(cav_fdbk_timing._parent_rf_station.delta_omega_rf)
             print(cav_fdbk_timing.phi_rf)
             print(
                 cav_fdbk_timing._parent_rf_station.phase_correction_frequency_offset
@@ -530,10 +507,6 @@ class TestIQCavityFeedbackCoarseGrid:
             if simulation.turn_i.value == 0:
                 self.t_rf_init = (
                     2 * np.pi / cav_fdbk_timing._forward_segment_omega_design
-                )
-                self.rf_station.delta_omega_rf = (
-                    delta_omega_factor
-                    * cav_fdbk_timing._forward_segment_omega_design
                 )
 
         sim.run_simulation(

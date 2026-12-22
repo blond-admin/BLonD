@@ -101,11 +101,10 @@ Gap voltage
 Retuning reference
     ``MultiPassResonatorSolver`` can either hold its resonance fixed or
     follow the RF as the ring accelerates. The comparisons on this page use
-    the *retuning* form, ``retune_to_rf=True``, with ``delta_f`` a pure
-    frequency offset in Hz on top of the design frequency: no ``delta_f`` at
-    all for a plain ramp, ``delta_f = delta_omega_rf / (2 pi)`` when the
-    station carries an RF-frequency offset. The two arguments are
-    orthogonal: ``retune_to_rf`` alone decides whether the resonator
+    the *retuning* form, ``retune_to_rf=True``, with no ``delta_f``: the
+    feedback refuses a station RF-frequency offset, so the RF is the
+    design RF. (``delta_f`` is a pure frequency offset in Hz on top of the
+    design frequency.) The two arguments are orthogonal: ``retune_to_rf`` alone decides whether the resonator
     follows the RF, and no spelling of ``delta_f`` switches it on. The
     fixed-frequency form, ``retune_to_rf=False``, is the higher-order-mode
     wake of ``TestFixedFrequencyWakeWithSubsteppedFrame``; it also accepts
@@ -142,7 +141,7 @@ forward-Euler validity guard on 2026-09-11.
 ``test_circuit_track_applies_delta_omega_phase_shift``
     Drives ``circuit_track`` with zero generator/beam current and a constant
     step grid, and checks the antenna voltage evolves purely by the per-step
-    exact multiplier ``exp(-0.5 omega dt / Q_L + 1j delta_omega dt)``.
+    exact multiplier ``exp(-0.5 omega dt / Q_L + 1j delta_omega_cavity_resonance dt)``.
 
 ``TestFineGridResonatorBenchmark``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -154,12 +153,12 @@ model (``SingleTurnResonatorConvolutionSolver``) on a real Gaussian-plus-noise
 amplitude scale (~1) and waveform (NRMSE < 1 %).
 
 ``test_fine_grid_matches_resonator_on_resonance``
-    On resonance (``delta_omega = 0``).
+    On resonance (``delta_omega_cavity_resonance = 0``).
 ``test_fine_grid_matches_resonator_positive_detuning``
-    Positive detuning (``delta_omega = 5e6``); the phase shift matches a
+    Positive detuning (``delta_omega_cavity_resonance = 5e6``); the phase shift matches a
     detuned resonator.
 ``test_fine_grid_matches_resonator_negative_detuning``
-    Negative detuning (``delta_omega = -2e7``).
+    Negative detuning (``delta_omega_cavity_resonance = -2e7``).
 
 ``TestCavityPrefill``
 ~~~~~~~~~~~~~~~~~~~~~
@@ -193,19 +192,6 @@ returns the complex seed antenna voltage, and ``n_pretrack`` /
     ``on_run_simulation`` replaces ``_init_voltage`` with the pre-fill seed.
 ``test_injection_voltage_without_n_pretrack_raises``
     ``injection_voltage`` without a ``n_pretrack`` budget raises.
-``test_fill_seed_uses_the_design_clock_under_an_rf_offset``
-    The seed is the **design-clock** fixed point
-    ``V* = -(R/Q) omega_design I_gen / lambda(omega_design)``, not the
-    one at the actual RF frequency: the coarse recursion drives every
-    step at ``calc_omega_rf_design``, so evaluating the fill at
-    ``omega_design + delta_omega_rf`` misses the fixed point by
-    ``O(delta_omega_rf / omega)`` and reintroduces the injection
-    transient the pre-fill exists to remove. A detuning
-    (``delta_omega = 3e5``) is what makes the seed frequency-dependent at
-    all -- on resonance ``V_ss = 2 (R/Q) Q_L I_g`` carries no ``omega``.
-    With a one-permille offset programmed on the station (and a guard
-    that the two clocks really disagree), 300 no-beam coarse steps must
-    leave the voltage at the seed to ``1e-9`` relative.
 
 ``TestExactCoarsePropagator``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -221,16 +207,16 @@ first-order truncation would be off by percent rather than by ULPs.
 
 ``test_default_reference_step_is_the_closed_form``
     One ``_advance_coarse_voltage`` step of a default-constructed feedback
-    (``Q_L = 20``, ``delta_omega dt = 0.3``) equals
+    (``Q_L = 20``, ``delta_omega_cavity_resonance dt = 0.3``) equals
     ``e^L V + s dt (e^L - 1)/L`` to ``rtol = 1e-13``.
 ``test_default_kernel_and_reference_paths_advance_the_closed_form``
     Five cells of a hand-seeded single segment (``Q_L = 50``,
-    ``delta_omega dt = 0.2``, a carried generator current on cell 0 and the
+    ``delta_omega_cavity_resonance dt = 0.2``, a carried generator current on cell 0 and the
     bias afterwards, beam on cells 1-4) follow the exact recursion to
     ``rtol = 1e-12`` for both source components and their sum, on the numba
     kernel and on the Python reference path alike (one subtest each).
 ``test_pure_detuning_preserves_magnitude``
-    Under pure detuning (``delta_omega dt = 0.5``, no decay, no drive) the
+    Under pure detuning (``delta_omega_cavity_resonance dt = 0.5``, no decay, no drive) the
     exact step is a rotation by 0.5 rad with ``|V|`` preserved; the retired
     forward-Euler step grew ``|V|`` by ``sqrt(1.25)`` there.
 ``test_solver_switch_is_rejected``
@@ -451,20 +437,23 @@ the observable behaviour the refactor must not change.
 ~~~~~~~~~~~~~~~~~~~~
 
 The error must reach the controller in the frame the generator current acts in.
-The composed coarse voltage is ``V = V_beam + V_gen exp(-i (delta_phi_rf +
-gap))`` and the error is read out in the kick frame, ``e_kick = V_set - V
-exp(+i gap)``; the controller's output is a generator current driving ``V_gen``
-in the design frame, so ``d(V_kick) / d(I_gen)`` carries ``exp(-i
-delta_phi_rf)``. Handing ``e_kick`` over unrotated would multiply the open-loop
-gain by that rotation, which grows without bound while an RF-frequency offset
-is applied. This is the one class in the module that builds a feedback -- with
-a recording stub controller -- rather than driving the controller alone.
+The composed coarse voltage is ``V = V_beam + V_gen exp(-i (phi_rf_loop +
+phi_acc))`` and the error is read out in the kick frame, ``e_kick = V_set - V
+exp(+i phi_acc)``; the controller's output is a generator current driving
+``V_gen`` in the design frame, so ``d(V_kick) / d(I_gen)`` carries ``exp(-i
+phi_rf_loop)``. Handing ``e_kick`` over unrotated would multiply the open-loop
+gain by that rotation, which inverts the proportional path past a phase-loop
+offset of ``pi / 2``. This is the one class in the module that builds a
+feedback -- with a recording stub controller -- rather than driving the
+controller alone. The station clock is driven through a patched
+``phi_rf_loop`` and the forward segment's ``_forward_accumulated_phase``.
 
 ``test_error_is_rotated_into_the_generator_frame``
-    With ``delta_phi_rf = 0.9``, a unit antenna voltage, a zero setpoint and
-    no gap, the recorded error is exactly ``-exp(+i delta_phi_rf)``.
+    With ``phi_rf_loop = 0.9``, a unit antenna voltage, a zero setpoint and
+    no accumulated phase, the recorded error is exactly
+    ``-exp(+i phi_rf_loop)``.
 ``test_no_offset_leaves_the_error_untouched``
-    Without an RF-frequency offset the rotation is exactly unity, so the
+    Without a phase-loop offset the rotation is exactly unity, so the
     error is ``-1 + 0j``.
 
 
@@ -621,11 +610,10 @@ antenna-voltage and generator-current trajectories against hardcoded
 reference values (characterization: any change of the tracked feedback
 numerics shows up here first); the driven open-loop steady state, total
 reflection on every cell, the continuity of the kick-frame voltage across
-the backfill span, the zero-intensity phase neutrality, the design-locked
-drive walk-off under an RF-frequency offset, the per-station phase-loop
-step (beam-induced field kept in place, generator walk-off, closed-loop
-damping) and the numba-kernel bit identity are guarded end to end here as
-well.
+the backfill span, the zero-intensity phase neutrality, the per-station
+phase-loop step (beam-induced field kept in place, generator walk-off,
+closed-loop damping), the numba-kernel bit identity and the refusal of a
+station RF-frequency offset are guarded end to end here as well.
 Setting the ``PI_TRACKING_PRINT_PINS`` environment variable prints the
 recorded trajectories instead (used to regenerate the pins); while the pins
 are unrecorded (``None``) the pin tests skip.
@@ -695,8 +683,9 @@ accumulated phase comes from; beam-free because the phase bookkeeping is the
 only thing under test.
 
 ``test_carrier_phase_is_the_forward_segment_phase``
-    On two sections, every passage's ``_carrier_slip_gap`` is exactly the
-    kick-clock gap plus the forward segment's ``accumulated_phase``.
+    On two sections, every passage's ``_forward_accumulated_phase`` is
+    exactly the forward segment's ``accumulated_phase``
+    (``segments[-1].accumulated_phase``).
 ``test_forward_phase_grows_by_the_backfill_increment``
     From one passage to the next the forward segment's phase grows by exactly
     ``sum_k (omega_prev - omega_k) T_seg,k`` over the backfill segment
@@ -709,12 +698,12 @@ only thing under test.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The kick-frame antenna voltage must not jump where the grid only changes
-hands. Fast ramp, three turns, beam on, on resonance, no RF-frequency
-offset. A zero-gain, zero-bias recording controller, with zero feedforward
-bias and initial voltage, keeps the generator component exactly zero, so
-the kick-frame voltage of each tracked cell is ``pi_setpoint - error``; the
-premises (one error per cell, silent generator, sum equal to the beam
-component, ``delta_phi_rf == 0``, charge-free edge cells) are asserted
+hands. Fast ramp, three turns, beam on, on resonance. A zero-gain,
+zero-bias recording controller, with zero feedforward bias and initial
+voltage, keeps the generator component exactly zero, so the kick-frame
+voltage of each tracked cell is ``pi_setpoint - error``; the premises (one
+error per cell, silent generator, sum equal to the beam component,
+``phi_rf_loop == 0``, charge-free edge cells) are asserted
 first. Between adjacent deposit-free cells only the cavity decay and the
 drift ``(omega_carrier - omega_k) dt`` of the accumulated phase may change
 it. Checked from passage 1 on: every passage boundary (last forward cell of
@@ -760,38 +749,20 @@ readout).
 ``test_pi_loop_applies_no_phase``
     A PI loop holding the same setpoint must be phase-neutral too.
 
-``TestDesignLockedDriveWalkOffUnderRFOffset``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Under a station RF-frequency offset the design-locked drive walks off the
-actual RF. The klystron drive follows the DESIGN frequency, so with
-``delta_omega_rf`` set the actual RF accumulates the kick-clock slip relative
-to the design clock and the driven (generator) field must appear at MINUS that
-slip relative to the actual RF -- real physics, not a bookkeeping artefact.
-Single section, constant 63 GeV, beam-free, constant matched bias, offset
-``1e-7 * omega_rf`` (~0.016 rad of slip per turn -- far above the readout's FP
-floor, far below a wrap), six turns.
-
-``test_driven_field_appears_at_minus_the_kick_clock_slip``
-    Per turn, ``phase_correction == -delta_phi_rf`` to ``atol=1e-9``
-    rad, after asserting the premise has teeth
-    (``|delta_phi_rf|`` really accumulates past 0.05 rad by the last
-    turn).
-
 ``TestDetunedLoopHoldsSetpointAcrossBackfillSpan``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A detuned, PI-regulated cavity must hold its setpoint for the *whole* turn,
-backfill span included. With ``delta_omega != 0`` the matched no-beam drive is
+backfill span included. With ``delta_omega_cavity_resonance != 0`` the matched no-beam drive is
 no longer the feedforward bias but ``I_0 (1 - i tan psi)``, ``tan psi = 2 Q_L
-delta_omega / omega_rf``: cancelling the detuning precession needs a reactive
+delta_omega_cavity_resonance / omega_rf``: cancelling the detuning precession needs a reactive
 standing current, which the PI finds on the forward span. A multi-section ring
 then replays the remaining ``(N - 1) / N`` of the turn as no-beam backfill
 segments, and ``reset_arrays`` seeds that span with the **last commanded**
 generator current rather than the constant feedforward bias -- a zero-order
 hold over an interval in which the loop issued no new command. Replaying it
 with the bias instead lets the antenna voltage precess by the analytic
-excursion ``|dV| / V_set ~ delta_omega * T`` (independent of ``Q_L`` and
+excursion ``|dV| / V_set ~ delta_omega_cavity_resonance * T`` (independent of ``Q_L`` and
 ``R/Q``) -- ``3.2e-2`` per turn for the two-section case -- on the very sample
 that seeds the fine grid the bunch is solved on, so it is not self-correcting.
 No beam is tracked on purpose: without beam loading the correct answer is
@@ -810,7 +781,7 @@ turns, turn 1 skipped while the loop converges from ``initial_voltage``, gate
     any forward-pass effect.
 ``test_matched_bias_control_case_still_exact``
     Control: on resonance the bias *is* the held current. Same ring, same
-    loop, same assertion, only ``delta_omega = 0`` -- so a failure of the
+    loop, same assertion, only ``delta_omega_cavity_resonance = 0`` -- so a failure of the
     detuned cases comes from the detuning, not from a broken fixture.
 ``test_undriven_detuned_cavity_is_left_free_running``
     Control: with no controller attached the detuned cavity must still
@@ -879,7 +850,7 @@ the recorded cells). The tests instrument the controller call count against
 the recorded per-turn forward and total cell counts, and read the
 generator current over the backfill span. All run in the regime where every
 frame rotation is exactly unity (multi-section, constant energy, no
-RF-frequency offset), so the expectation does not depend on the frame; the
+phase-loop offset), so the expectation does not depend on the frame; the
 per-cell rotations of a ramped backfill span are pinned by
 ``TestKickFrameVoltageIsContinuousAcrossBackfill``. Replaces the inverted
 ``TestPIBackfillSpanFrameConsistency``.
@@ -991,12 +962,13 @@ pin covers, moved by up to ``1.1e-5`` relative of ~``0.029`` rad.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A per-station phase-loop step of the RF reference must not move the
-beam-induced field. The station's ``phi_rf_loop`` is a STEP, unlike the
-slip ``delta_phi_rf`` accumulates, and the demodulation/readout chain --
-which keeps every deposit fixed relative to the RF wave, right for a slip
-the tuner follows -- would otherwise apply every carried deposit ``step``
-further along. ``_absorb_phase_loop_step`` counter-rotates the carried
-beam-sourced envelope once, at the passage that first sees the change.
+beam-induced field. The station's ``phi_rf_loop`` is a STEP of the RF
+reference, and the demodulation/readout chain -- which keeps every deposit
+fixed relative to the RF wave -- would otherwise apply every carried
+deposit ``step`` further along. The feedback counter-rotates the carried
+beam-sourced envelope by ``exp(-i step)`` once, at the cell where the
+offset changes (the per-cell beam step rotation built by
+``_update_frame_rotations``).
 Single section, constant 63 GeV, undriven (zero bias, zero initial voltage,
 no controller) so the readout is the beam-induced field alone; the step
 (0.3 rad) is written after turn 1 and the run compared with an identical
@@ -1011,13 +983,12 @@ unstepped one.
 ``TestPhaseStepWalksTheGeneratorFieldOff``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The phase-step twin of ``TestDesignLockedDriveWalkOffUnderRFOffset``: the
-design-anchored generator field does not follow a step of the RF
-reference either, so a beam-free, matched-bias cavity must read out the
-driven field at MINUS the step from the next passage on. The offset is
-the second term of the station clock ``delta_phi_rf + phi_rf_loop`` the
-frame rotations compose with. Single section, constant 63 GeV, no
-controller, five turns, step 0.2 rad written after turn 2.
+The design-anchored generator field does not follow a step of the RF
+reference, so a beam-free, matched-bias cavity must read out the driven
+field at MINUS the step from the next passage on. The offset is the
+station clock ``phi_rf_loop`` the frame rotations compose with. Single
+section, constant 63 GeV, no controller, five turns, step 0.2 rad written
+after turn 2.
 
 ``test_readout_reports_minus_the_step``
     ``phase_correction == -phi_rf_loop`` to ``atol=1e-9`` rad on every
@@ -1067,6 +1038,23 @@ pure-Python reference recursion bit-for-bit through a full tracked
     ``v_min``, ``v_last`` and ``i_max_dev`` trajectories -- covering the
     multi-section, turn >= 1 carried-state backfill segments inside the
     real turn loop.
+
+``TestRfFrequencyOffsetIsRefused``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The MuCol feedback does not support a station RF-frequency offset: its
+frames are anchored to the design RF, and a global frequency loop is
+incompatible with the MuCol architecture, so a ``delta_omega_rf`` other
+than zero is refused (``_refuse_rf_frequency_offset``), whether it is
+preset before the run or written during it, e.g. by a beam feedback. Two
+sections, constant 63 GeV, zero intensity.
+
+``test_a_preset_offset_is_refused_at_run_start``
+    An offset set on the stations before the run stops it with a
+    ``NotImplementedError`` naming ``delta_omega_rf`` before any tracking.
+``test_an_offset_written_during_the_run_is_refused``
+    An offset written on a station by a per-turn hook stops the next
+    passage with the same ``NotImplementedError``.
 
 
 ``test_helpers.py``
@@ -1316,7 +1304,7 @@ voltage (minus a no-beam reference run) is compared per turn and per section
 against the accumulating convolution voltage. Uses a high ``Q_L = 1.29e6`` so
 the previous-pass wake survives (~88 % per turn). Results are cached per the
 full config tuple (``n_sections``, ``acceleration``, ``n_rf_periods``,
-``fast_ramp``, ``delta_omega``, ``delta_omega_rf`` and the turn/harmonic
+``fast_ramp``, ``delta_omega_cavity_resonance`` and the turn/harmonic
 overrides).
 
 ``test_multiturn_wake_accumulates_over_turns``
@@ -1360,43 +1348,6 @@ overrides).
     The full combination (2 sections, fast ramp, n = 0.5) passes: the
     tiling-gap frame also covers the multi-section backfill-to-forward
     handover.
-``test_multiturn_delta_omega_rf_with_beam``
-    A beam-driven RF-frequency offset ``delta_omega_rf`` is *exercised* and
-    stays consistent. Two checks: (1) a **non-triviality guard** that the offset
-    genuinely moves the feedback's beam-induced voltage above the discretization
-    floor (last-turn ``|fb(offset) - fb(no offset)|/|fb| ~ 3.4 %`` vs a ~0.1 %
-    floor) -- a regression that dropped ``delta_omega_rf`` on the beam path
-    collapses this to ~0 and fails, which a plain per-turn gate cannot catch
-    (with the offset ignored the reference-subtracted voltage still sits at the
-    baseline, ~88 % of the 2 % gate, and passes); (2) the small offset still
-    tracks the retuning convolution to the 2 % gate.
-``test_multiturn_delta_omega_rf_large_offset_consistency``
-    A 2e3 rad/s offset (past half the cavity half-bandwidth) tracks the
-    retuning convolution to the 2 % per-turn gate. Before the demodulation
-    carrier was anchored to the accumulated actual RF phase this failed
-    within two turns (the former lab-frame slip grew by
-    ``delta_omega_rf * t_rev``, ~4 % vector error, per turn); anchored, the
-    residual sits at the discretization floor. (The test itself asserts only
-    the 2 % per-turn gate; the net carrier-phase error of <= 2e-5 rad per
-    turn, offset-independent, was measured off-line while the anchor was
-    validated and is not regression-guarded.)
-``test_multiturn_delta_omega_rf_differential``
-    Difference-of-differences at the small offset: the offset-induced move
-    ``fb(offset) - fb(no offset)`` matches the convolution's move to
-    < 0.5 % of ``|V|`` per turn (the baseline discretization error cancels
-    in each difference, isolating the offset chain). Unanchored, the
-    spurious move was 0.9-1.7 % of ``|V|``.
-``test_multiturn_delta_omega_rf_substepped``
-    The large offset also holds on the sub-stepped grid (n = 0.5): tiling
-    residual carry-over and the tiling-gap frame compose with the carrier
-    anchoring.
-``test_multiturn_delta_omega_rf_multisection``
-    The large offset also holds with two RF stations: backfill-tracked
-    segments, per-station kick clocks and the multi-section frame
-    correction stay consistent with the carrier anchoring. All four offset
-    tests were mutation-checked off-line while the anchor was validated
-    (flipping its sign failed every one); nothing in the module records
-    that, so it is a one-off measurement and not a standing guard.
 ``test_multiturn_secular_drift_long_horizon``
     Long-horizon guard for the shorter consistency tests: the most drift-prone
     case (2 sections, fast undriven) run for 20 turns must have a bounded
@@ -1441,7 +1392,7 @@ overrides).
     the harmonic to a multiple of ``2 * n_sections`` to avoid this.
 ``test_multiturn_detuned_regression_lock``
     Regression-locks the proven-good static detuned-cavity regimes
-    (``delta_omega`` of a few to ~10 half-bandwidths across static/fast x 1/2
+    (``delta_omega_cavity_resonance`` of a few to ~10 half-bandwidths across static/fast x 1/2
     sections); the feedback tracks the detuned convolution to < 0.3 %.
 ``test_multiturn_driven_generator_beam_part_linearity``
     With a matched generator bias (``I_g = V / (2 (R/Q) Q_L)``) driving the
@@ -1460,15 +1411,6 @@ overrides).
     feedback gap voltage, no-beam reference and convolution induced voltage
     alike. Single section, static cycle, one beam per run (the
     two-simultaneous-beam mainloop is a separate open problem).
-``test_multiturn_counter_rotating_mu_minus_matches_mu_plus_with_delta_omega_rf``
-    Extends the bit-for-bit counter-rotating invariant to a nonzero
-    ``delta_omega_rf`` (2e3 and 8e2 rad/s, swept over the feedback beam
-    run, the no-beam reference and the retuning convolution): the
-    demodulation-anchoring slip chain (design-clock grid plus accumulated
-    ``-(delta_phi_rf + live gap)``) was validated on the co-rotating
-    stream only, so a direction-dependent sign or value in the slip
-    anchor would surface here while the zero-offset invariant stayed
-    green. Single section, static cycle.
 
 ``TestExponentialSolverEndToEnd``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1544,9 +1486,9 @@ The fundamental theorem of beam loading, pinned against the design RF phase
 and against the demodulation frame. The feedback demodulates the beam current
 at the design carrier with an explicit ``carrier_phase_offset``, while the
 station kicks at ``sin(omega_rf ts + phi_rf + phase_correction)`` with
-``phi_rf = phi_rf_design + delta_phi_rf``; the demodulation must therefore
+``phi_rf = phi_rf_design + phi_rf_loop``; the demodulation must therefore
 subtract the *whole* phase the readout and the station add back --
-``phi_rf + _carrier_slip_gap``. Leaving ``phi_rf_design`` out rotates the
+``phi_rf + _forward_accumulated_phase``. Leaving ``phi_rf_design`` out rotates the
 beam-induced voltage by ``-phi_rf_design`` and, at ``phi_rf_design = pi``,
 inverts the loading outright.
 
@@ -1737,7 +1679,7 @@ A self-consistent multi-turn *dynamics* twin: the same matched ``BiGaussian``
 **only** in the beam-induced-voltage model -- one uses the multi-pass resonator
 wake (``MultiPassResonatorSolver``, ``retune_to_rf=True``), the other a
 matched-bias non-driven ``IQCavityFeedbackCoarseGrid``
-(``delta_omega = 0``). Where the neighbouring modules pin one slice of the
+(``delta_omega_cavity_resonance = 0``). Where the neighbouring modules pin one slice of the
 equivalence (one turn of applied
 ``dE``; the induced voltage against an analytic reference), this closes the loop
 and compares the *self-consistent bunch evolution* many turns deep on the
@@ -1835,7 +1777,7 @@ counter-rotating) through the cavity feedback, under
 ``MainloopCounterRotatingBeams`` (each station tracked once per beam per
 turn; ``beams[1]`` traverses the elements in reverse order). Two regimes,
 split by the station azimuth -- with the offset-passage regime covered on
-the static cycle, under acceleration and with an RF-frequency offset:
+the static cycle and under acceleration:
 
 ``TestTwoBeamOffsetPassages``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1886,32 +1828,6 @@ convolution (``retune_to_rf=True``, no ``delta_f`` offset).
     turn-0 error. A mis-composed frame-slip x
     reverse-traversal correction would instead ramp several pp/turn.
 
-``TestTwoBeamDeltaOmegaRfOffsetPassages``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Offset two-beam passages with a static RF-frequency offset (``delta_omega_rf =
-2000`` rad/s, two sections, static cycle -- no acceleration, isolating the
-offset's frame slip from the ramp slip covered above). The last untested corner
-of the ``delta_omega_rf`` demodulation slip anchor: a lone beam is tracked
-*forward* by ``MainloopSingleBeam`` regardless of direction, so only the
-two-beam mainloop's **reverse** element order exercises the anchor's sign/value
-for the reverse stream. The beam-induced part (both runs carry the offset, so
-its rotation of the empty-cavity voltage cancels by linearity) is compared over
-five turns against the retuning convolution (``retune_to_rf=True``, ``delta_f =
-delta_omega_rf / (2 pi)``).
-
-``test_delta_omega_rf_feedback_matches_two_beam_convolution``
-    After a non-degeneracy guard (the last-turn convolution carries real
-    voltage), the beam-induced gap voltage matches the retuning
-    convolution at every station and turn (gate 0.5 %).
-``test_delta_omega_rf_error_does_not_grow_per_turn``
-    Bounded and non-ramping: the worst-section error stays under the 0.5 %
-    gate on every turn, the fitted slope over the post-transient turns
-    1..4 stays below 0.05 pp/turn and the last-turn error is no larger
-    than turn 0 -- a reverse-stream slip-anchor sign or value error would
-    ramp as the accumulated offset slip builds, which the lone-beam and
-    zero-offset tests structurally cannot catch.
-
 ``TestTwoBeamOffsetPassagesManySections``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1940,10 +1856,6 @@ two-section class rather than fitted to the measurement.
     defect the whole two-section class misses: dropping the last backfilled
     element leaves every two-section comparison green and fails this one --
     a mutation check made off-line, not a standing guard in the module.
-``test_delta_omega_rf_feedback_matches_two_beam_convolution``
-    RF-frequency offset at four sections: the demodulation slip anchor is
-    accumulated across the stations of a turn, so a non-empty backfill
-    interval exercises it differently. Bounded and non-growing.
 ``test_two_beam_loading_exceeds_single_beam``
     Non-vacuity: the four-section two-beam convolution differs from the
     single-beam run of the same ring by well over the gate, so the agreement
@@ -2018,10 +1930,9 @@ mismatched walk really is reached beyond it.
 The three tests share the instrumented runs, cached per
 ``(regime, section count)``: they patch
 ``calculate_rf_centers_for_backfill`` and ``get_time_omega_array_backfill``
-to record every call. The two-section tests cover all three two-beam regimes
-of this module as subtests (static, accelerating fast ramp,
-``delta_omega_rf``), because each moves the reference clock differently; the
-beyond-two-sections test adds static runs at 4 and 6 sections. Measured in
+to record every call. The two-section tests cover both two-beam regimes
+of this module as subtests (static, accelerating fast ramp), because each
+moves the reference clock differently; the beyond-two-sections test adds static runs at 4 and 6 sections. Measured in
 the static two-section case: 10 of 12 backfill calls carry a direction
 mismatch and none reaches the walk; with the early return removed all 10 do.
 The *outcome* cannot be compared instead -- the symmetric half-drift /
@@ -2110,7 +2021,7 @@ integral and delay line.
     carried value for all cells would diverge.
 ``test_split_components_with_frame_rotations``
     Both carried components plus non-unit frame rotations -- the live
-    multi-section / RF-offset condition: the generator and beam
+    multi-section / phase-loop condition: the generator and beam
     components carry distinct nonzero state and the per-passage
     rotations are away from unity (``exp(-0.37j)`` / ``exp(0.21j)``),
     so the kernel's composition
@@ -2513,8 +2424,7 @@ own docstring, and the test files are the reference for the details.
     The fine-grid seed is propagated to the window start (see below).
 ``mucol/test_pi_feedback_full_tracking.py`` -- classes added after this inventory
     ``TestPhaseLoopMeasuresTheBunchItKicks`` (the bunch cell is the charged
-    forward cell; escaped particles do not move the centroid),
-    ``TestRfFrequencyOffsetIsFlagged``, and in
+    forward cell; escaped particles do not move the centroid), and in
     ``TestPhaseStepKeepsTheBeamInducedFieldInPlace`` a ``phi_rf_design``
     step besides the ``phi_rf_loop`` one.
 
@@ -2691,11 +2601,6 @@ parent carrying per-harmonic arrays is assigned directly
 ``test_resolve_main_harmonic_indexes_the_value``
     ``omega_rf`` goes through ``_resolve_main_harmonic`` and must pick the
     tracked harmonic out of the per-harmonic array.
-``test_delta_phi_rf_is_zero_before_any_slip``
-    The parent's kick clock is ``None`` before the first passage, so the
-    accessor must report "no accumulated slip", not crash.
-``test_delta_phi_rf_indexes_the_per_harmonic_array``
-    Once the parent carries a slip array, slot 1 is returned.
 
 ``TestDegenerateMultiHarmonicMatchesSingleHarmonic``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2811,7 +2716,7 @@ Per-cell step sizing of the coarse recursion, driven on hand-built grids with
     **last commanded** generator current, not the feedforward bias: the
     interval they replay has already elapsed, and the klystron ran through it
     at whatever the controller last issued. Every tracked configuration runs
-    a matched bias at ``delta_omega = 0``, where held and bias coincide --
+    a matched bias at ``delta_omega_cavity_resonance = 0``, where held and bias coincide --
     which is why nothing caught this -- so the fixture deliberately makes
     them differ, and the cells past the backfill must still be the bias.
 ``test_without_backfill_cells_the_grid_is_all_bias``
@@ -2837,9 +2742,9 @@ Per-cell step sizing of the coarse recursion, driven on hand-built grids with
 
 Coarse-grid (``rf_centers``) construction for the timing class, moved here
 alongside the ``RFCenterGridMixin`` extraction. By collected count this is
-the largest module of the whole feedback tree (195 tests), 184 of them
-parametrisations of the geometry sweeps in the first class -- re-derive the
-total whenever tests are added.
+the largest module of the whole feedback tree (87 tests), 76 of them
+in the first class, mostly parametrisations of its geometry sweeps --
+re-derive the total whenever tests are added.
 
 ``test_rf_center_grid_mixin_self_is_typed_as_timing_class`` (module level)
     Every function in ``RFCenterGridMixin.__dict__`` must annotate ``self``
@@ -2850,17 +2755,15 @@ total whenever tests are added.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Grid geometry, end to end through a real ``Simulation``. Twelve methods
-expand to 184 collected tests through two shared sweeps:
-``test_data_discontinuity`` (phase shift x ``delta_omega_factor`` in ``{0,
-+0.13, -0.13}`` x six ``(n_rf_periods_per_coarse_grid, Q_L)`` settings,
-covering integer ``n`` of 1/2/3 and the sub-stepping cases 0.25/0.4/0.6), and a
-section-count sweep. The ``Q_L`` values date from the retired forward-Euler
+expand to 76 collected tests through two shared sweeps:
+``test_data_discontinuity`` (three phase shifts x six
+``(n_rf_periods_per_coarse_grid, Q_L)`` settings, covering integer ``n`` of
+1/2/3 and the sub-stepping cases 0.25/0.4/0.6), and a section-count sweep. The ``Q_L`` values date from the retired forward-Euler
 step-size check (per-step decay ``n * pi / Q_L`` below 1) and are kept
 unchanged: the exact coarse propagator has no such limit, and neither the grid
-geometry nor the matched fixed point depends on ``Q_L``. The coarse-grid
-*geometry* stays on the design RF clock under an RF-frequency offset -- the
-offset enters only as explicit carrier/kick-clock phases -- so the distance
-checks compare against the design period regardless of ``delta_omega_factor``.
+geometry nor the matched fixed point depends on ``Q_L``. No RF-frequency
+offset is switched on (the feedback refuses one), so the distance checks
+compare against the design period.
 
 ``test_fractional_n_below_one_is_supported_without_warning``
     ``n`` in ``(0, 1)`` is the deliberate sub-stepping mode, so construction
@@ -2883,10 +2786,8 @@ checks compare against the design period regardless of ``delta_omega_factor``.
     point of the exact coarse step. The design-anchored
     generator-sourced component must hold ``V_ss`` exactly (phase
     included) under acceleration, while the composed demodulation-frame
-    sum holds the same magnitude but, under the sweep's RF-frequency
-    offsets, appears rotated by minus the accumulated kick-clock slip
-    (the physical walk-off of a design-locked drive) -- so only its
-    ``abs`` is asserted invariant.
+    sum is that component rotated by the frame rotations of the ramp --
+    so only its ``abs`` is asserted invariant.
 ``test_for_discontinuity_distances_single_section_acceleration``
     The discontinuity sweep again on an accelerating cycle, where the coarse
     step itself changes turn over turn.
@@ -3751,7 +3652,7 @@ themselves.
     RCS cavity-feedback simulation. ``setup_and_run`` builds an RCS
     (``RCS1``/``RCS2``/``RCS4``) ring with per-station profiles and either the
     convolution wake (``MTW=True``) or the I/Q feedback, derives the cavity
-    parameters (``Q_L``, generator current ``I_g``, detuning ``delta_omega``)
+    parameters (``Q_L``, generator current ``I_g``, detuning ``delta_omega_cavity_resonance``)
     from the working point, optionally matches the beam with the
     ``SemiEmpiricMatcher`` (``match_beam``) and runs the cycle. Run directly,
     it compares the wake and feedback runs interactively (plots from

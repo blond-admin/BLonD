@@ -273,7 +273,7 @@ class TestSinglePassMultiBunch(BLonDTestCase):
             n_cavities=1,
             initial_voltage=0.0,  # antenna voltage starts at zero
             n_rf_periods_per_coarse_grid=1,
-            delta_omega=0.0,
+            delta_omega_cavity_resonance=0.0,
         )
         charges_fine = rf_beam_current(
             beam=self.stub_beam,
@@ -531,7 +531,7 @@ class TestMultiBunchMultiTurn(BLonDTestCase):
                 n_cavities=1,
                 initial_voltage=base.MULTITURN_V_DESIGN,
                 n_rf_periods_per_coarse_grid=1,
-                delta_omega=0.0,
+                delta_omega_cavity_resonance=0.0,
             )
             rf_station = SingleHarmonicRFStation(
                 voltage=base.MULTITURN_V_DESIGN,

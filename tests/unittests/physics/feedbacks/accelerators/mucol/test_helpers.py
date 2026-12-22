@@ -364,7 +364,7 @@ class TestCavityResponseSolverConvergence(BLonDTestCase):
                 n_cavities=1,
                 initial_voltage=0.0,
                 n_rf_periods_per_coarse_grid=1,
-                delta_omega=0.0,
+                delta_omega_cavity_resonance=0.0,
                 second_order_fine_grid_solver_enable=second_order,
             )
             feedback.beam_current_fine_grid = i_beam

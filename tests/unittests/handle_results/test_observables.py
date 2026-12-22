@@ -1446,7 +1446,7 @@ class TestIQCavityFeedbackObservationTracked(BLonDTestCase):
                 n_cavities=1,
                 initial_voltage=v_design,
                 n_rf_periods_per_coarse_grid=1,
-                delta_omega=0.0,
+                delta_omega_cavity_resonance=0.0,
                 controller=controller,
                 voltage_setpoint=v_design + 0.0j,
             )
