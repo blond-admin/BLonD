@@ -24,6 +24,27 @@ class TestReferenceCoordinates(BLonDTestCase):
             particle_type=uranium_29,
         )
 
+    def test_shallow_copy_keeps_the_pending_design_gain(self):
+        """``copy`` keeps the RF energy-gain ledger, as ``deepcopy`` does.
+
+        A copy tracked through the ring (``Simulation``'s revolution-time
+        walk) must hand its stations the gain a substepped drift left
+        pending, or it reports a different energy change than the real
+        reference would.
+        """
+        from copy import copy
+
+        self.reference_coorinates.add_pending_rf_energy_gain(1.5e3, turn_i=3)
+        copied = copy(self.reference_coorinates)
+        self.assertEqual(copied.pending_rf_energy_gain, 1.5e3)
+        # Same turn scope: a further gain of turn 3 adds, it does not reset.
+        copied.add_pending_rf_energy_gain(0.5e3, turn_i=3)
+        self.assertEqual(copied.pending_rf_energy_gain, 2.0e3)
+        # And the copy is independent of the original.
+        self.assertEqual(
+            self.reference_coorinates.pending_rf_energy_gain, 1.5e3
+        )
+
     def test___init__(self):
         # self.reference_coorinates.__init__()
         pass  # done implicitly by setUp

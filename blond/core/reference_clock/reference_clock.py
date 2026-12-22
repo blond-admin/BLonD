@@ -110,11 +110,19 @@ class ReferenceCoordinates:
         Returns
         -------
         reference
-            New reference with the same time, energy and particle type.
+            New reference with the same time, energy, particle type and
+            pending RF energy-gain ledger.
         """
-        return ReferenceCoordinates(
+        reference = ReferenceCoordinates(
             self.time, self._total_energy, self._particle_type
         )
+        # The ledger a substepped drift fills for the next RF station;
+        # without it a copy tracked through the ring reports another gain.
+        reference.pending_rf_energy_gain = self.pending_rf_energy_gain
+        reference._pending_rf_energy_gain_turn = (
+            self._pending_rf_energy_gain_turn
+        )
+        return reference
 
     @property
     def particle_type(self) -> ParticleType:
