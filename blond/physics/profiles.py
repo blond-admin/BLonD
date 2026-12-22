@@ -90,6 +90,8 @@ class ProfileBaseClass(BeamPhysicsRelevant):
         #: mistake is reported once instead of once per passage. See
         #: :meth:`_warn_if_beam_not_captured`.
         self._beam_capture_warning_emitted: bool = False
+        #: Passages seen by that check, which runs on passages 1, 2, 4, 8, ...
+        self._n_capture_check_passages: int = 0
 
         self._beam_spectrum_buffer: dict[int, NumpyArray] = {}
 
@@ -558,6 +560,12 @@ class ProfileBaseClass(BeamPhysicsRelevant):
 
         Notes
         -----
+        The check runs on passages 1, 2, 4, 8, ... of this profile, not on
+        every one: it brings the histogram sum to the host, which on a GPU
+        backend is a synchronisation, so a beam drifting out of the window
+        is reported at most twice as late as its first incomplete passage,
+        for ~20 checks in a million passages.
+
         The warning is latched in ``_beam_capture_warning_emitted``, so
         one bad window costs one message rather than one per passage: a
         per-section element on a multi-section ring is tracked
@@ -571,6 +579,13 @@ class ProfileBaseClass(BeamPhysicsRelevant):
         arithmetic while saying nothing about the window.
         """
         if self._beam_capture_warning_emitted:
+            return
+        # Passages 1, 2, 4, 8, ...: the sum below syncs the device, so it
+        # must not run on every passage. A beam drifting out is still
+        # reported, at most twice as late.
+        self._n_capture_check_passages += 1
+        passage = self._n_capture_check_passages
+        if passage & (passage - 1):
             return
         factor = self.hist_y_to_density_factor
         if factor is None or factor == 0.0:
