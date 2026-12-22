@@ -13,6 +13,7 @@ from blond.physics.feedbacks.cavity_feedback import (
 from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPIController,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 # RCS1-like cavity parameters (see mucol_cav_fdbk.py)
 R_OVER_Q = 518.0
@@ -523,7 +524,7 @@ def plot_single_pulse_vs_sustained(
     _finish_plot(fig, filename)
 
 
-class TestGeneratorPower(unittest.TestCase):
+class TestGeneratorPower(BLonDTestCase):
     """Tests for the klystron power diagnostic on the feedback."""
 
     def test_generator_power_formula(self):
@@ -550,7 +551,7 @@ class TestGeneratorPower(unittest.TestCase):
         self.assertGreater(np.max(cav.generator_power()), 0.0)
 
 
-class TestReflectedPower(unittest.TestCase):
+class TestReflectedPower(BLonDTestCase):
     """Tests for the reflected-power diagnostic on the feedback.
 
     The definition has no free parameter once two limits are imposed,
@@ -814,7 +815,7 @@ class _RecordingController:
         return generator_current
 
 
-class TestFeedbackControllerDelegation(unittest.TestCase):
+class TestFeedbackControllerDelegation(BLonDTestCase):
     """The feedback forms the error/step and delegates to its controller."""
 
     def test_update_delegates_error_and_step_to_controller(self):
@@ -881,7 +882,7 @@ class TestFeedbackControllerDelegation(unittest.TestCase):
         )
 
 
-class TestHighIntensityBunchTransient(unittest.TestCase):
+class TestHighIntensityBunchTransient(BLonDTestCase):
     """
     Transient of a high-intensity bunch passage with the PI loop closed.
 
@@ -961,7 +962,7 @@ class TestHighIntensityBunchTransient(unittest.TestCase):
         )
 
 
-class TestKlystronPowerLimit(unittest.TestCase):
+class TestKlystronPowerLimit(BLonDTestCase):
     """With the current clamped below the compensation value, V_ant sags."""
 
     n_steps = 3000
@@ -1011,7 +1012,7 @@ class TestKlystronPowerLimit(unittest.TestCase):
         )
 
 
-class TestSinglePulseBunchTransient(unittest.TestCase):
+class TestSinglePulseBunchTransient(BLonDTestCase):
     """
     A single bunch passage (beam on then off) with a power-limited klystron.
 
@@ -1104,7 +1105,7 @@ class TestSinglePulseBunchTransient(unittest.TestCase):
 GENERATOR_CURRENT_THRESHOLD = 1e-6
 
 
-class TestLoopDelaySampleSemantics(unittest.TestCase):
+class TestLoopDelaySampleSemantics(BLonDTestCase):
     """
     ``n_delay`` counts coarse-grid SAMPLES, not time.
 
@@ -1173,7 +1174,7 @@ class TestLoopDelaySampleSemantics(unittest.TestCase):
         self.assertGreaterEqual(offset_standard, N_DELAY - 1)
 
 
-class TestFineGridCurrentInheritsTheKlystronLimit(unittest.TestCase):
+class TestFineGridCurrentInheritsTheKlystronLimit(BLonDTestCase):
     """
     The fine-grid current stays within the limit without a clamp of its own.
 
@@ -1216,7 +1217,7 @@ class TestFineGridCurrentInheritsTheKlystronLimit(unittest.TestCase):
         self.assertLessEqual(peak_fine, self.i_max * (1.0 + 1e-12))
 
 
-class TestPerProfileVoltageOverTurns(unittest.TestCase):
+class TestPerProfileVoltageOverTurns(BLonDTestCase):
     """
     Per-profile (fine-grid) antenna voltage recovering over many turns.
 

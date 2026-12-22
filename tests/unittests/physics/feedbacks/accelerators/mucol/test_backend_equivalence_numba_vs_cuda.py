@@ -75,7 +75,7 @@ from blond import (
 )
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
-from blond.testing.backend_testing import cupy_available
+from blond.testing.backend_testing import BLonDTestCase, cupy_available
 
 from .support import rel_err
 
@@ -100,7 +100,7 @@ TOLERANCE = 1e-11
 
 @pytest.mark.cupy
 @unittest.skipIf(not cupy_available, "Cupy not found")
-class TestCavityFeedbackNumbaVsCudaEquivalence(unittest.TestCase):
+class TestCavityFeedbackNumbaVsCudaEquivalence(BLonDTestCase):
     """The cavity feedback tracks the same physics on CPU and on GPU."""
 
     @classmethod

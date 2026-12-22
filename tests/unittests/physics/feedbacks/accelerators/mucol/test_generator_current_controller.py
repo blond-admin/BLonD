@@ -11,9 +11,10 @@ from blond.physics.feedbacks.generator_current_controller import (
     clamp_magnitude,
     current_limit_from_power,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestClampMagnitude(unittest.TestCase):
+class TestClampMagnitude(BLonDTestCase):
     """Tests for the phase-preserving magnitude clamp helper."""
 
     def test_preserves_phase_and_clamps_magnitude(self):
@@ -50,7 +51,7 @@ class TestClampMagnitude(unittest.TestCase):
         self.assertEqual(clamp_magnitude(value, None), value)
 
 
-class TestCurrentLimitFromPower(unittest.TestCase):
+class TestCurrentLimitFromPower(BLonDTestCase):
     """Tests for the klystron power -> current-limit conversion."""
 
     def test_matched_generator_relation(self):
@@ -63,7 +64,7 @@ class TestCurrentLimitFromPower(unittest.TestCase):
         )
 
 
-class TestAbstractController(unittest.TestCase):
+class TestAbstractController(BLonDTestCase):
     """Tests for the abstract controller interface."""
 
     def test_cannot_instantiate_abstract_base(self):
@@ -110,7 +111,7 @@ class TestAbstractController(unittest.TestCase):
                     scan_call()
 
 
-class TestGeneratorCurrentPIController(unittest.TestCase):
+class TestGeneratorCurrentPIController(BLonDTestCase):
     """Tests for the PI controller error -> generator-current mapping."""
 
     def test_constant_current_passthrough_with_zero_gains(self):
@@ -266,7 +267,7 @@ class TestGeneratorCurrentPIController(unittest.TestCase):
             )
 
 
-class TestLoopDelayIsFixedAtConstruction(unittest.TestCase):
+class TestLoopDelayIsFixedAtConstruction(BLonDTestCase):
     """``n_delay`` is read-only: the delay line is sized once, in __init__.
 
     The deque keeps the ``maxlen`` it was built with, so a write after
@@ -331,7 +332,7 @@ class TestLoopDelayIsFixedAtConstruction(unittest.TestCase):
         self.assertEqual(controller.n_delay, 2)
 
 
-class TestPIErrorFrame(unittest.TestCase):
+class TestPIErrorFrame(BLonDTestCase):
     """The PI error must reach the controller in the GENERATOR frame.
 
     The composed coarse voltage is
@@ -440,7 +441,7 @@ class TestPIErrorFrame(unittest.TestCase):
         self.assertEqual(recorded[0], -1.0 + 0.0j)
 
 
-class TestDelayLineStateHandoff(unittest.TestCase):
+class TestDelayLineStateHandoff(BLonDTestCase):
     """
     The delay line is a circular buffer, and must behave like the deque.
 
@@ -570,7 +571,7 @@ class TestDelayLineStateHandoff(unittest.TestCase):
         )
 
 
-class TestDirectionalAntiWindup(unittest.TestCase):
+class TestDirectionalAntiWindup(BLonDTestCase):
     """
     The opt-in anti-windup made for a magnitude-only clamp.
 

@@ -443,8 +443,12 @@ class BeamBaseClass(Preparable, ABC):
         rest-frame ``decay_rate`` of the particle type and the reference
         Lorentz factor ``gamma`` for the time dilation. The number of
         macro-particles is unchanged; each simply represents fewer real
-        particles, so every intensity-weighted quantity (beam current,
-        induced voltage, beam loading) follows.
+        particles, so every intensity-weighted quantity that reads
+        ``beam.intensity`` when it is used (beam current, induced voltage,
+        beam loading) follows. The multi-turn wake solvers carry each past
+        passage with the intensity it was deposited at. The exception is
+        ``MuSiC``, which reads the intensity once, in ``configure_run``, so
+        its wake does not decay.
 
         Called by :meth:`~blond.core.base.SimulationElementBase.track`
         with the reference time an element advanced, so it applies to

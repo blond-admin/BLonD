@@ -40,6 +40,7 @@ from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPController,
     GeneratorCurrentPIController,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 from .test_envelope_kernel import (
     BIAS,
@@ -51,7 +52,7 @@ from .test_envelope_kernel import (
 )
 
 
-class TestFeedforwardTable(unittest.TestCase):
+class TestFeedforwardTable(BLonDTestCase):
     """The table: entries on the cell clock, nothing outside them."""
 
     def test_an_entry_covers_its_run_of_cells(self):
@@ -174,7 +175,7 @@ class _Span:
         return current, state
 
 
-class TestDriveFeedforwardInTheKernels(unittest.TestCase):
+class TestDriveFeedforwardInTheKernels(BLonDTestCase):
     """The drive-side term, in both compiled laws."""
 
     LAWS = ("pi", "p")
@@ -279,7 +280,7 @@ class TestDriveFeedforwardInTheKernels(unittest.TestCase):
                 )
 
 
-class TestDriveFeedforwardInTheControllers(unittest.TestCase):
+class TestDriveFeedforwardInTheControllers(BLonDTestCase):
     """The Python twins take the same term, with the same meaning."""
 
     def _controllers(self, bias):
@@ -319,7 +320,7 @@ class TestDriveFeedforwardInTheControllers(unittest.TestCase):
                     )
 
 
-class TestFeedbackReadsItsTablesOnTheCellClock(unittest.TestCase):
+class TestFeedbackReadsItsTablesOnTheCellClock(BLonDTestCase):
     """The feedback expands the tables; the clock runs across spans."""
 
     N_CELLS = 24
@@ -521,7 +522,7 @@ class _RecordingController(GeneratorCurrentPController):
         )
 
 
-class TestWhatALearnerReadsBack(unittest.TestCase):
+class TestWhatALearnerReadsBack(BLonDTestCase):
     """The public read side: where the grid sits on the clock, and the error.
 
     A table is written against the cell clock, so whoever computes one

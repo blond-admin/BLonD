@@ -38,6 +38,7 @@ from blond.physics.feedbacks.generator_regulation import (
     GeneratorRegulationMixin,
 )
 from blond.physics.feedbacks.rf_center_grid import RFCenterGridMixin
+from blond.testing.backend_testing import BLonDTestCase
 
 HARMONIC = 5
 CIRCUMFERENCE = 5
@@ -50,7 +51,7 @@ INITIAL_ANTENNA_VOLTAGE = 30.0e6
 T_RF = CIRCUMFERENCE / 299792458.0 / HARMONIC
 
 
-class TestIQCavityFeedbackObservationClass(unittest.TestCase):
+class TestIQCavityFeedbackObservationClass(BLonDTestCase):
     pass
 
 
@@ -883,7 +884,7 @@ class TestMixinsDeclareTheirHost:
         )
 
 
-class TestCoarseGridAccessorsAreStatedPublic(unittest.TestCase):
+class TestCoarseGridAccessorsAreStatedPublic(BLonDTestCase):
     """The coarse grid has a public read surface, and only a read one.
 
     ``IQCavityFeedbackObservation`` -- a different class family -- has to
@@ -965,7 +966,7 @@ class TestCoarseGridAccessorsAreStatedPublic(unittest.TestCase):
                     setattr(feedback, name, np.zeros(3))
 
 
-class TestVestigialPhaseOffsetsStayDeleted(unittest.TestCase):
+class TestVestigialPhaseOffsetsStayDeleted(BLonDTestCase):
     """``_phase_offset_frwrd``/``_phase_offset_frwrd_next`` are gone.
 
     Both were pure vestige: the only statements that ever mentioned them
@@ -1011,7 +1012,7 @@ class TestVestigialPhaseOffsetsStayDeleted(unittest.TestCase):
         self.assertNotIn("_phase_offset_frwrd", source)
 
 
-class TestRegistrationPhaseRunningTotalStaysDeleted(unittest.TestCase):
+class TestRegistrationPhaseRunningTotalStaysDeleted(BLonDTestCase):
     """
     The feedback keeps no registration-phase bookkeeping of its own.
 
@@ -1045,7 +1046,7 @@ class TestRegistrationPhaseRunningTotalStaysDeleted(unittest.TestCase):
                 self.assertNotIn(name, source)
 
 
-class TestFeedbackHistogramsItsOwnProfile(unittest.TestCase):
+class TestFeedbackHistogramsItsOwnProfile(BLonDTestCase):
     """
     The coarse-grid feedback histograms its own profile before reading it.
 

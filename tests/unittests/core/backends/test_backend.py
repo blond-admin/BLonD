@@ -4683,7 +4683,7 @@ class _StubLibrary:
         return self._is_signed
 
 
-class TestCppIndexAbi(unittest.TestCase):
+class TestCppIndexAbi(BLonDTestCase):
     """The compiled ``index_t`` must agree with ``INDEX_DTYPE``.
 
     ctypes validates nothing about the integer widths it passes, so a

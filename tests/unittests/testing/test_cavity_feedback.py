@@ -37,6 +37,7 @@ from blond.core.backends.mpi_distributed.distributed_array import (
     DistributedArray,
 )
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
+from blond.testing.backend_testing import BLonDTestCase
 from blond.testing.cavity_feedback import (
     DiagnosticIQCavityFeedbackCoarseGrid,
 )
@@ -151,7 +152,7 @@ def _is_neutral_readout(feedback: IQCavityFeedbackCoarseGrid) -> bool:
     )
 
 
-class TestProductionFeedbackHasNoDiagnosticSwitches(unittest.TestCase):
+class TestProductionFeedbackHasNoDiagnosticSwitches(BLonDTestCase):
     """The production feedback neither takes nor runs the diagnostics."""
 
     def test_constructor_rejects_every_switch(self):
@@ -183,7 +184,7 @@ class TestProductionFeedbackHasNoDiagnosticSwitches(unittest.TestCase):
                 self.assertFalse(hasattr(feedback, snapshot))
 
 
-class TestDiagnosticsDoNotDisableTheFeedback(unittest.TestCase):
+class TestDiagnosticsDoNotDisableTheFeedback(BLonDTestCase):
     """Only ``grid_only_no_correction`` switches the physics off."""
 
     def test_default_applies_a_real_correction(self):
@@ -240,7 +241,7 @@ class TestDiagnosticsDoNotDisableTheFeedback(unittest.TestCase):
         self.assertGreater(len(feedback.rf_centers), 0)
 
 
-class TestGridValidationSwitch(unittest.TestCase):
+class TestGridValidationSwitch(BLonDTestCase):
     """``validate_grid_each_turn`` checks the grid once per passage."""
 
     def _count_grid_validations(self, **feedback_kwargs) -> int:
@@ -281,7 +282,7 @@ class TestGridValidationSwitch(unittest.TestCase):
         self.assertEqual(self._count_grid_validations(), 0)
 
 
-class TestGridSnapshotSwitch(unittest.TestCase):
+class TestGridSnapshotSwitch(BLonDTestCase):
     """``debug`` records the forward-projection snapshot every passage."""
 
     def test_debug_records_the_forward_slice(self):

@@ -93,7 +93,7 @@ class TestCallables(BLonDTestCase):
         self.assertAlmostEqual(float(copy_to_cpu(rms_expected)), rms)
 
 
-class TestPhaseSpaceMoments(unittest.TestCase):
+class TestPhaseSpaceMoments(BLonDTestCase):
     """
     Every phase-space statistic of a beam from one set of sums.
 

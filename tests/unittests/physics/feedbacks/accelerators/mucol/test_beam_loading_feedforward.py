@@ -30,6 +30,7 @@ import unittest
 import numpy as np
 
 from blond.physics.feedbacks.control_law_kernels import envelope_pi_scan
+from blond.testing.backend_testing import BLonDTestCase
 
 
 class _Span:
@@ -117,7 +118,7 @@ class _Span:
         return generator_current_out, voltage_out, voltage_beam_out
 
 
-class TestFeedforwardEntersTheReference(unittest.TestCase):
+class TestFeedforwardEntersTheReference(BLonDTestCase):
     """The per-cell term is added to the setpoint the loop regulates to."""
 
     def test_a_zero_feedforward_is_bit_neutral(self):
@@ -162,7 +163,7 @@ class TestFeedforwardEntersTheReference(unittest.TestCase):
         self.assertNotEqual(complex(current[5]), complex(flat[5]))
 
 
-class TestFeedforwardMakesTheLoopBlindToTheBeam(unittest.TestCase):
+class TestFeedforwardMakesTheLoopBlindToTheBeam(BLonDTestCase):
     """The defining property, and the authority it hands back."""
 
     #: Clamp just above the bias, as on RCS1 where the klystron budget

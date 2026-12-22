@@ -863,7 +863,7 @@ class TestSimulation(BLonDTestCase):
             plt.show()
 
 
-class TestTwoBeamProfilePlacementCheck(unittest.TestCase):
+class TestTwoBeamProfilePlacementCheck(BLonDTestCase):
     """
     Live-profile placement validation of the counter-rotating mainloop.
 
@@ -1202,7 +1202,7 @@ class TestTwoBeamProfilePlacementCheck(unittest.TestCase):
         )
 
 
-class TestTwoBeamReorderedRingCheck(unittest.TestCase):
+class TestTwoBeamReorderedRingCheck(BLonDTestCase):
     """
     Two counter-rotating beams refuse a ring permuted by reordering.
 

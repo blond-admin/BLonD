@@ -35,6 +35,7 @@ from blond import (
 )
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
+from blond.testing.backend_testing import BLonDTestCase
 
 #: RCS1-like cavity and ring, shared with the sibling beam-loading tests.
 R_OVER_Q = 518.0
@@ -103,7 +104,7 @@ def _tracked(n_slices=N_SLICES):
     return feedback, rf_station, profile
 
 
-class TestZeroParentVoltageGuard(unittest.TestCase):
+class TestZeroParentVoltageGuard(BLonDTestCase):
     """A harmonic driven at V = 0 must not produce a NaN correction."""
 
     def test_zero_voltage_gives_a_zero_correction_not_nan(self):
@@ -139,7 +140,7 @@ class TestZeroParentVoltageGuard(unittest.TestCase):
         self.assertGreater(voltage, 0.0)
 
 
-class TestMultipleFeedbackGridWarning(unittest.TestCase):
+class TestMultipleFeedbackGridWarning(BLonDTestCase):
     """Several feedbacks share the FIRST one's grid; say so, once."""
 
     @staticmethod
@@ -198,7 +199,7 @@ class TestMultipleFeedbackGridWarning(unittest.TestCase):
         )
 
 
-class TestTotalVoltageGridResolution(unittest.TestCase):
+class TestTotalVoltageGridResolution(BLonDTestCase):
     """`total_voltage` must include the feedback, on the wakefield's grid."""
 
     @staticmethod
@@ -290,7 +291,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestReadoutPhaseReference(unittest.TestCase):
+class TestReadoutPhaseReference(BLonDTestCase):
     """
     The readout phase is taken against ``angle(V_station)``, exactly.
 

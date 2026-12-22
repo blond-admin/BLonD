@@ -26,7 +26,7 @@ from blond.physics.rf_station import RFStationBaseClass
 from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestFunctions(unittest.TestCase):
+class TestFunctions(BLonDTestCase):
     def test_pprint_executes(self):
         pretty_string(v=np.array(10))
 

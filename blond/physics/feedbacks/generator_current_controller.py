@@ -72,7 +72,10 @@ def current_limit_from_power(
     power
         Available klystron forward power per cavity [W].
     R_over_Q
-        Geometric shunt impedance of the cavity [Ohm].
+        R/Q of one whole (multi-cell) cavity, not of one cell, in the circuit
+        convention ``V^2 / (2 omega U)``: half the linac value, so a nine-cell
+        TESLA cavity is 518, not 1036 Ohm -- the
+        convention of ``Resonators`` [Ohm].
     Q_L
         Loaded quality factor of the cavity.
 
@@ -481,10 +484,11 @@ class GeneratorCurrentPIController(GeneratorCurrentController):
     n_delay
         Loop delay in samples; the error acted on is the one from ``n_delay``
         :meth:`update_generator_current` calls ago. Default 0. Note this
-        counts coarse-grid *samples*, not time: driven by a sub-stepped
-        feedback (``n_rf_periods_per_coarse_grid < 1``) the physical delay
-        is ``n_delay * n_rf_periods_per_coarse_grid * t_rf``, i.e. it
-        shrinks with the sub-step. Fixed at construction: the delay line is
+        counts controller *samples*, not time: the feedback calls the
+        controller once every ``controller_update_interval`` coarse cells,
+        so the physical delay is ``n_delay * controller_update_interval *
+        n_rf_periods_per_coarse_grid * t_rf`` -- it scales with the update
+        interval and shrinks with a sub-step. Fixed at construction: the delay line is
         sized once from this value, so :attr:`n_delay` is read-only and the
         loop delay cannot be retuned afterwards. Build a new controller
         instead.
@@ -843,8 +847,11 @@ class GeneratorCurrentPController(GeneratorCurrentController):
     divided by ``1 + K_p Z``, ``Z`` the cavity's static impedance. What it
     gains is about 15 % more gain for the same stability margin (the
     boundary of ``gain * delay`` is ``pi / 2`` against 1.37 for a PI with
-    the integral time at four delays), and no integrator to wind up while
-    the klystron is saturated.
+    the integral time at four delays, with the delay counted as
+    ``(n_delay + 1/2)`` samples: the sampled loop's effective dead time;
+    counted as ``n_delay`` samples the boundaries are lower, e.g. 1.42 and
+    1.20 at ``n_delay = 5``), and no integrator to wind up while the
+    klystron is saturated.
 
     Parameters
     ----------

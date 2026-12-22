@@ -81,6 +81,7 @@ from blond import (
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
+from blond.testing.backend_testing import BLonDTestCase
 
 # Package-relative import: the dirs above ``mucol`` have no __init__.py, so the
 # shared machinery is not importable by an absolute path under pytest. The
@@ -171,7 +172,7 @@ class _InterpolatedDesignKickStation(SingleHarmonicRFStation):
         )
 
 
-class TestWakeVsFeedbackDynamics(unittest.TestCase):
+class TestWakeVsFeedbackDynamics(BLonDTestCase):
     """
     Multi-turn self-consistent bunch dynamics: wake twin vs feedback twin.
 

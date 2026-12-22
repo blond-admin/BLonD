@@ -11,9 +11,10 @@ from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPIController,
 )
 from blond.physics.profiles import StaticProfile
+from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestFineGridInitialization(unittest.TestCase):
+class TestFineGridInitialization(BLonDTestCase):
     """Compare the handoff with analytic envelopes at histogram centres."""
 
     omega = 2 * np.pi * 1e9

@@ -56,6 +56,7 @@ from blond import (
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
+from blond.testing.backend_testing import BLonDTestCase
 
 # Import the reference *module* (not the class) -- binding the TestCase class
 # to a module-level name would make pytest re-collect its whole suite here.
@@ -343,7 +344,7 @@ def _run_two_beam_case(
     return per_turn
 
 
-class TestTwoBeamOffsetPassages(unittest.TestCase):
+class TestTwoBeamOffsetPassages(BLonDTestCase):
     """
     Offset (interleaved) two-beam passages: feedback vs convolution.
 
@@ -451,7 +452,7 @@ DELTA_OMEGA_RF = 2.0e3
 DELTA_OMEGA_RF_N_TURNS = 5
 
 
-class TestTwoBeamAcceleratingOffsetPassages(unittest.TestCase):
+class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
     """
     Offset two-beam passages under acceleration: feedback vs convolution.
 
@@ -627,7 +628,7 @@ class TestTwoBeamAcceleratingOffsetPassages(unittest.TestCase):
         )
 
 
-class TestTwoBeamDeltaOmegaRfOffsetPassages(unittest.TestCase):
+class TestTwoBeamDeltaOmegaRfOffsetPassages(BLonDTestCase):
     """
     Offset two-beam passages with an RF-frequency offset: feedback vs conv.
 
@@ -807,7 +808,7 @@ class TestTwoBeamDeltaOmegaRfOffsetPassages(unittest.TestCase):
 EXTENDED_SECTION_COUNTS = (4, 6)
 
 
-class TestTwoBeamOffsetPassagesManySections(unittest.TestCase):
+class TestTwoBeamOffsetPassagesManySections(BLonDTestCase):
     """
     Offset two-beam passages beyond two sections, in all three regimes.
 
@@ -998,7 +999,7 @@ class TestTwoBeamOffsetPassagesManySections(unittest.TestCase):
         self.assertGreater(difference, 0.02)
 
 
-class TestSimultaneousPassageGuard(unittest.TestCase):
+class TestSimultaneousPassageGuard(BLonDTestCase):
     """
     A station at a meeting azimuth refuses simultaneous two-beam passages.
 
@@ -1035,7 +1036,7 @@ class TestSimultaneousPassageGuard(unittest.TestCase):
         self.assertGreater(peak, 0.0)
 
 
-class TestBackfillWalkDirectionConsistency(unittest.TestCase):
+class TestBackfillWalkDirectionConsistency(BLonDTestCase):
     """
     The backfill reference walk never runs with a mismatched direction.
 

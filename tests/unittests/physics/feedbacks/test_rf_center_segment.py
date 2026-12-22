@@ -42,6 +42,7 @@ from blond.physics.feedbacks.rf_center_segment import (
 from blond.physics.impedances.solvers import (
     SingleTurnResonatorConvolutionSolver,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 DEBUG_PLOTTING = False
 
@@ -506,7 +507,7 @@ SECOND_BACKFILL_OMEGAS = (
 SECOND_FORWARD_OMEGA = 1.35 * OMEGA_BOUNDARY
 
 
-class TestAccumulatedPhaseField(unittest.TestCase):
+class TestAccumulatedPhaseField(BLonDTestCase):
     """``RFCenterSegment.accumulated_phase``: optional, zero, finite."""
 
     def test_accumulated_phase_defaults_to_zero(self):
@@ -531,7 +532,7 @@ class TestAccumulatedPhaseField(unittest.TestCase):
                 )
 
 
-class TestAccumulatedPhases(unittest.TestCase):
+class TestAccumulatedPhases(BLonDTestCase):
     """
     ``accumulated_phases``: the phase each backfill segment record stores.
 
@@ -617,7 +618,7 @@ class TestAccumulatedPhases(unittest.TestCase):
         self.assertEqual(len(phases), 0)
 
 
-class TestAccumulatedPhasesAtCenters(unittest.TestCase):
+class TestAccumulatedPhasesAtCenters(BLonDTestCase):
     """
     ``accumulated_phases_at_centers``: the phase at every backfill centre.
 
@@ -783,7 +784,7 @@ class TestAccumulatedPhasesAtCenters(unittest.TestCase):
         self.assertEqual(len(phases), 0)
 
 
-class TestSegmentsCarryTheAccumulatedPhase(unittest.TestCase):
+class TestSegmentsCarryTheAccumulatedPhase(BLonDTestCase):
     """
     The grid sets each segment's accumulated phase and carries it on.
 
@@ -962,7 +963,7 @@ class TestSegmentsCarryTheAccumulatedPhase(unittest.TestCase):
         self.assertEqual(len(fdbk._backfill_center_phases()), 0)
 
 
-class TestBackfillSpanWalksSegments(unittest.TestCase):
+class TestBackfillSpanWalksSegments(BLonDTestCase):
     """
     The per-passage walks read the segment records, not parallel arrays.
 
@@ -1097,7 +1098,7 @@ class TestBackfillSpanWalksSegments(unittest.TestCase):
         self.assertEqual(self._recorded_replay(fdbk, 0), [])
 
 
-class TestGridIsConcatenatedOncePerGeneration(unittest.TestCase):
+class TestGridIsConcatenatedOncePerGeneration(BLonDTestCase):
     """
     The flat grid is rebuilt once per batch of segments, not per segment.
 

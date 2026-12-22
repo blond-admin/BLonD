@@ -738,7 +738,7 @@ class Test_DriftLikeLineSegment(BLonDTestCase):
             )
 
 
-class TestDriftSubstepped(unittest.TestCase):
+class TestDriftSubstepped(BLonDTestCase):
     """Sub-stepped energy adaptation within the drift region (DriftSubstepped)."""
 
     def setUp(self):
@@ -1428,7 +1428,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestDecayDuringTracking(unittest.TestCase):
+class TestDecayDuringTracking(BLonDTestCase):
     """Every ``track`` that makes time pass decays an active muon beam.
 
     The hook sits in ``SimulationElementBase.track`` and reads the

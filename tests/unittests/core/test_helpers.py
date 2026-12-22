@@ -300,7 +300,7 @@ class TestNestedMocksHashingBug(BLonDTestCase):
         sim = Simulation(ring, cnst_cycle)  # NOQA
 
 
-class TestSearchDoesNotStringifyWhatItWalks(unittest.TestCase):
+class TestSearchDoesNotStringifyWhatItWalks(BLonDTestCase):
     """The search must not render the objects it passes on the way.
 
     ``find_instances_with_method`` keeps a breadcrumb of where it found

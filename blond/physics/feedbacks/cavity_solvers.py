@@ -360,7 +360,10 @@ def pretrack_fill_voltage(
     Parameters
     ----------
     r_over_q
-        Geometric shunt impedance of the cavity [Ohm].
+        R/Q of one whole (multi-cell) cavity, not of one cell, in the circuit
+        convention ``V^2 / (2 omega U)``: half the linac value, so a nine-cell
+        TESLA cavity is 518, not 1036 Ohm -- the
+        convention of ``Resonators`` [Ohm].
     q_l
         Loaded quality factor of the cavity.
     omega

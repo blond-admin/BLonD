@@ -31,6 +31,7 @@ from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPIController,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 #: RCS1-like cavity and ring, as in the sibling readout tests.
 R_OVER_Q = 518.0
@@ -220,7 +221,7 @@ def _track_two_stations(
     return unwritten
 
 
-class TestEveryAntennaCellIsWrittenEachPassage(unittest.TestCase):
+class TestEveryAntennaCellIsWrittenEachPassage(BLonDTestCase):
     """No cell of a freshly sized antenna grid survives a passage unset."""
 
     def test_every_cell_is_written(self):

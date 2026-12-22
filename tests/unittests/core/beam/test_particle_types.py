@@ -110,7 +110,7 @@ class TestParticleType(BLonDTestCase):
         self.assertTrue(self.particle_type.__eq__(self.particle_type))
 
 
-class TestDecayToggle(unittest.TestCase):
+class TestDecayToggle(BLonDTestCase):
     """The decay is metadata until switched on; the toggle is a copy."""
 
     def test_inactive_by_default_and_rate_is_then_zero(self):

@@ -789,7 +789,11 @@ class RFCenterGridMixin:
                 f"{beam_reference_time!r} s). The walked "
                 "reference-altering elements do not reproduce the beam's "
                 "reference clock; the overshot interval is replayed as "
-                "elapsed time.",
+                "elapsed time. With two counter-rotating beams this is what "
+                "a station layout that is not mirror-symmetric about the "
+                "ring start (e.g. unequal drifts on the two sides of each "
+                "station) produces; use the half-drift / station / "
+                "half-drift layout.",
                 stacklevel=2,
             )
         return is_close or is_above

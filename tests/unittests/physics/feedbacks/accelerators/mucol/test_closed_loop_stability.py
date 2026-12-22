@@ -110,6 +110,7 @@ from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPIController,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 # --- machine (RCS1-like single cavity, just above transition) --------------
 R_OVER_Q = 518.0
@@ -366,7 +367,7 @@ def _run_closed_loop(delta_omega: float) -> dict:
     }
 
 
-class TestClosedLoopRobinsonStability(unittest.TestCase):
+class TestClosedLoopRobinsonStability(BLonDTestCase):
     """
     Coherent-dipole stability of the driven closed loop vs the detuning sign.
 

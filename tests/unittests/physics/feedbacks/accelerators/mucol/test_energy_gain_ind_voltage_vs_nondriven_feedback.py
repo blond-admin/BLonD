@@ -60,6 +60,7 @@ from blond import (
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
+from blond.testing.backend_testing import BLonDTestCase
 
 # Package-relative import: the dirs above ``mucol`` have no __init__.py, so
 # these test helpers are not importable by an absolute path under pytest.
@@ -68,7 +69,7 @@ from .support import rel_err
 DEBUG_PLOT = False
 
 
-class TestEnergyGainMTWvsNonDrivenFeedback(unittest.TestCase):
+class TestEnergyGainMTWvsNonDrivenFeedback(BLonDTestCase):
     """Applied induced-voltage energy gain: MTW vs non-driven feedback."""
 
     def setUp(self):

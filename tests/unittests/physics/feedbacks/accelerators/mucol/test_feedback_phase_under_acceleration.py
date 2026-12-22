@@ -68,6 +68,7 @@ from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.drifts import DriftSubstepped
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
+from blond.testing.backend_testing import BLonDTestCase
 
 # Package-relative import: the dirs above ``mucol`` have no __init__.py, so the
 # shared helpers are not importable by an absolute path under pytest.
@@ -156,7 +157,7 @@ def analytic_multipass_induced_voltage(
     return induced
 
 
-class TestFeedbackPhaseUnderAcceleration(unittest.TestCase):
+class TestFeedbackPhaseUnderAcceleration(BLonDTestCase):
     """
     Feedback multi-turn wake phase vs an analytic reference, under acceleration.
 
@@ -558,7 +559,7 @@ class TestFeedbackPhaseUnderAcceleration(unittest.TestCase):
         )
 
 
-class TestSolverPhaseUnderAcceleration(unittest.TestCase):
+class TestSolverPhaseUnderAcceleration(BLonDTestCase):
     """
     ``MultiPassResonatorSolver`` multi-turn wake phase under acceleration.
 
@@ -701,7 +702,7 @@ class TestSolverPhaseUnderAcceleration(unittest.TestCase):
                 )
 
 
-class TestFixedFrequencyWakeWithSubsteppedFrame(unittest.TestCase):
+class TestFixedFrequencyWakeWithSubsteppedFrame(BLonDTestCase):
     """
     Fixed-frequency (HOM) multi-pass wake: a sub-stepped frame makes it exact.
 

@@ -33,6 +33,7 @@ from blond.physics.feedbacks.cavity_solvers import (
     cavity_response_sparse_matrix_second_order,
 )
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
+from blond.testing.backend_testing import BLonDTestCase
 
 # Package-relative imports: the dirs above ``mucol`` have no __init__.py, so
 # these test helpers are not importable by an absolute path under pytest.
@@ -45,7 +46,7 @@ from .support import (
 DEBUG_PLOT = False
 
 
-class TestCavityResponseSolverConvergence(unittest.TestCase):
+class TestCavityResponseSolverConvergence(BLonDTestCase):
     """First-order (Euler) vs second-order (Crank-Nicolson) cavity response."""
 
     def setUp(self):
@@ -415,7 +416,7 @@ class TestCavityResponseSolverConvergence(unittest.TestCase):
         self.assertLess(err_second, err_first / 50.0)
 
 
-class TestRfBeamCurrentDownsampling(unittest.TestCase):
+class TestRfBeamCurrentDownsampling(BLonDTestCase):
     """
     Charge conservation of the coarse-grid downsampling in rf_beam_current.
 
@@ -1036,7 +1037,7 @@ class TestRfBeamCurrentDownsampling(unittest.TestCase):
         )
 
 
-class TestRfBeamCurrentDemodulationPhase(unittest.TestCase):
+class TestRfBeamCurrentDemodulationPhase(BLonDTestCase):
     """
     ``demodulation_phase`` states the frame ``dT`` would otherwise derive.
 
@@ -1136,7 +1137,7 @@ class TestRfBeamCurrentDemodulationPhase(unittest.TestCase):
         )
 
 
-class TestRfBeamCurrentCounterRotating(unittest.TestCase):
+class TestRfBeamCurrentCounterRotating(BLonDTestCase):
     """
     Direction-signed charge in the RF beam current.
 
@@ -1300,7 +1301,7 @@ class TestRfBeamCurrentCounterRotating(unittest.TestCase):
     "byte-identity pin: the reference values were recorded on the host "
     "backend, and CuPy's linspace/reductions differ from NumPy's by 1-2 ULP",
 )
-class TestUnifiedRfBeamCurrentMigrationPin(unittest.TestCase):
+class TestUnifiedRfBeamCurrentMigrationPin(BLonDTestCase):
     """
     Migration pin: the unified ``rf_beam_current`` coarse path.
 

@@ -41,6 +41,7 @@ from blond.physics.impedances.solvers import (
     SingleTurnResonatorConvolutionSolver,
 )
 from blond.physics.rf_station import RFStationBaseClass
+from blond.testing.backend_testing import BLonDTestCase
 from blond.testing.cavity_feedback import (
     DiagnosticIQCavityFeedbackCoarseGrid,
 )
@@ -1807,7 +1808,7 @@ class TestBackfillWalkGuards:
         np.testing.assert_allclose(feedback._backfill_time_array, [2.0])
 
 
-class TestForwardWalkReverseIndexIsPrivate(unittest.TestCase):
+class TestForwardWalkReverseIndexIsPrivate(BLonDTestCase):
     """The reversed until-tracked index is family-only bookkeeping."""
 
     omega_rf = 2 * np.pi * 1.3e9

@@ -28,6 +28,7 @@ from blond.physics.feedbacks.cavity_solvers import (
 from blond.physics.impedances.solvers import (
     SingleTurnResonatorConvolutionSolver,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 # Package-relative imports: the dirs above ``mucol`` have no __init__.py, so
 # these test helpers are not importable by an absolute path under pytest.
@@ -37,7 +38,7 @@ from .support import lab_frame_voltage
 DEBUG_PLOT = False
 
 
-class TestCavityFeedback(unittest.TestCase):
+class TestCavityFeedback(BLonDTestCase):
     """The IQCavityFeedbackCoarseGrid coarse step on RCS1 parameters."""
 
     def setUp(self):
@@ -138,7 +139,7 @@ class TestCavityFeedback(unittest.TestCase):
         np.testing.assert_allclose(v, expected, rtol=1e-12)
 
 
-class TestFineGridResonatorBenchmark(unittest.TestCase):
+class TestFineGridResonatorBenchmark(BLonDTestCase):
     """
     Benchmark FB against resonator induced voltage single turn.
 
@@ -276,7 +277,7 @@ class TestFineGridResonatorBenchmark(unittest.TestCase):
         self._assert_matches(delta_omega=-2e7)
 
 
-class TestCavityPrefill(unittest.TestCase):
+class TestCavityPrefill(BLonDTestCase):
     """
     Feedforward cavity pre-fill / injection matching.
 
@@ -736,7 +737,7 @@ class TestCavityPrefill(unittest.TestCase):
         )
 
 
-class TestExactCoarsePropagator(unittest.TestCase):
+class TestExactCoarsePropagator(BLonDTestCase):
     """
     The coarse-grid step is the exact exponential propagator.
 
@@ -933,7 +934,7 @@ class TestExactCoarsePropagator(unittest.TestCase):
                 )
 
 
-class TestSharedCoarseStepArithmetic(unittest.TestCase):
+class TestSharedCoarseStepArithmetic(BLonDTestCase):
     """
     The per-cell and vectorised coarse steps share one spelling.
 
@@ -1042,7 +1043,7 @@ class TestSharedCoarseStepArithmetic(unittest.TestCase):
         self.assertEqual(got, 30e6 + 1e6j)
 
 
-class TestVoltageSetpointValidation(unittest.TestCase):
+class TestVoltageSetpointValidation(BLonDTestCase):
     """
     The explicit ``voltage_setpoint`` must be real and positive (phase 0).
 
@@ -1099,7 +1100,7 @@ class TestVoltageSetpointValidation(unittest.TestCase):
             self._build(-30e6)
 
 
-class TestFineGridSeedPrecedesTheWindow(unittest.TestCase):
+class TestFineGridSeedPrecedesTheWindow(BLonDTestCase):
     """
     The fine-grid seed is the coarse state BEFORE the forward span.
 

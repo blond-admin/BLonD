@@ -44,6 +44,7 @@ from blond.physics.feedbacks.cavity_solvers import (
 from blond.physics.feedbacks.generator_current_controller import (
     current_limit_from_power,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 # RCS1-like cavity (matches the sibling feedback tests).
 R_OVER_Q = 518.0
@@ -157,7 +158,7 @@ BEAM_PHASORS = (
 DETUNINGS = (0.0, 2.0e-6, -5.0e-6)
 
 
-class TestBeamLoadingCompensationSustainsSetpoint(unittest.TestCase):
+class TestBeamLoadingCompensationSustainsSetpoint(BLonDTestCase):
     """
     ``I_gen = I_ff + I_beam/2`` holds the setpoint in the real cavity solver.
 
@@ -209,7 +210,7 @@ class TestBeamLoadingCompensationSustainsSetpoint(unittest.TestCase):
         self.assertGreater(wrong_drift, 1e6 * max(correct_drift, 1e-30))
 
 
-class TestGeneratorPowerBeamPowerBalance(unittest.TestCase):
+class TestGeneratorPowerBeamPowerBalance(BLonDTestCase):
     """
     The klystron forward-power increment equals the power the beam extracts.
 
@@ -318,7 +319,7 @@ class TestGeneratorPowerBeamPowerBalance(unittest.TestCase):
                 )
 
 
-class TestPowerCurrentRoundTrip(unittest.TestCase):
+class TestPowerCurrentRoundTrip(BLonDTestCase):
     """``current_limit_from_power`` inverts ``generator_power`` in watts."""
 
     @classmethod

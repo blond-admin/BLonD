@@ -22,6 +22,8 @@ import unittest
 import matplotlib
 import matplotlib.pyplot as plt
 
+from blond.testing.backend_testing import BLonDTestCase
+
 #: Backend name prefixes that open a window and therefore block on show().
 INTERACTIVE_PREFIXES = (
     "tk",
@@ -34,7 +36,7 @@ INTERACTIVE_PREFIXES = (
 )
 
 
-class TestMatplotlibBackend(unittest.TestCase):
+class TestMatplotlibBackend(BLonDTestCase):
     """The session backend must not be able to block on ``show()``."""
 
     def test_backend_is_non_interactive(self):

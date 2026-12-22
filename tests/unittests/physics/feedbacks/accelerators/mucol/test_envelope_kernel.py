@@ -30,6 +30,7 @@ from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPController,
     GeneratorCurrentPIController,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 R_OVER_Q = 518.0
 Q_L = 1.29e4
@@ -256,7 +257,7 @@ def _assert_bit_identical(test, kernel_snap, python_snap):
         )
 
 
-class TestEnvelopeKernelBitIdentity(unittest.TestCase):
+class TestEnvelopeKernelBitIdentity(BLonDTestCase):
     """The numba kernel reproduces the Python cell loop byte-for-byte."""
 
     def _run_single_segment(
@@ -745,7 +746,7 @@ class TestEnvelopeKernelBitIdentity(unittest.TestCase):
         )
 
 
-class TestUndrivenGeneratorComponentNeedsNoGate(unittest.TestCase):
+class TestUndrivenGeneratorComponentNeedsNoGate(BLonDTestCase):
     """Nothing driving the generator gives exact zeros, not a branch.
 
     The source split used to carry a ``_generator_active`` gate: while
@@ -854,7 +855,7 @@ class TestUndrivenGeneratorComponentNeedsNoGate(unittest.TestCase):
         )
 
 
-class TestControllerUpdateInterval(unittest.TestCase):
+class TestControllerUpdateInterval(BLonDTestCase):
     """The loop may sample slower than the cavity model steps.
 
     The coarse grid is the cavity model's step, one RF period per cell by
@@ -1070,7 +1071,7 @@ class TestControllerUpdateInterval(unittest.TestCase):
         np.testing.assert_array_equal(changed, np.array([4, 8]))
 
 
-class TestPerSegmentCoarseStep(unittest.TestCase):
+class TestPerSegmentCoarseStep(BLonDTestCase):
     """
     A segment steps by one bulk step, so ``B`` and ``W`` are per segment.
 
@@ -1173,7 +1174,7 @@ class TestPerSegmentCoarseStep(unittest.TestCase):
                     )
 
 
-class TestDegenerateCoarseSteps(unittest.TestCase):
+class TestDegenerateCoarseSteps(BLonDTestCase):
     """
     First-cell seeding, coincident points and empty segments.
 
@@ -1414,7 +1415,7 @@ class _ProportionalOnlyController(GeneratorCurrentController):
         return self.bias + self.gain * error
 
 
-class TestControllerAbstractionContract(unittest.TestCase):
+class TestControllerAbstractionContract(BLonDTestCase):
     """Any ``GeneratorCurrentController`` drives the default (kernel) path."""
 
     N_CELLS = 32
@@ -1483,7 +1484,7 @@ class TestControllerAbstractionContract(unittest.TestCase):
         )
 
 
-class TestProportionalControllerKernel(unittest.TestCase):
+class TestProportionalControllerKernel(BLonDTestCase):
     """The P controller's compiled scan reproduces its reference path.
 
     Byte-for-byte while the klystron clamp is idle; to
@@ -1593,7 +1594,7 @@ class TestProportionalControllerKernel(unittest.TestCase):
         self.assertEqual(len(calls), 0)
 
 
-class TestCavityModelCarriesNoControlLaw(unittest.TestCase):
+class TestCavityModelCarriesNoControlLaw(BLonDTestCase):
     """The envelope kernel is the cavity; the laws close the loop around it.
 
     Each controller owns a compiled closed-loop scan that composes the

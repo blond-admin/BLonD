@@ -51,6 +51,7 @@ from blond import (
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.beam_current import rf_beam_current
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
+from blond.testing.backend_testing import BLonDTestCase
 
 #: RCS1-like cavity and ring parameters, shared with the sibling
 #: MTW-vs-feedback energy-gain test so both pin the same fixture.
@@ -66,7 +67,7 @@ N_SLICES = 1024
 N_MACROPARTICLES = int(2e4)
 
 
-class TestBeamLoadingSignVsDesignRfPhase(unittest.TestCase):
+class TestBeamLoadingSignVsDesignRfPhase(BLonDTestCase):
     """The bunch loses energy to its own wake at any ``phi_rf_design``."""
 
     @classmethod
@@ -388,7 +389,7 @@ class TestBeamLoadingSignVsDesignRfPhase(unittest.TestCase):
         )
 
 
-class TestDemodulationFrameGuard(unittest.TestCase):
+class TestDemodulationFrameGuard(BLonDTestCase):
     """The demodulation frame must be an odd multiple of ``pi``.
 
     ``carrier_phase_offset`` cancels the station and readout phases, so
@@ -446,7 +447,7 @@ class TestDemodulationFrameGuard(unittest.TestCase):
         self.assertIn("n_rf_periods_per_coarse_grid", message)
 
 
-class TestBunchInTheFirstCoarseCell(unittest.TestCase):
+class TestBunchInTheFirstCoarseCell(BLonDTestCase):
     """
     A bunch in the first forward coarse cell is tracked, not refused.
 
@@ -616,7 +617,7 @@ class TestBunchInTheFirstCoarseCell(unittest.TestCase):
         )
 
 
-class TestFirstPassageDemodulationFrame(unittest.TestCase):
+class TestFirstPassageDemodulationFrame(BLonDTestCase):
     r"""
     A station that opens the ring is demodulated like every other passage.
 

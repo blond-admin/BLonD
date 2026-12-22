@@ -238,7 +238,7 @@ def _make_beam_control(rf_stations) -> _MinimalBeamControl:
     return beam_control
 
 
-class TestCavitySumPhaseGuard(unittest.TestCase):
+class TestCavitySumPhaseGuard(BLonDTestCase):
     """``cavity_sum_phase`` must not skip its own NotImplementedError."""
 
     def assert_message_names_both_apis(self, message: str) -> None:
@@ -313,7 +313,7 @@ class TestCavitySumPhaseGuard(unittest.TestCase):
                 self.assertIsNone(beam_control.cavity_sum_phase(CURRENT_THRES))
 
 
-class TestMixedCavityFeedbackWarning(unittest.TestCase):
+class TestMixedCavityFeedbackWarning(BLonDTestCase):
     """``check_main_rf_stations_with_cavity_feedback`` warns on mixtures."""
 
     WARNING_FRAGMENT = "do not have a cavity feedback model"

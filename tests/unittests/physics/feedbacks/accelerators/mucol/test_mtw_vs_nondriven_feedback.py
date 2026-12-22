@@ -72,6 +72,7 @@ from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.beam_current import rf_beam_current
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
+from blond.testing.backend_testing import BLonDTestCase
 
 # Package-relative imports: the dirs above ``mucol`` have no __init__.py, so
 # these test helpers are not importable by an absolute path under pytest.
@@ -135,7 +136,7 @@ def make_noisy_profile(
     return profile
 
 
-class TestSinglePassInducedVoltage(unittest.TestCase):
+class TestSinglePassInducedVoltage(BLonDTestCase):
     """
     Single-pass induced voltage: multi-pass solver vs non-driven feedback.
 
@@ -345,7 +346,7 @@ class TestSinglePassInducedVoltage(unittest.TestCase):
         )
 
 
-class TestMultiTurnFeedbackVsConvolution(unittest.TestCase):
+class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
     """
     Full-Simulation multi-turn comparison: feedback vs multi-pass convolution.
 
@@ -1743,7 +1744,7 @@ class TestMultiTurnFeedbackVsConvolution(unittest.TestCase):
         plt.show()
 
 
-class TestExponentialSolverEndToEnd(unittest.TestCase):
+class TestExponentialSolverEndToEnd(BLonDTestCase):
     """
     End-to-end accuracy of the exact exponential coarse-grid propagator.
 

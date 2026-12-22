@@ -34,6 +34,7 @@ from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPIController,
     klystron_time_constant_from_bandwidth,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 R_OVER_Q = 518.0
 Q_L = 1.29e4
@@ -148,7 +149,7 @@ def _track(feedback, spans, between=None):
             )
 
 
-class TestKlystronTimeConstantFromBandwidth(unittest.TestCase):
+class TestKlystronTimeConstantFromBandwidth(BLonDTestCase):
     """A stated bandwidth becomes the time constant of one real pole."""
 
     def test_the_pole_loses_the_stated_attenuation_at_the_band_edge(self):
@@ -175,7 +176,7 @@ class TestKlystronTimeConstantFromBandwidth(unittest.TestCase):
                     klystron_time_constant_from_bandwidth(bandwidth)
 
 
-class TestTheControllersCarryThePole(unittest.TestCase):
+class TestTheControllersCarryThePole(BLonDTestCase):
     """The pole is a constructor knob of both laws, off by default."""
 
     def test_no_pole_by_default(self):
@@ -210,7 +211,7 @@ class TestTheControllersCarryThePole(unittest.TestCase):
                 )
 
 
-class TestTheCavitySeesTheKlystronOutput(unittest.TestCase):
+class TestTheCavitySeesTheKlystronOutput(BLonDTestCase):
     """The generator grid carries the pole's step response, not the command.
 
     With both gains at zero every law commands its bias on every sample.
@@ -292,7 +293,7 @@ class TestTheCavitySeesTheKlystronOutput(unittest.TestCase):
         )
 
 
-class TestThePoleInTheClosedLoop(unittest.TestCase):
+class TestThePoleInTheClosedLoop(BLonDTestCase):
     """A regulating loop through the pole, on both paths and across spans."""
 
     N_CELLS = 48

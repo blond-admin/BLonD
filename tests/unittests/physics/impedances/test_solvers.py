@@ -3905,7 +3905,7 @@ beam_profile = np.array(
 )
 
 
-class TestCounterRotatingBeamKickSymmetry(unittest.TestCase):
+class TestCounterRotatingBeamKickSymmetry(BLonDTestCase):
     """
     Asymmetric-fundamental-mode wake symmetry for counter-rotating beams.
 
@@ -4282,7 +4282,7 @@ class TestCounterRotatingBeamKickSymmetry(unittest.TestCase):
             np.testing.assert_array_equal(de, de_unset)
 
 
-class TestCounterRotatingTwoBeamMatrix(unittest.TestCase):
+class TestCounterRotatingTwoBeamMatrix(BLonDTestCase):
     """
     Charge-pair x shunt-sign matrix for two counter-rotating passages.
 
@@ -4976,7 +4976,7 @@ class TestPeriodicFreqSolverBranches(BLonDTestCase):
         self.assertEqual(len(perf_warnings), 0)
 
 
-class TestHeadlessRevolutionPeriod(unittest.TestCase):
+class TestHeadlessRevolutionPeriod(BLonDTestCase):
     """`WakeField.headless` must not pass the profile window off as a turn."""
 
     T_REV = 1.0e-6
@@ -5105,7 +5105,7 @@ class _RetuningRfStationStub:
         return self.omega_rf_design
 
 
-class TestMultiPassResonatorSolverRetuneToRf(unittest.TestCase):
+class TestMultiPassResonatorSolverRetuneToRf(BLonDTestCase):
     """
     ``retune_to_rf`` and ``delta_f`` are orthogonal.
 

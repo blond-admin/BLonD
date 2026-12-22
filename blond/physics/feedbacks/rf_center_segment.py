@@ -130,7 +130,12 @@ class RFCenterSegment:
                 "(duration < 2 * n_rf_periods_per_coarse_grid * t_rf). "
                 "Remedies: reduce n_rf_periods_per_coarse_grid, or use "
                 "fewer/longer sections so every RF-station section spans "
-                "at least two coarse cells."
+                "at least two coarse cells. A segment of (near) zero "
+                "length with two counter-rotating beams usually means the "
+                "backfill walk overshot the arrival instead (see the "
+                "preceding 'backfill walk overshot' warning): the station "
+                "layout is then not mirror-symmetric about the ring start, "
+                "e.g. unequal drifts on the two sides of each station."
             )
         # residual is the time left after the last centre, so it must fall
         # within [0, duration] (up to float noise, scaled to the RF period).

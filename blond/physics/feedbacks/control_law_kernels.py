@@ -141,9 +141,11 @@ def klystron_cell(previous_output, command, delta_t, time_constant):
     The output relaxes exactly towards the command held over the cell,
     ``u + (y - u) exp(-dt / tau)``, and the result drives the NEXT cell,
     as a command does without the pole. Holding it over that cell instead
-    of averaging the exponential over it lags the continuous pole by half
-    a cell, an RF period at most against a klystron time constant of tens
-    of them. The compiled twin of
+    of averaging the exponential over it puts the discrete pole half a
+    cell AHEAD of the continuous one in phase (measured: -464.75 against
+    -470.77 mrad at 2.5 MHz for a 32.4 ns time constant, the difference
+    pi f dt), an RF period at most against a klystron time constant of
+    tens of them; the magnitude is exact. The compiled twin of
     :func:`~blond.physics.feedbacks.generator_current_controller.klystron_relax`.
 
     Parameters

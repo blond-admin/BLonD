@@ -445,7 +445,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestBeamDecay(unittest.TestCase):
+class TestBeamDecay(BLonDTestCase):
     """``Beam.decay`` scales the intensity, not the macro-particles."""
 
     def _beam(self, particle_type, total_energy: float) -> Beam:

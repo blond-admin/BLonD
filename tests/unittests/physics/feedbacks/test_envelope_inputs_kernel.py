@@ -14,9 +14,10 @@ import unittest
 import numpy as np
 
 from blond.physics.feedbacks.envelope_inputs_kernel import unit_phasors
+from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestUnitPhasors(unittest.TestCase):
+class TestUnitPhasors(BLonDTestCase):
     """``exp(sign * i * phase)``, exactly ``1 + 0j`` at a zero phase."""
 
     @staticmethod

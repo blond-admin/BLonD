@@ -28,6 +28,7 @@ from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPIController,
     clamp_magnitude,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 GAIN = 1.7
 BIAS = 0.2 + 0.05j
@@ -42,7 +43,7 @@ def _controller(n_delay=0, max_output=None, gain=GAIN, bias=BIAS):
     )
 
 
-class TestProportionalLaw(unittest.TestCase):
+class TestProportionalLaw(BLonDTestCase):
     """``I = clamp(I_0 + K_p e_d)``, and nothing else."""
 
     def test_is_a_controller_and_not_a_pi(self):
@@ -146,7 +147,7 @@ class TestProportionalLaw(unittest.TestCase):
                         )
 
 
-class TestProportionalClamp(unittest.TestCase):
+class TestProportionalClamp(BLonDTestCase):
     """The klystron limit bounds the magnitude and keeps the phase."""
 
     def test_output_is_clamped_with_its_phase_kept(self):
@@ -173,7 +174,7 @@ class TestProportionalClamp(unittest.TestCase):
         )
 
 
-class TestProportionalConstruction(unittest.TestCase):
+class TestProportionalConstruction(BLonDTestCase):
     """The delay is fixed at construction, as for the PI."""
 
     def test_negative_delay_is_refused(self):
@@ -187,7 +188,7 @@ class TestProportionalConstruction(unittest.TestCase):
             controller.n_delay = 6
 
 
-class TestProportionalScanHandoff(unittest.TestCase):
+class TestProportionalScanHandoff(BLonDTestCase):
     """The P law has its own compiled scan and carries no integral."""
 
     def test_advertises_a_compiled_scan_of_its_own(self):

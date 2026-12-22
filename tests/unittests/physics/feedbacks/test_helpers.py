@@ -853,7 +853,7 @@ class TestIQ(BLonDTestCase):
         )
 
 
-class TestACSSparseModel(unittest.TestCase):
+class TestACSSparseModel(BLonDTestCase):
     def test_acs_model_vs_euler_forward_no_beam(self):
         def ACS_model_euler_forward(
             n_samples,

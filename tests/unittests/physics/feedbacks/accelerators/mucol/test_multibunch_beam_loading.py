@@ -68,6 +68,7 @@ from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.beam_current import rf_beam_current
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
+from blond.testing.backend_testing import BLonDTestCase
 
 # Import the reference *module* (not the class). Binding
 # ``TestMultiTurnFeedbackVsConvolution`` -- a unittest.TestCase subclass -- to a
@@ -192,7 +193,7 @@ def bunch_window_mask(
     )
 
 
-class TestSinglePassMultiBunch(unittest.TestCase):
+class TestSinglePassMultiBunch(BLonDTestCase):
     """
     Single-pass multi-bunch induced voltage: solver vs non-driven feedback.
 
@@ -423,7 +424,7 @@ class TestSinglePassMultiBunch(unittest.TestCase):
         self.assertLess(np.abs(charges_coarse[0]) / total_charge, 1e-9)
 
 
-class TestMultiBunchMultiTurn(unittest.TestCase):
+class TestMultiBunchMultiTurn(BLonDTestCase):
     """
     Full-Simulation multi-turn multi-bunch comparison.
 
