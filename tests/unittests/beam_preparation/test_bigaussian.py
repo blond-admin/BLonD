@@ -64,6 +64,73 @@ class TestBiGaussian(BLonDTestCase):
             float(np.std(simulation_.beam1.read_partial_dt())), 50e-9
         )
 
+    def test_counter_rotating_negative_beam_matches_like_its_mirror(self):
+        """A counter-rotating mu- is matched like a co-rotating mu+.
+
+        Every RF kick uses the direction-signed charge, so the two see the
+        same bucket. Matching with the raw charge put the mu- bunch in the
+        bucket of a negative charge, half an RF period away, where it is
+        mismatched and filaments.
+        """
+        from blond import (
+            Beam,
+            DriftSimple,
+            MagneticCyclePerTurn,
+            Ring,
+            Simulation,
+            momentum_compaction_factor,
+            mu_minus,
+            mu_plus,
+        )
+
+        prepared = []
+        for particle_type, counter_rotating in (
+            (mu_plus, False),
+            (mu_minus, True),
+        ):
+            ring = Ring(circumference=5990.0)
+            station = SingleHarmonicRFStation(
+                harmonic=25900, voltage=20e9, phi_rf=0.0
+            )
+            drift = DriftSimple(
+                orbit_length=5990.0,
+                momentum_compaction_factor=momentum_compaction_factor(
+                    transition_gamma=31.0
+                ),
+            )
+            ring.add_elements((station, drift), reorder=False)
+            cycle = MagneticCyclePerTurn(
+                value_init=63e9,
+                values_after_turn=np.linspace(63e9 + 15e9, 63e9 + 30e9, 2),
+                reference_particle=mu_plus,
+                in_unit="total energy",
+            )
+            simulation = Simulation(ring=ring, magnetic_cycle=cycle)
+            beam = Beam(
+                intensity=1e9,
+                particle_type=particle_type,
+                is_counter_rotating=counter_rotating,
+            )
+            simulation.prepare_beam(
+                beam=beam,
+                preparation_routine=BiGaussian(
+                    n_macroparticles=2000,
+                    sigma_dt=5e-12,
+                    sigma_dE=None,
+                    reinsertion=True,
+                    seed=3,
+                ),
+            )
+            prepared.append(
+                (
+                    np.asarray(beam.read_partial_dt()).copy(),
+                    np.asarray(beam.read_partial_dE()).copy(),
+                )
+            )
+        (dt_plus, dE_plus), (dt_minus, dE_minus) = prepared
+        np.testing.assert_allclose(dt_minus, dt_plus, rtol=0, atol=1e-18)
+        np.testing.assert_allclose(dE_minus, dE_plus, rtol=1e-12)
+
     def test_reinsertion_gives_up_instead_of_spinning_forever(self):
         """A bucket no sample can land in must raise, not hang.
 

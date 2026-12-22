@@ -107,7 +107,7 @@ def _get_dE_from_dt(
 
     phi_s = (
         calc_phi_s_single_harmonic(
-            charge=beam.particle_type.charge,
+            charge=beam.signed_charge_with_direction(),
             voltage=voltage,
             energy_gain=simulation.magnetic_cycle.get_target_total_energy(
                 turn_i=0,
@@ -127,7 +127,10 @@ def _get_dE_from_dt(
     )
     eta0 = eta0[0]
 
-    particle_charge = beam.particle_type.charge
+    # Direction-signed, as in every RF kick: a counter-rotating beam
+    # sees the RF with the opposite sign, so a counter-rotating mu- sits
+    # in the same bucket as a co-rotating mu+.
+    particle_charge = beam.signed_charge_with_direction()
 
     return _get_dE_from_dt_core(
         beta=float(beta),
@@ -307,7 +310,7 @@ class BiGaussian(MatchingRoutine):
 
         phi_s = float(
             calc_phi_s_single_harmonic(
-                charge=beam.particle_type.charge,
+                charge=beam.signed_charge_with_direction(),
                 voltage=voltage,
                 energy_gain=simulation.magnetic_cycle.get_target_total_energy(
                     turn_i=0,
@@ -373,7 +376,7 @@ class BiGaussian(MatchingRoutine):
             for _ in range(_MAX_REINSERTION_ROUNDS):
                 sel = (
                     is_in_separatrix(
-                        charge=beam.particle_type.charge,
+                        charge=beam.signed_charge_with_direction(),
                         harmonic=harmonic,
                         voltage=voltage,
                         omega_rf=omega_rf,
