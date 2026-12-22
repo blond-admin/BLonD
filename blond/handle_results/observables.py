@@ -146,22 +146,50 @@ class ObservablesBaseClass(MainLoopRelevant):
         """
         return int(math.ceil(n_turns / self.each_turn_i))
 
+    def _recorder_slots(
+        self,
+    ) -> list[tuple[str, Any, Any, DenseArrayRecorder]]:
+        """
+        Locate every `DenseArrayRecorder`, held directly or in a list.
+
+        Returns
+        -------
+        slots
+            ``(name, container, key, recorder)`` per recorder, where
+            ``container[key]`` is where the recorder is stored: ``self``'s
+            ``__dict__`` and the attribute name, or a list and the index.
+            ``name`` is the attribute name, with ``[index]`` for list
+            entries.
+        """
+        self.assert_lateinit()
+        slots = []
+        for attribute, value in self.__dict__.items():
+            if isinstance(value, DenseArrayRecorder):  # initialized
+                slots.append((attribute, self.__dict__, attribute, value))
+            elif isinstance(value, list):
+                # e.g. one recorder per passage
+                slots.extend(
+                    (f"{attribute}[{index}]", value, index, item)
+                    for index, item in enumerate(value)
+                    if isinstance(item, DenseArrayRecorder)
+                )
+        return slots
+
     def get_recorders(self) -> list[tuple[str, DenseArrayRecorder]]:
         """
         Get all `DenseArrayRecorder` inside the current instance.
+
+        Recorders held in a list attribute are included, named
+        ``attribute[index]``.
 
         Returns
         -------
         recorders
             List of ((attribute name, attribute), ...).
         """
-        self.assert_lateinit()
-        recorders = [
-            (attribute, instance)
-            for attribute, instance in self.__dict__.items()
-            if isinstance(instance, DenseArrayRecorder)  # initialized
+        return [
+            (name, recorder) for name, _, _, recorder in self._recorder_slots()
         ]
-        return recorders
 
     def rename(self, new_common_filepath: str) -> None:
         """
@@ -203,16 +231,13 @@ class ObservablesBaseClass(MainLoopRelevant):
 
     def from_disk(self) -> None:
         """Load data from disk."""
-        for attribute_name, instance in self.get_recorders():
-            array_recorder: DenseArrayRecorder = instance
+        for _name, container, key, array_recorder in self._recorder_slots():
             logger.info("Loaded %s", array_recorder.filepath_array)
-
-            self.__setattr__(
-                attribute_name,
-                array_recorder.from_disk(
-                    filepath=array_recorder.filepath,
-                ),
-            )
+            loaded = array_recorder.from_disk(filepath=array_recorder.filepath)
+            if container is self.__dict__:
+                self.__setattr__(key, loaded)
+            else:
+                container[key] = loaded
 
     def assert_lateinit(self):
         """Check that DenseArrays are already initialized."""
@@ -276,7 +301,16 @@ class ObservablesOncePerTurnBase(ObservablesBaseClass):
         pass
 
     def update(self) -> None:
-        """Update memory with new values."""
+        """
+        Update memory with new values, on every `each_turn_i`-th turn.
+
+        The turn check is here, not only in the callers, because a
+        simulation element calls ``update`` of an observable attached with
+        ``add_observable`` on every turn, while the recorders hold only
+        ``ceil(n_turns / each_turn_i)`` rows.
+        """
+        if not self.is_active_this_turn(self._simulation.turn_counter.value):
+            return
         if self._last_turn_i_observed != self._simulation.turn_counter.value:
             self._update()
             self._last_turn_i_observed = self._simulation.turn_counter.value
@@ -1465,7 +1499,7 @@ class IQCavityFeedbackObservation(ObservablesOncePerTurnBase):
     @property  # as readonly attributes
     def i_gen_fine(self) -> NumpyArray:
         """
-        Generator current on the fine grid as observed by the feedback ``(n_observations, n_fine)``, in [A].
+        Generator current on the fine grid, per cavity ``(n_observations, n_fine)``, in [A].
 
         Returns
         -------
@@ -1477,7 +1511,10 @@ class IQCavityFeedbackObservation(ObservablesOncePerTurnBase):
     @property  # as readonly attributes
     def v_ant_fine(self) -> NumpyArray:
         """
-        Antenna Voltage in the feedback ``(n_observations, n_fine)``, in [V].
+        Antenna voltage on the fine grid, whole station ``(n_observations, n_fine)``, in [V].
+
+        The station total: ``n_cavities`` times the per-cavity coarse
+        ``v_ant_coarse``.
 
         Returns
         -------
@@ -1490,6 +1527,9 @@ class IQCavityFeedbackObservation(ObservablesOncePerTurnBase):
     def kick_voltage_fine(self) -> NumpyArray:
         """
         Kick voltage in the feedback ``(n_observations, n_fine)``, in [V].
+
+        The real voltage of the last passage of the turn (with two beams,
+        the second beam's), stored in a complex array.
 
         Returns
         -------
@@ -1517,7 +1557,7 @@ class IQCavityFeedbackObservation(ObservablesOncePerTurnBase):
     @property  # as readonly attributes
     def i_gen_coarse(self) -> NumpyArray:
         """
-        Generator current on the coarse grid as observed by the feedback ``(n_observations, n_coarse)``, in [A].
+        Generator current on the coarse grid, per cavity ``(n_observations, n_coarse)``, in [A].
 
         Returns
         -------
@@ -1529,7 +1569,7 @@ class IQCavityFeedbackObservation(ObservablesOncePerTurnBase):
     @property  # as readonly attributes
     def v_ant_coarse(self) -> NumpyArray:
         """
-        Antenna Voltage in the feedback ``(n_observations, n_coarse)``, in [V].
+        Antenna voltage on the coarse grid, per cavity ``(n_observations, n_coarse)``, in [V].
 
         Each row records the feedback's ``antenna_voltage_coarse_grid``,
         the demodulation-frame sum of the beam- and generator-sourced
@@ -2635,7 +2675,7 @@ class FullTurnCavityObservation(ObservablesOncePerTurnBase):
     @property
     def generator_current_fine(self) -> tuple[np.ndarray, np.ndarray]:
         """
-        Generator current on the fine grid per passage, in [A].
+        Generator current on the fine grid per passage, per cavity, in [A].
 
         Returns
         -------
@@ -2729,10 +2769,19 @@ class FullTurnCavityObservation(ObservablesOncePerTurnBase):
 
         Notes
         -----
-        Cell ``k`` sits at ``arrival + (k - forward_offset) * dt_cell``,
-        because the forward segment is the passage itself and so its first
-        cell is the arrival.  ``rf_centers`` cannot be used directly here:
-        its entries are segment-local, and the array is not globally
+        Cell ``k`` is placed at ``arrival + (k - forward_offset) *
+        dt_cell``, ``arrival`` being the passage's reference time
+        (``dt = 0``), which falls in the first forward cell. Two caveats.
+        The coarse voltage stored in a cell is the state at the END of
+        that cell's step: with the demodulation frame at ``pi`` and one RF
+        period per cell that is half a cell after the time returned here,
+        a constant offset in every record. And a bunch sitting at
+        ``dt > 0`` deposits into a later forward cell (the one
+        ``round((dt + dT - T / 2) / T)`` names), not necessarily into cell
+        ``forward_offset``. ``dt_cell`` uses ``omega_rf_design`` as it
+        stands when this is called -- after a run, the last turn's -- for
+        every record. ``rf_centers`` cannot be used directly here: its
+        entries are segment-local, and the array is not globally
         monotonic.
 
         Concatenating both passages of a turn under this rule tiles the
@@ -2879,12 +2928,17 @@ class CavityEnvelopeSummary(ObservablesOncePerTurnBase):
     @property
     def magnitude_max(self) -> np.ndarray:
         """
-        Largest ``|V_ant|`` seen during each turn [V per cavity].
+        Largest ``|V_ant|`` over each turn's recorded window [V per cavity].
+
+        The window is the coarse grid standing at the end of the turn,
+        which covers a station-dependent fraction of the revolution (with
+        two beams, the interval between their passages), not the whole
+        turn; see ``magnitude_min``.
 
         Returns
         -------
         magnitude_max
-            Largest ``|V_ant|`` seen during each turn [V per cavity].
+            Largest ``|V_ant|`` over that window [V per cavity].
         """
         return self._magnitude_max.get_valid_entries()
 
@@ -2903,12 +2957,20 @@ class CavityEnvelopeSummary(ObservablesOncePerTurnBase):
     @property
     def phase_end(self) -> np.ndarray:
         """
-        ``arg(V_ant)`` at the end of each turn [rad].
+        ``arg(V_ant)`` at the last cell of the last passage's forward span [rad].
+
+        This is the angle in the feedback's demodulation frame, not the
+        phase the beam sees: under multi-section acceleration that frame
+        carries the accumulated grid-versus-carrier phase (``phi_acc``),
+        which grows turn by turn (a few degrees over an RCS1 ramp). For the
+        phase the beam is kicked with, add the readout's
+        ``phase_correction`` to the station's ``phi_rf``, as described in
+        the design page's reading rule.
 
         Returns
         -------
         phase_end
-            ``arg(V_ant)`` at the end of each turn [rad].
+            That angle [rad].
         """
         return self._phase_end.get_valid_entries()
 

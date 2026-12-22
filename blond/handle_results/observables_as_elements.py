@@ -373,6 +373,17 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
             # One set of sums serves every statistic: five passes over the
             # particles instead of one or more per value.
             moments = phase_space_moments(dt=beam._dt, dE=beam._dE)
+            if moments.n_macroparticles == 0:
+                # No particles, no statistics; the row stays aligned.
+                for recorder in (
+                    self._sigma_dt,
+                    self._sigma_dE,
+                    self._mean_dt,
+                    self._mean_dE,
+                    self._rms_emittance,
+                ):
+                    recorder.write(float("nan"))
+                return
             self._sigma_dt.write(moments.sigma_dt)
             self._sigma_dE.write(moments.sigma_dE)
             self._mean_dt.write(moments.mean_dt)

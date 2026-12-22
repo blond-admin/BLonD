@@ -266,7 +266,7 @@ class TestBunchObservationMetaParams(BLonDTestCase):
         self.assertEqual(len(observation.mean_dt), 3)
 
 
-class TestBunchObservationMetaParamsStatistics(unittest.TestCase):
+class TestBunchObservationMetaParamsStatistics(BLonDTestCase):
     """
     One passage's statistics come from one set of phase-space sums.
 
@@ -316,8 +316,43 @@ class TestBunchObservationMetaParamsStatistics(unittest.TestCase):
         ):
             np.testing.assert_allclose(recorded, expected, rtol=1e-9)
 
+    def test_an_empty_beam_records_nan_statistics(self):
+        """A beam without particles writes NaN, not a ZeroDivisionError.
 
-class TestBunchObservationMetaParamsPlacement(unittest.TestCase):
+        Two-beam feedback runs build such beams; the row keeps the turn,
+        energy and intensity aligned with the other beam's.
+        """
+        observation = BunchObservationMetaParams(
+            each_turn_i=1,
+            folder=callers_relative_path("results/", stacklevel=1),
+        )
+        observation.common_filepath = "test"
+        simulation.ring.elements = Mock(BeamPhysicsRelevantElements)
+        simulation.ring.elements.elements = [observation]
+        observation.on_run_simulation(
+            simulation=simulation, beam=beam, n_turns=1
+        )
+        passing = Mock(BeamBaseClass)
+        passing.reference = Mock(ReferenceCoordinates)
+        passing.reference.total_energy = 11.0
+        passing.intensity = 0.0
+        passing._dt = DistributedArray(np.zeros(0))
+        passing._dE = DistributedArray(np.zeros(0))
+
+        observation.track(passing)
+
+        self.assertEqual(len(observation.mean_dt), 1)
+        for recorded in (
+            observation.mean_dt,
+            observation.mean_dE,
+            observation.sigma_dt,
+            observation.sigma_dE,
+            observation.rms_emittance,
+        ):
+            self.assertTrue(np.isnan(recorded[0]))
+
+
+class TestBunchObservationMetaParamsPlacement(BLonDTestCase):
     """Turn, energy and intensity records plus the placement bookkeeping."""
 
     def _observation(self, **kwargs) -> BunchObservationMetaParams:

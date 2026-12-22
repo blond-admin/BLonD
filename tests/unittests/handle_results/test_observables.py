@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from copy import deepcopy
 from unittest.mock import Mock, PropertyMock
@@ -111,6 +113,34 @@ class TestObservablesBaseClass(BLonDTestCase):
         """The default ``folder=""`` must not crash the constructor."""
         observables = ObservablesBaseHelper()
         self.assertTrue(observables.common_filepath.endswith("last"))
+
+    def test_update_records_only_every_each_turn_i_th_turn(self) -> None:
+        """``update`` honours ``each_turn_i`` whoever calls it.
+
+        A simulation element calls ``update`` of an observable attached
+        with ``add_observable`` on every turn. The recorders hold only
+        ``ceil(n_turns / each_turn_i)`` rows, so recording every turn
+        overflowed them (and mislabelled the rows against
+        ``turns_array``).
+        """
+        recorded_turns = []
+
+        class _Counting(ObservablesOncePerTurnBase):
+            def _update(self) -> None:
+                recorded_turns.append(self._simulation.turn_counter.value)
+
+        observable = _Counting(each_turn_i=2)
+        local_simulation = Mock(Simulation)
+        local_simulation.turn_counter = DynamicParameter(0)
+        observable.on_run_simulation(
+            simulation=local_simulation, beam=Mock(), n_turns=5
+        )
+        for turn_i in range(5):
+            local_simulation.turn_counter.value = turn_i
+            observable.update()
+
+        self.assertEqual(recorded_turns, [0, 2, 4])
+        np.testing.assert_array_equal(observable.turns_array, [0, 2, 4])
 
 
 class TestDenseArrayRecorder(BLonDTestCase):
@@ -1019,7 +1049,7 @@ class _DerivedForwardOffsetFeedback(Mock):
         return len(self._rf_centers) - self._rf_centers_lengths[-1]
 
 
-class TestCavityEnvelopeSummary(unittest.TestCase):
+class TestCavityEnvelopeSummary(BLonDTestCase):
     """Five scalars per turn off the coarse envelope of one feedback."""
 
     def _summary(self, envelope, n_turns=2):
@@ -1064,7 +1094,7 @@ class TestCavityEnvelopeSummary(unittest.TestCase):
         self.assertEqual(summary.magnitude_max[0], 3.0)
 
 
-class TestControllerCorrectionSummary(unittest.TestCase):
+class TestControllerCorrectionSummary(BLonDTestCase):
     """Charge-weighted and window means of the loop's correction arrays."""
 
     def _summary(self, v_corr, phi_corr, hist_y, beam_label=""):
@@ -1121,7 +1151,7 @@ class TestControllerCorrectionSummary(unittest.TestCase):
         self.assertIn("_co_", labelled._v_corr_bunch.filepath)
 
 
-class TestIQCavityFeedbackObservation(unittest.TestCase):
+class TestIQCavityFeedbackObservation(BLonDTestCase):
     def test_coarse_recorder_filepaths_are_pairwise_distinct(self):
         # Regression: _v_ant_coarse, _i_beam_coarse and _i_gen_coarse were
         # all constructed with the "_v_ant_coarse" suffix, so the three
@@ -1343,7 +1373,7 @@ class TestIQCavityFeedbackObservation(unittest.TestCase):
         self.assertEqual(int(np.nanargmin(np.abs(v_row))), 9)
 
 
-class TestIQCavityFeedbackObservationTracked(unittest.TestCase):
+class TestIQCavityFeedbackObservationTracked(BLonDTestCase):
     """Coarse-recorder column alignment in a real tracked simulation."""
 
     def test_beam_and_voltage_columns_align_in_multi_section_run(self):
@@ -1560,7 +1590,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestFullTurnCavityObservation(unittest.TestCase):
+class TestFullTurnCavityObservation(BLonDTestCase):
     """Whole-turn recording of a cavity feedback, both passages.
 
     ``IQCavityFeedbackObservation`` records once per turn, at the end, so
@@ -1757,3 +1787,38 @@ class TestFullTurnCavityObservation(unittest.TestCase):
         observation = self._observation_for(feedback, self._beams(1.0, 2.0))
         with self.assertRaisesRegex(RuntimeError, r"40.*columns"):
             observation._update()
+
+    def test_saves_renames_and_loads_every_recorder(self):
+        """The recorders held in per-passage lists reach the disk and back.
+
+        ``Simulation.save_results`` and ``load_results`` go through
+        ``get_recorders``, ``rename``, ``to_disk`` and ``from_disk``; the
+        two passages' recorders live in lists, which those used to skip,
+        so the whole observation was silently dropped.
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            feedback = self._feedback_stub()
+            observation = self._observation_for(
+                feedback, self._beams(1.0, 2.0)
+            )
+            observation._update()
+            observation.counter_arm._update()
+
+            # 2 passages x 11 quantities.
+            self.assertEqual(len(observation.get_recorders()), 22)
+
+            target = os.path.join(folder, "run").replace("\\", "/")
+            observation.rename(target)
+            for _name, recorder in observation.get_recorders():
+                self.assertTrue(recorder.filepath.startswith(target))
+            observation.to_disk()
+
+            reloaded = self._observation_for(feedback, self._beams(5.0, 6.0))
+            reloaded.rename(target)
+            reloaded.from_disk()
+            self.assertEqual(reloaded.arrival_time[0][0], 1.0)
+            self.assertEqual(reloaded.arrival_time[1][0], 2.0)
+            np.testing.assert_array_equal(
+                reloaded.antenna_voltage_coarse[0],
+                observation.antenna_voltage_coarse[0],
+            )
