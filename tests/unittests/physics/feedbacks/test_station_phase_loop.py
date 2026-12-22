@@ -28,9 +28,10 @@ from blond.physics.feedbacks.station_phase_loop import (
     StationPhaseLoopRecord,
     wrap_phase,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 
-class TestPhiRfLoopEntersTheStationPhase(unittest.TestCase):
+class TestPhiRfLoopEntersTheStationPhase(BLonDTestCase):
     """``phi_rf_loop`` is the third term of the station's actual RF phase."""
 
     def _station(self):
@@ -60,7 +61,7 @@ class TestPhiRfLoopEntersTheStationPhase(unittest.TestCase):
         self.assertEqual(station.phi_rf_design, 0.3)
 
 
-class TestStationPhaseLoop(unittest.TestCase):
+class TestStationPhaseLoop(BLonDTestCase):
     """The loop attaches to a station, records passages, samples in cells."""
 
     REFERENCE = 0.5
@@ -173,6 +174,20 @@ class TestStationPhaseLoop(unittest.TestCase):
         offsets = self._offsets(loop, 0, 8)
         np.testing.assert_allclose(offsets, [0.0] * 4 + [-0.1] * 4)
 
+    def test_zero_latency_never_acts_at_its_own_cell(self):
+        """A passage stamped on a sample cell acts from the next sample.
+
+        The feedback reads the offset at the bunch's own cell for that
+        bunch's kick. If the passage's own measurement were used there,
+        the bunch would be kicked with its own measurement -- zero time
+        from pickup to cavity. Whether that happened depended only on
+        whether the bunch's cell fell on a controller sample.
+        """
+        loop, _ = self._loop(gain=0.5, n_delay=0)
+        loop.measure(self.REFERENCE + 0.2, time=0.0, cell=4, applied=0.0)
+        offsets = self._offsets(loop, 0, 12)
+        np.testing.assert_allclose(offsets, [0.0] * 8 + [-0.1] * 4)
+
     def test_any_bunch_is_a_passage(self):
         """Beam-blind: the record is the station's, whoever passed."""
         loop, _ = self._loop(gain=1.0, n_delay=0)
@@ -229,7 +244,7 @@ class TestStationPhaseLoop(unittest.TestCase):
         np.testing.assert_allclose(errors, [0.1, 0.2])
 
 
-class TestGainSchedule(unittest.TestCase):
+class TestGainSchedule(BLonDTestCase):
     """A piecewise-constant gain table read on the cell clock."""
 
     def _schedule(self, **changes):
@@ -273,7 +288,7 @@ class TestGainSchedule(unittest.TestCase):
         self.assertEqual(schedule.n_entries, 2)
 
 
-class TestScheduledGain(unittest.TestCase):
+class TestScheduledGain(BLonDTestCase):
     """With a schedule the loop's gain is read per cell, not per passage."""
 
     REFERENCE = 0.5
@@ -299,7 +314,8 @@ class TestScheduledGain(unittest.TestCase):
     def test_the_schedule_overrides_the_constant_gain(self):
         schedule = GainSchedule(gains=(0.5, 1.0), cells_per_entry=8)
         loop = self._loop(schedule, gain=0.2)
-        loop.measure(self.REFERENCE + 0.2, time=0.0, cell=0, applied=0.0)
+        # Just before the run: a passage acts from the next sample.
+        loop.measure(self.REFERENCE + 0.2, time=0.0, cell=-1, applied=0.0)
         np.testing.assert_allclose(
             self._offsets(loop, 0, 16), [-0.1] * 8 + [-0.2] * 8
         )
@@ -336,11 +352,12 @@ class TestScheduledGain(unittest.TestCase):
         )
         self.assertIsNone(loop.gain_schedule)
         self.assertEqual(loop.gain_at(1_000), 0.25)
-        loop.measure(self.REFERENCE + 0.4, time=0.0, cell=0, applied=0.0)
+        # Just before the run: a passage acts from the next sample.
+        loop.measure(self.REFERENCE + 0.4, time=0.0, cell=-1, applied=0.0)
         np.testing.assert_allclose(self._offsets(loop, 0, 8), [-0.1] * 8)
 
 
-class TestOffsetProgramme(unittest.TestCase):
+class TestOffsetProgramme(BLonDTestCase):
     """A precomputed RF phase programme, added to whatever the loop says.
 
     The loop is feedback: its output is built from what it measured. The
@@ -419,7 +436,7 @@ class TestOffsetProgramme(unittest.TestCase):
             )
 
 
-class TestIntegral(unittest.TestCase):
+class TestIntegral(BLonDTestCase):
     """The loop's integral term: the DC error the proportional one drags.
 
     A static RF phase offset moves the bunch's fixed point by minus itself,
@@ -455,7 +472,8 @@ class TestIntegral(unittest.TestCase):
         loop = self._loop(gain=0.5)
         self.assertEqual(loop.integral_gain, 0.0)
         self.assertIsNone(loop.integral_gain_schedule)
-        loop.measure(self.REFERENCE + 0.2, time=0.0, cell=0, applied=0.0)
+        # Just before the run: a passage acts from the next sample.
+        loop.measure(self.REFERENCE + 0.2, time=0.0, cell=-1, applied=0.0)
         self.assertEqual(loop.integral, 0.0)
         np.testing.assert_allclose(self._offsets(loop, 0, 8), [-0.1] * 8)
 

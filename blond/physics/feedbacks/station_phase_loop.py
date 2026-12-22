@@ -76,7 +76,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 def wrap_phase(phase: float) -> float:
     """
-    Fold an RF phase into ``(-pi, pi]``.
+    Fold an RF phase into ``[-pi, pi)``.
 
     Parameters
     ----------
@@ -86,7 +86,7 @@ def wrap_phase(phase: float) -> float:
     Returns
     -------
     wrapped
-        The same angle in ``(-pi, pi]``.
+        The same angle in ``[-pi, pi)``: ``pi`` itself maps to ``-pi``.
     """
     return float((phase + np.pi) % (2.0 * np.pi) - np.pi)
 
@@ -319,7 +319,8 @@ class StationPhaseLoop:
         from the newest measurement of this loop's feedback at least this
         many samples old, whichever bunch left it (a record shared with
         other loops contributes only their integral). ``0`` acts from the
-        first sample at or after the passage's cell.
+        first sample after the passage's cell: never at that cell itself,
+        whose offset is the one the measured bunch is kicked with.
     offset_programme
         A precomputed RF phase programme [rad] on the feedback's cell
         clock, added to the loop's own output on every controller sample
@@ -669,7 +670,11 @@ class StationPhaseLoop:
             self._integral_gain != 0.0
             or self._integral_gain_schedule is not None
         )
-        delay_cells = self._n_delay * controller_update_interval
+        # A measurement never acts at its own cell, whatever the latency:
+        # the feedback reads the offset at the bunch's cell for that very
+        # bunch's kick, and a passage cannot be kicked with its own
+        # measurement. With ``n_delay = 0`` it acts from the next sample.
+        delay_cells = max(self._n_delay * controller_update_interval, 1)
         for local in range(n_cells):
             cell = first_cell + local
             if cell % controller_update_interval == 0:
