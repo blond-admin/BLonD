@@ -118,8 +118,9 @@ port correct.
 
 ### 5. Report what did not come across
 
-Some BLonD 2 features have no stable BLonD 3 equivalent yet — beam/cavity
-feedback, the monitor and plot modules, MPI, several matched-distribution
+Some BLonD 2 features have no stable BLonD 3 equivalent yet — the SPS/LHC
+cavity feedbacks (BLonD 3's cavity feedback is a different, IQ-envelope
+model), the monitor and plot modules, MPI, several matched-distribution
 generators. **Port everything portable, then list what was dropped, why, and
 the nearest alternative.** Never silently drop physics: an omitted phase loop
 turns a controlled ramp into a different simulation, and the user must be the

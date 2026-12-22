@@ -50,12 +50,6 @@ blond/                        BLonD beam dynamics software.
 ├──────── line_density/       Helper implementations to fit a line density with `SemiEmpiricMatcher`.
 ├──── cycles/                 Module to manage and describe the ramp of the magnets and other cycles.
 ├────── noise_generators/     Collection of functions to generate noise.
-├──── physics/                Implementations to handle different beam physics processes,
-├────── feedbacks/            Module to manage and describe the longitudinal feedbacks.
-├──────── accelerators/       Feedback implementations for specific accelerators.
-├────────── lhc/              Functions to define the CERN Large Hadron Collider feedback systems.
-├────────── psb/              Functions to define the CERN Proton Synchrotron Booster feedback systems.
-├────────── sps/              Utility functions to define feedbacks for the CERN synchrotrons.
 ├──── simulation/             Experimental extensions to :class:`~blond.core.simulation.simulation.Simulation`.
 ├── generals/                 Function definitions that are useful outside the beam physics context.
 ├──── cupy_/                  Scripts that are useful to work with Cupy.

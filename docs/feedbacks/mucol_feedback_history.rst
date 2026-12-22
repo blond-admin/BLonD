@@ -31,13 +31,15 @@ was carried as a known limitation for that reason. The lesson generalises:
 a bookkeeping term validated only against a linear programme has not been
 validated against its own reference choice at all -- pick a test case with
 curvature, or compare the two candidate forms directly, as
-``test_registration_phase_uses_previous_passage_carrier`` now does.
+``test_phase_refers_to_the_previous_carrier`` now does.
 
 Separating generator and beam frames
 ------------------------------------
 
 The source-split coarse state (see *Signal path of one turn*) is what
-lets ``Psi`` reach exactly the signal that needs it: the beam-sourced
+lets ``Psi`` -- the accumulated grid-vs-carrier phase, ``phi_acc`` /
+``RFCenterSegment.accumulated_phase`` in the code -- reach exactly the
+signal that needs it: the beam-sourced
 component's demodulation/readout closure carries ``Psi``, while the
 design-anchored generator component sees no registration phase at
 readout at all, and the PI regulates the kick-frame sum. This closed

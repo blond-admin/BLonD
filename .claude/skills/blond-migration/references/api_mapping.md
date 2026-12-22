@@ -522,8 +522,8 @@ experimental class without saying so.
 
 | BLonD 2 feature | Status in BLonD 3 |
 |---|---|
-| `llrf/beam_feedback.py` (`BeamFeedback`: phase loop, radial loop, SPS/PSB/LHC variants) | `blond/physics/feedbacks/` has only the base classes; the implementations live in `blond/experimental/physics/feedbacks/beam_feedback.py`. Unstable — offer it, with the warning. RF stations do accept `beam_feedback=` / `cavity_feedback=`. |
-| `llrf/cavity_feedback.py` (`SPSCavityFeedback`, `LHCCavityLoop`, …) | as above; `tests/integration/test_sps_cavity_feedback/` shows how far it has been carried |
+| `llrf/beam_feedback.py` (`BeamFeedback`: phase loop, radial loop, SPS/PSB/LHC variants) | `blond/physics/feedbacks/beam_feedback.py` (`BeamFeedbackBase`) and `blond/physics/feedbacks/accelerators/{lhc,ps,psb,sps}/beam_feedback.py`, tested against BLonD 2 references in `tests/unittests/physics/feedbacks/accelerators/`. RF stations accept `beam_feedback=` / `cavity_feedback=`. |
+| `llrf/cavity_feedback.py` (`SPSCavityFeedback`, `LHCCavityLoop`, …) | **no port of these classes.** The one cavity feedback in BLonD 3 is the IQ envelope model `blond/physics/feedbacks/cavity_feedback.py` (`IQCavityFeedbackCoarseGrid`, written for the muon collider; see `docs/feedbacks/mucol_cavity_feedback.rst`) — a different model, not a translation. Flag the substitution. |
 | `llrf/rf_noise.py`, `rf_modulation.py` | partially: `blond/cycles/noise_generators/`, `EX_13_RFnoise.py`, `blond/interfaces/rf_noise_cpp/`. Check coverage against the legacy script's use. |
 | `monitors/`, `plots/` | replaced by observations + your own plotting (§9) |
 | `utils/mpi_config.py`, `mpi_main_files/` | BLonD 3 distribution is different (`blond/core/backends/mpi_distributed/`). Not a port — a redesign. Flag. |

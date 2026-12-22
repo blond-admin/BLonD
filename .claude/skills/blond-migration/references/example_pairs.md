@@ -17,7 +17,7 @@ technique but not the same machine or study.
 | `EX_05_Wake_impedance.py` (SPS, resonator table, time + freq domain) | `EX_05_Wake_impedance.py` | direct; also `EX_12_Wake_impedance_pooled.py` |
 | `EX_06_Preprocess.py` (`preprocess_ramp`, PSB) | `EX_03_Magnetic_ramp_by_time.py` | `RingOptions` preprocessing → `MagneticCycleByTime(interpolator=...)` |
 | `EX_07_Ions.py` | `EX_17_Ions.py` | direct |
-| `EX_08_Phase_Loop.py` (PSB) | — | **no stable equivalent**; `blond/experimental/physics/feedbacks/beam_feedback.py` |
+| `EX_08_Phase_Loop.py` (PSB) | — | no example script; `blond/physics/feedbacks/accelerators/psb/beam_feedback.py` and its tests |
 | `EX_09_Radial_Loop.py` (PSB) | — | **no stable equivalent** (as above) |
 | `EX_10_Fixed_frequency.py` (ω_rf ≠ h·ω_rev, PSB) | closest: `EX_21_Acceleration_revolution_time.py` | legacy `RFStation(omega_rf=...)` has no direct constructor equivalent — verify carefully |
 | `EX_11_comparison_music_fourier_analytical.py` | closest: `EX_05_Wake_impedance.py` | MuSiC tracking has no BLonD 3 element |

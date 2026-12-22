@@ -115,7 +115,7 @@ Accumulated phase under acceleration
     When the beam accelerates, the RF frequency slips turn to turn, so the
     carried cavity wake winds up the *accumulated* phase
     :math:`\theta(t) = \int \omega(t)\,dt` rather than a fixed
-    :math:`\omega_0 t`. The phase-under-acceleration tests certify exactly this.
+    :math:`\omega_0 t`. The phase-under-acceleration tests check exactly this.
 
 
 Test modules
@@ -242,7 +242,7 @@ first-order truncation would be off by percent rather than by ULPs.
 
 The per-cell and the vectorised coarse step must be *one* spelling. The
 recursion exists twice -- ``_advance_coarse_voltage`` (per cell, the reference)
-and ``_kernel_step_multipliers`` (vectorised, feeding the numba kernel) -- and
+and ``_segment_step_multipliers`` (vectorised, feeding the numba kernel) -- and
 both must be built from the module-level helpers in
 ``blond.physics.feedbacks.cavity_solvers`` (``coarse_step_exponent``,
 ``exponential_voltage_multiplier``, ``exponential_drive_weight``). Two
@@ -257,10 +257,10 @@ the shared functions **bit-for-bit**, not to within a tolerance.
     The per-cell exact update equals ``v * exponential_voltage_multiplier(L)
     + drive * exponential_drive_weight(L)`` exactly (``assertEqual``, no
     tolerance).
-``test_kernel_multipliers_match_the_per_cell_step``
+``test_segment_multipliers_match_the_per_cell_step``
     The invariant the numba-vs-Python bit-identity pin rests on: over three
     step sizes (``2 pi``, ``0.5 pi``, ``1e-6``, one subtest per cell),
-    ``_kernel_step_multipliers`` returns exactly the per-cell multiplier and
+    ``_segment_step_multipliers`` returns exactly the per-cell multiplier and
     drive weight.
 ``test_drive_weight_guards_the_scalar_zero_step_only``
     The removable singularity of ``W = (e^L - 1) / L`` is guarded only where
@@ -2351,7 +2351,7 @@ meet are pinned.
 ``TestClosedLoopRobinsonStability``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Closed-loop (Robinson-style) certification that the *driven* feedback is stable
+Closed-loop (Robinson-style) check that the *driven* feedback is stable
 over many synchrotron periods, not merely that two induced-voltage models
 agree. What it pins is that the cavity detuning **sign** still reaches the
 coherent dipole: the nominal (stabilising) sign damps hard while the flipped
@@ -2376,7 +2376,7 @@ time (see the module docstring).
     damps below ``-3e-3`` per turn and net-decays.
 ``test_detuning_sign_changes_the_damping_rate``
     Flipping the detuning sign costs at least ``3e-3`` per turn of damping --
-    the certification is sensitive to loop stability, not vacuous. Replaces
+    the check is sensitive to loop stability, not vacuous. Replaces
     ``test_perturbed_dipole_grows`` and
     ``test_perturbed_grows_measurably_more_than_nominal``, which asserted that
     the perturbed dipole GROWS; that was retired on 2026-09-02 because the
@@ -2476,6 +2476,55 @@ feedback kernel to compare against. What is pinned is the closed loop
     current, the coarse antenna voltage and the beam-induced antenna
     voltage): each must agree between the backends to below ``TOLERANCE``.
 
+
+Modules and classes not yet described here
+------------------------------------------
+
+The inventory above predates these; each line is the module's or class's
+own docstring, and the test files are the reference for the details.
+
+``mucol/test_feedforward_table.py`` -- the whole-run feedforward tables
+    ``TestFeedforwardTable`` (the table: entries on the cell clock, nothing
+    outside them), ``TestDriveFeedforwardInTheKernels`` (the drive-side
+    term in both compiled laws), ``TestDriveFeedforwardInTheControllers``
+    (the Python twins take the same term), ``TestFeedbackReadsItsTablesOnTheCellClock``
+    (the feedback expands the tables; the clock runs across spans),
+    ``TestWhatALearnerReadsBack`` (where the grid sits on the clock, and
+    the error). 23 tests.
+``mucol/test_klystron_pole.py`` -- the klystron pole of both controllers
+    ``TestKlystronTimeConstantFromBandwidth``, ``TestTheControllersCarryThePole``
+    (off by default), ``TestTheCavitySeesTheKlystronOutput``,
+    ``TestThePoleInTheClosedLoop`` (both paths, across spans). 12 tests.
+``mucol/test_beam_loading_feedforward.py`` -- the reference-side beam-loading feedforward
+    ``TestFeedforwardEntersTheReference`` (the per-cell term is added to the
+    setpoint), ``TestFeedforwardMakesTheLoopBlindToTheBeam``. 6 tests.
+``test_envelope_inputs_kernel.py`` -- the compiled per-cell frame rotations
+    ``TestUnitPhasors``: ``exp(sign * i * phase)``, exactly ``1 + 0j`` at a
+    zero phase. 3 tests.
+``mucol/test_coarse_grid_coverage.py`` -- every cell of the coarse antenna grids is written on every passage
+    ``TestEveryAntennaCellIsWrittenEachPassage``. 2 tests.
+``test_station_phase_loop.py`` -- classes beyond ``TestStationPhaseLoop``
+    ``TestGainSchedule`` and ``TestScheduledGain`` (gains read off the cell
+    clock), ``TestOffsetProgramme`` (a phase programme added to the loop's
+    output), ``TestIntegral`` (the integral term). ``TestStationPhaseLoop``
+    also pins that a loop never acts at its own measurement's cell and
+    that loops sharing a record keep each delay on their own clock.
+``test_fine_grid_initialization.py`` -- ``TestFineGridInitialization``
+    The fine-grid seed is propagated to the window start (see below).
+``mucol/test_pi_feedback_full_tracking.py`` -- classes added after this inventory
+    ``TestPhaseLoopMeasuresTheBunchItKicks`` (the bunch cell is the charged
+    forward cell; escaped particles do not move the centroid),
+    ``TestRfFrequencyOffsetIsFlagged``, and in
+    ``TestPhaseStepKeepsTheBeamInducedFieldInPlace`` a ``phi_rf_design``
+    step besides the ``phi_rf_loop`` one.
+
+Further classes inside described modules -- ``TestDirectionalAntiWindup``,
+``TestPerSegmentCoarseStep``, ``TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace``,
+``TestReadoutPhaseReference``, ``TestGridIsConcatenatedOncePerGeneration``,
+``TestFeedbackHistogramsItsOwnProfile``, most of
+``test_generator_current_p_controller.py`` and the reflected-power tests of
+``test_generator_current_pi_feedback.py`` -- are documented only in their
+docstrings.
 
 Shared feedback-machinery tests
 -------------------------------
@@ -3209,7 +3258,7 @@ The loop's own arithmetic, without a feedback: passages are recorded
 through ``measure`` and the output sampled through ``offsets_for_n_coarse_cells``
 at a controller update interval of four cells.
 
-``test_attaches_to_its_station_once``
+``test_attaches_to_its_feedback_once``
     Construction sets the station's ``phase_loop``; a second loop on the
     same station raises ``ValueError``.
 ``test_negative_latency_is_refused``
@@ -3559,7 +3608,7 @@ Attach-time harmonic-slot validation
 ``TestAttachCavityFeedbackIndexValidation``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-(``tests/unittests/physics/test_cavities.py``) The attach-time half of the
+(``tests/unittests/physics/test_rf_station.py``) The attach-time half of the
 slot agreement whose run-start half is
 ``TestHarmonicSlotAgreementIsEnforcedAtRunStart`` above. The station applies
 each feedback's corrections at its LIST slot while a feedback computes them

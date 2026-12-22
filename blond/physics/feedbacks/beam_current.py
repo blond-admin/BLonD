@@ -174,7 +174,7 @@ def rf_beam_current(
         \left( \begin{matrix} I_{rf,i} \\
         Q_{rf,i} \end{matrix} \right)
         = 2 Q_i \left( \begin{matrix} \cos(\omega_c t_i) \\
-        \sin(\omega_c t_i)\end{matrix} \right) \, ,
+        -\sin(\omega_c t_i)\end{matrix} \right) \, ,
 
     where :math:`t_i` are the time coordinates of the beam profile. The
     factor 2 is the single-sideband demodulation convention: it recovers
