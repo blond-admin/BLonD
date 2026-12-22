@@ -21,6 +21,7 @@ from blond import (
     Simulation,
     SingleHarmonicRFStation,
     WakeField,
+    mu_minus,
     mu_plus,
     uranium_29,
 )
@@ -36,6 +37,7 @@ from blond.physics.impedances.solvers import (
     InductiveImpedance,
     InductiveImpedanceSolver,
     MultiPassResonatorSolver,
+    MultiPoleSparseSolve,
     PeriodicFreqSolver,
     SingleTurnResonatorConvolutionSolver,
     TimeDomainFftSolver,
@@ -48,6 +50,35 @@ from blond.physics.profiles import (
 )
 from blond.testing.backend_testing import BLonDTestCase, multi_backend_testcase
 from blond.testing.helpers import enforce_64_bit_backend
+
+
+def _set_mock_beam_charge(
+    beam, charge: float = 1.0, is_counter_rotating: bool = False
+) -> None:
+    """
+    Configure charge and direction consistently on a ``Mock`` beam.
+
+    The solvers read the direction-signed charge
+    (:meth:`~blond.core.beam.base.BeamBaseClass.signed_charge_with_direction`,
+    ``charge * -1`` for a counter-rotating beam) on the source side, so a mock
+    beam must expose it alongside the raw ``particle_type.charge``. Configured
+    as a plain ``return_value`` (deepcopy-safe); call this helper again after
+    changing charge or direction on a (copied) mock.
+
+    Parameters
+    ----------
+    beam
+        ``Mock(BeamBaseClass)`` instance to configure.
+    charge
+        Particle charge in units of the elementary charge.
+    is_counter_rotating
+        Whether the beam circulates against the ring direction.
+    """
+    beam.particle_type.charge = charge
+    beam.is_counter_rotating = is_counter_rotating
+    beam.signed_charge_with_direction.return_value = (
+        charge * -1 if is_counter_rotating else charge
+    )
 
 
 class TestTimeDomainFftSolver(BLonDTestCase):
@@ -95,7 +126,7 @@ class TestTimeDomainFftSolver(BLonDTestCase):
         self.beam = Mock(BeamBaseClass)
 
         self.beam.intensity = int(1e9)
-        self.beam.particle_type.charge = 1
+        _set_mock_beam_charge(self.beam)
         self.beam.n_macroparticles_partial.return_value = int(1e3)
         self.beam.ratio = (
             self.beam.intensity / self.beam.n_macroparticles_partial()
@@ -282,7 +313,7 @@ class TestInductiveImpedanceSolver(BLonDTestCase):
         beam.reference = Mock(ReferenceCoordinates)
         beam.intensity = 1e12
         beam.n_macroparticles_partial.return_value = 128
-        beam.particle_type.charge = 1
+        _set_mock_beam_charge(beam)
         beam.ratio = 1
 
         beam.reference.velocity = 123
@@ -496,7 +527,7 @@ class TestPeriodicFreqSolver(BLonDTestCase):
         self.periodic_freq_solver._parent_wakefield.profile.hist_y_to_density_factor = (
             1 / beam.n_macroparticles_partial.return_value
         )
-        beam.particle_type.charge = 1
+        _set_mock_beam_charge(beam)
         beam.ratio = 1e5
         induced_voltage = self.periodic_freq_solver.calc_induced_voltage(
             beam=beam,
@@ -557,7 +588,7 @@ class TestPeriodicFreqSolver(BLonDTestCase):
         beam.reference = Mock(ReferenceCoordinates)
         beam.reference.velocity = 3e8  # revolution period = 1 s
         beam.intensity = 1e12
-        beam.particle_type.charge = 1
+        _set_mock_beam_charge(beam)
 
         solver = PeriodicFreqSolver(t_periodicity=1.0)
         solver._parent_wakefield = parent_wakefield
@@ -718,7 +749,7 @@ class TestAnalyticSingleTurnResonatorSolver(BLonDTestCase):
         self.beam = Mock(BeamBaseClass)
 
         self.beam.intensity = int(1e9)
-        self.beam.particle_type.charge = 1
+        _set_mock_beam_charge(self.beam)
         self.beam.n_macroparticles_partial.return_value = int(1e3)
 
         self.parent_wakefield = Mock(WakeField)
@@ -1002,7 +1033,7 @@ class TestAnalyticSingleTurnResonatorSolver(BLonDTestCase):
     def test__update_potential_sources_result_values(self):
         beam = Mock(BeamBaseClass)
         beam.intensity = int(1e2)
-        beam.particle_type.charge = 1
+        _set_mock_beam_charge(beam)
         beam.n_macroparticles_partial.return_value = int(1e2)
         self.single_turn_resonator_convolution_solver._parent_wakefield.profile.hist_y_to_density_factor = (
             1 / beam.n_macroparticles_partial()
@@ -1108,7 +1139,7 @@ class TestAnalyticSingleTurnResonatorSolver(BLonDTestCase):
 
         beam = Mock(BeamBaseClass)
         beam.intensity = int(1e3)
-        beam.particle_type.charge = 1 / e
+        _set_mock_beam_charge(beam, charge=1 / e)
         beam.n_macroparticles_partial.return_value = int(1e3)
         # intensity == n_macroparticles, integrated bunch is 1 --> all normalized to 1C
 
@@ -1133,7 +1164,7 @@ class TestAnalyticSingleTurnResonatorSolver(BLonDTestCase):
     def test_calc_induced_voltage(self):
         beam = Mock(BeamBaseClass)
         beam.intensity = int(1e9)
-        beam.particle_type.charge = 1
+        _set_mock_beam_charge(beam)
         beam.n_macroparticles_partial.return_value = int(1e3)
         initial = (
             self.single_turn_resonator_convolution_solver.calc_induced_voltage(
@@ -1207,7 +1238,10 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
             shunt_impedances=np.array([1, 2, 3]),
             center_frequencies=np.array([500e6, 750e6, 1.5e9]),
             quality_factors=np.array([10e3, 10e3, 10e3]),
-            shunt_impedances_counter_rotating=np.array([-1, -2, -3]),
+            # R_CR = +R: the counter-rotating witness experiences the
+            # inverted wake (witness-direction sign is part of the
+            # parameter; an asymmetric fundamental mode has R_CR = -R).
+            shunt_impedances_counter_rotating=np.array([1, 2, 3]),
         )
         self.multi_pass_resonator_solver = MultiPassResonatorSolver()
         self.hist_step, self.hist_x = (
@@ -1247,10 +1281,9 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
         self.beam.reference = Mock(ReferenceCoordinates)
 
         self.beam.intensity = int(1e2)
-        self.beam.particle_type.charge = 1
+        _set_mock_beam_charge(self.beam)
         self.beam.n_macroparticles_partial.return_value = int(1e2)
         self.beam.reference.time = 0
-        self.beam.is_counter_rotating = False
 
     def test_info_string_with_RF_station(self):
         shc = SingleHarmonicRFStation(
@@ -2002,7 +2035,7 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
             parent_wakefield=self.multi_pass_resonator_solver._parent_wakefield,
         )
         beam = deepcopy(self.beam)
-        beam.is_counter_rotating = False
+        _set_mock_beam_charge(beam, is_counter_rotating=False)
         ind_volt_corot = local_res_corot.calc_induced_voltage(beam=beam)
 
         assert len(ind_volt_corot) == len(
@@ -2015,7 +2048,7 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
             parent_wakefield=self.multi_pass_resonator_solver._parent_wakefield,
         )
         beam = deepcopy(self.beam)
-        beam.is_counter_rotating = True
+        _set_mock_beam_charge(beam, is_counter_rotating=True)
         ind_volt_corot = local_res_counterrot.calc_induced_voltage(beam=beam)
         np.testing.assert_allclose(
             copy_to_cpu(ind_volt_corot), copy_to_cpu(ind_volt_corot)
@@ -2027,12 +2060,12 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
         # avoid interference from current profile
         local_res_counterrot_corot = deepcopy(local_res_counterrot)
         local_res_counterrot_counterrot = deepcopy(local_res_counterrot)
-        beam.is_counter_rotating = False
+        _set_mock_beam_charge(beam, is_counter_rotating=False)
         beam.reference.time += np.finfo(float).eps
         counterrot_corot_ind_volt = (
             local_res_counterrot_corot.calc_induced_voltage(beam)
         )
-        beam.is_counter_rotating = True
+        _set_mock_beam_charge(beam, is_counter_rotating=True)
         counterrot_counterrot_ind_volt = (
             local_res_counterrot_counterrot.calc_induced_voltage(beam)
         )
@@ -2041,7 +2074,10 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
             copy_to_cpu(counterrot_corot_ind_volt),
             copy_to_cpu(-counterrot_counterrot_ind_volt),
         )
-        # should be inverted as all shunt impedances are inverted
+        # Inverted between the two witness directions: the fixture has
+        # R_CR = +R, i.e. the cross-direction witness experiences the
+        # inverted wake (an asymmetric fundamental mode would be
+        # R_CR = -R).
 
     @pytest.mark.backend_mutation
     def test_calc_induced_voltage_counter_rotation_opposite_charge(self):
@@ -2055,8 +2091,7 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
             parent_wakefield=self.multi_pass_resonator_solver._parent_wakefield,
         )
         beam = deepcopy(self.beam)
-        beam.particle_type.charge = -1
-        beam.is_counter_rotating = True
+        _set_mock_beam_charge(beam, charge=-1, is_counter_rotating=True)
         ind_volt_corot = local_res_counterrot.calc_induced_voltage(beam=beam)
         np.testing.assert_allclose(
             copy_to_cpu(ind_volt_corot), copy_to_cpu(ind_volt_corot)
@@ -2068,7 +2103,7 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
         # avoid interference from current profile
         local_res_counterrot_corot = deepcopy(local_res_counterrot)
         local_res_counterrot_counterrot = deepcopy(local_res_counterrot)
-        beam.is_counter_rotating = False
+        _set_mock_beam_charge(beam, charge=-1, is_counter_rotating=False)
         beam.reference.time += np.finfo(float).eps
         beam.read_partial_dt.return_value = backend.linspace(
             local_res_counterrot._parent_wakefield.profile.hist_x[0],
@@ -2096,8 +2131,7 @@ class TestMultiPassResonatorSolver(BLonDTestCase):
         beam_corot_dt = beam_corot.read_partial_dt()
         beam_corot_dE = beam_corot.dE
 
-        beam.is_counter_rotating = True
-        beam.particle_type.charge = 1
+        _set_mock_beam_charge(beam, charge=1, is_counter_rotating=True)
         counterrot_counterrot_ind_volt = (
             local_res_counterrot_counterrot.calc_induced_voltage(beam)
         )
@@ -3328,6 +3362,257 @@ beam_profile = np.array(
 )
 
 
+class TestCounterRotatingBeamKickSymmetry(BLonDTestCase):
+    """
+    Sign convention of the wakes of counter-rotating beams.
+
+    A beam drives a resonator with its direction-signed charge (charge x
+    direction) and is kicked with the same signed charge, so every beam is
+    decelerated by its own wake. The wake between opposite directions is set
+    by ``shunt_impedances_counter_rotating``:
+
+    ==============================  ==========  ==========
+    beams (co- / counter-rotating)  ``+R``      ``-R``
+    ==============================  ==========  ==========
+    mu+ / mu+ (same charge)         add up      cancel
+    mu+ / mu- (opposite charge)     cancel      add up
+    ==============================  ==========  ==========
+
+    These tests drive the full production path with real ``Beam`` objects,
+    unlike the mock-driven counter-rotation tests above.
+    """
+
+    R_OVER_Q = 518.0
+    Q_L = 1.29e4
+    R = R_OVER_Q * Q_L
+    T_RF = 1.0e-9
+    INTENSITY = 2.7e12
+    N_MACRO = 64
+    DELTA_T = 2 * T_RF  # time between the passages of two beams
+    MULTI_TURN_SOLVERS = (MultiPassResonatorSolver, MultiPoleSparseSolve)
+
+    def _profile_and_center(self) -> tuple[StaticProfile, float]:
+        """
+        A mid-window Gaussian bunch profile.
+
+        Returns
+        -------
+        profile
+            Static profile holding the bunch.
+        t0
+            Bunch-center time within the profile window.
+        """
+        profile = StaticProfile.from_rad(
+            np.pi * 1.5, np.pi * 4.5, 1024, self.T_RF
+        )
+        t = copy_to_cpu(profile.hist_x)
+        t0 = t[0] + 0.5 * (t[-1] - t[0])
+        hist_y = np.exp(-0.5 * ((t - t0) / (0.02 * self.T_RF)) ** 2)
+        hist_y[:5] = 0.0
+        hist_y[-5:] = 0.0
+        profile.hist_y[:] = backend.array(hist_y, dtype=backend.float)
+        profile.hist_y_to_density_factor = 1.0 / np.sum(hist_y)
+        profile.active = False  # frozen histogram: identical drive everywhere
+        return profile, t0
+
+    def _beam(self, particle_type, is_counter_rotating: bool) -> Beam:
+        """
+        A beam with macroparticles sitting on the bunch profile.
+
+        Parameters
+        ----------
+        particle_type
+            Particle type of the beam.
+        is_counter_rotating
+            Whether the beam circulates against the ring direction.
+
+        Returns
+        -------
+        Beam
+            The prepared beam.
+        """
+        _, t0 = self._profile_and_center()
+        beam = Beam(
+            intensity=self.INTENSITY,
+            particle_type=particle_type,
+            is_counter_rotating=is_counter_rotating,
+        )
+        dt = np.linspace(
+            t0 - 0.05 * self.T_RF, t0 + 0.05 * self.T_RF, self.N_MACRO
+        )
+        beam.setup_beam(dt=dt, dE=np.zeros(self.N_MACRO))
+        return beam
+
+    def _wakefield(
+        self, solver_type, shunt_counter_rotating: float | None
+    ) -> WakeField:
+        """
+        A single-resonator wakefield on the frozen bunch profile.
+
+        Parameters
+        ----------
+        solver_type
+            Class of the wakefield solver.
+        shunt_counter_rotating
+            Counter-rotating shunt impedance of the resonator; ``None``
+            leaves it unset.
+
+        Returns
+        -------
+        WakeField
+            The wakefield, ready for ``_track``.
+        """
+        profile, _ = self._profile_and_center()
+        return WakeField.headless(
+            beam=self._beam(mu_plus, False),
+            sources=(
+                Resonators(
+                    shunt_impedances=self.R,
+                    center_frequencies=1.0 / self.T_RF,
+                    quality_factors=self.Q_L,
+                    shunt_impedances_counter_rotating=shunt_counter_rotating,
+                ),
+            ),
+            solver=solver_type(),
+            profile=profile,
+        )
+
+    def _two_beam_voltage(
+        self, solver_type, particle_type, shunt_counter_rotating: float | None
+    ):
+        """
+        Voltage of a co-rotating mu+ beam and a later counter-rotating beam.
+
+        Parameters
+        ----------
+        solver_type
+            Class of the wakefield solver.
+        particle_type
+            Particle type of the counter-rotating beam.
+        shunt_counter_rotating
+            Counter-rotating shunt impedance of the resonator.
+
+        Returns
+        -------
+        v_single
+            Induced voltage behind the bunch at the passage of the mu+ beam.
+        v_both
+            Induced voltage behind the bunch at the passage of the
+            counter-rotating beam, ``DELTA_T`` later.
+        """
+        profile, t0 = self._profile_and_center()
+        behind_bunch = copy_to_cpu(profile.hist_x) > t0 + 0.15 * self.T_RF
+
+        wakefield = self._wakefield(solver_type, shunt_counter_rotating)
+        wakefield._track(self._beam(mu_plus, False))
+        v_single = np.array(copy_to_cpu(wakefield.induced_voltage))
+
+        beam = self._beam(particle_type, True)
+        beam.reference.time += self.DELTA_T
+        wakefield._track(beam)
+        v_both = np.array(copy_to_cpu(wakefield.induced_voltage))
+        return v_single[behind_bunch], v_both[behind_bunch]
+
+    def _assert_two_beam_voltage(
+        self, particle_type, shunt_counter_rotating: float, factor: float
+    ) -> None:
+        """
+        Assert ``v_both = factor * v_single`` for both multi-turn solvers.
+
+        Parameters
+        ----------
+        particle_type
+            Particle type of the counter-rotating beam.
+        shunt_counter_rotating
+            Counter-rotating shunt impedance of the resonator.
+        factor
+            Expected voltage relative to the one of the mu+ beam alone.
+        """
+        for solver_type in self.MULTI_TURN_SOLVERS:
+            with self.subTest(
+                solver=solver_type.__name__, charge=particle_type.charge
+            ):
+                v_single, v_both = self._two_beam_voltage(
+                    solver_type, particle_type, shunt_counter_rotating
+                )
+                scale = float(np.max(np.abs(v_single)))
+                self.assertGreater(scale, 0.0)
+                np.testing.assert_allclose(
+                    v_both, factor * v_single, rtol=0, atol=1e-6 * scale
+                )
+
+    def _decay(self) -> float:
+        """Remaining part of the first beam's wake after ``DELTA_T``."""
+        return float(np.exp(-np.pi * self.DELTA_T / (self.T_RF * self.Q_L)))
+
+    def test_self_kick_decelerates_every_particle(self):
+        """
+        Every beam is decelerated by its own wake, by the same amount.
+
+        The bunch is much shorter than a quarter RF period, so the wake is
+        decelerating over its whole length. ``R_CR`` plays no role for a
+        single beam; it is left unset where the solver allows it.
+        """
+        for solver_type, shunt_counter_rotating in (
+            (TimeDomainFftSolver, None),
+            (SingleTurnResonatorConvolutionSolver, None),
+            (MultiPassResonatorSolver, None),
+            (MultiPoleSparseSolve, self.R),
+        ):
+            de_first = None
+            for particle_type, is_cr in (
+                (mu_plus, False),
+                (mu_minus, True),
+                (mu_minus, False),
+                (mu_plus, True),
+            ):
+                with self.subTest(
+                    solver=solver_type.__name__,
+                    charge=particle_type.charge,
+                    is_cr=is_cr,
+                ):
+                    beam = self._beam(particle_type, is_cr)
+                    self._wakefield(
+                        solver_type, shunt_counter_rotating
+                    )._track(beam)
+                    de = beam.dE.copy_as_numpy()
+                    if de_first is None:
+                        de_first = de
+                    self.assertLess(float(np.max(de)), 0.0)
+                    np.testing.assert_array_equal(de, de_first)
+
+    def test_two_beams_add_up(self):
+        """
+        Two beams add up: opposite charge with ``-R``, same charge with ``+R``.
+
+        The voltage has the sign of the counter-rotating beam's signed
+        charge.
+        """
+        build_up = 1.0 + self._decay()
+        self._assert_two_beam_voltage(mu_minus, -self.R, factor=build_up)
+        self._assert_two_beam_voltage(mu_plus, +self.R, factor=-build_up)
+
+    def test_two_beams_cancel(self):
+        """
+        Two beams cancel: opposite charge with ``+R``, same charge with ``-R``.
+
+        Only the decay of the first beam's wake until the second passage is
+        left.
+        """
+        remainder = 1.0 - self._decay()
+        self._assert_two_beam_voltage(mu_minus, +self.R, factor=remainder)
+        self._assert_two_beam_voltage(mu_plus, -self.R, factor=-remainder)
+
+    def test_two_beams_without_counter_rotating_shunt_raise(self):
+        """Both multi-turn solvers refuse two directions with unset ``R_CR``."""
+        for solver_type in self.MULTI_TURN_SOLVERS:
+            with self.subTest(solver=solver_type.__name__):
+                with self.assertRaisesRegex(
+                    RuntimeError, "shunt_impedances_counter_rotating"
+                ):
+                    self._two_beam_voltage(solver_type, mu_minus, None)
+
+
 class TestHeadlessSolvers(BLonDTestCase):
     def test_comp(self):
         t_rf = 7.706144104735e-10
@@ -3352,6 +3637,8 @@ class TestHeadlessSolvers(BLonDTestCase):
             beam.intensity / beam.n_macroparticles_partial.return_value
         )
         beam.particle_type = mu_plus
+        beam.is_counter_rotating = False
+        beam.signed_charge_with_direction.return_value = mu_plus.charge
 
         wf_td = WakeField.headless(
             sources=(

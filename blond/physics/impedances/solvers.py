@@ -768,7 +768,12 @@ class SingleTurnResonatorConvolutionSolver(WakeFieldSolver):
         if self._wake_function_vals_needs_update:
             self._update_potential_sources()
 
-        _charge_per_macroparticle = (-1 * beam.particle_type.charge * e) * (
+        # Direction-signed charge: a counter-rotating beam's gap current has
+        # the same sign as the co-rotating one; plain particle charge for
+        # co-rotating beams (see WakeField._track kick convention).
+        _charge_per_macroparticle = (
+            -1 * beam.signed_charge_with_direction() * e
+        ) * (
             beam.intensity
             * self._parent_wakefield.profile.hist_y_to_density_factor
         )
@@ -1093,13 +1098,22 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         """
         self._update_potential_sources(beam)
 
-        _charge_per_macroparticle = (-1 * beam.particle_type.charge * e) * (
-            beam.intensity
-            * self._parent_wakefield.profile.hist_y_to_density_factor
+        # Direction-signed charge: the deposited (persisted) gap current of a
+        # counter-rotating beam has the same sign as the co-rotating one
+        # (for an asymmetric mode, R_CR = -R, the loading of
+        # both beams then adds constructively) and each beam's self-wake
+        # decelerates it. Direction-dependent mode geometry beyond this
+        # universal factor is carried per mode by
+        # ``shunt_impedances_counter_rotating`` (the co/counter wake
+        # selection below; the parameter is the shunt the counter-rotating
+        # witness experiences, its direction sign included -- the sign is a
+        # property of the mode's field symmetry, an *asymmetric*
+        # mode has R_CR = -R). Plain particle charge for co-rotating
+        # beams.
+        _factor = self._hist_y_to_intensity_factor(
+            beam=beam, profile=self._parent_wakefield.profile
         )
-        self._past_charge_per_macroparticle.appendleft(
-            _charge_per_macroparticle
-        )
+        self._past_charge_per_macroparticle.appendleft(_factor)
 
         wake_sum = backend.zeros_like(
             self._past_profiles[0], dtype=backend.float
@@ -1312,10 +1326,11 @@ class MultiPoleSparseSolve(WakeFieldSolver):
         self._voltage: NumpyArray | CupyArray | None = None
         self.last_reference_time: float | None = None
 
-        self._charge_per_macroparticle: float | None = None  # in Coulomb
-
         # counter rotation feature for muon collider
         self._counterrotating_pole_signs: NumpyArray | CupyArray | None = None
+        # Whether any contributing source left its counter-rotating shunt
+        # (R_CR) unset. Set once the sources are finalized.
+        self._any_source_missing_shunt_cr: bool = False
 
     def on_wakefield_init_simulation(
         self, simulation: Simulation, parent_wakefield: WakeField
@@ -1350,14 +1365,28 @@ class MultiPoleSparseSolve(WakeFieldSolver):
         residues = []
         counter_rotation_pole_flip = []
         assert self._parent_wakefield is not None
+        any_source_missing_shunt_cr = False
         for source in self._parent_wakefield.sources:
             vector_source: SupportsVectorFittedModel = source
 
             poles_, residues_, cr_signs_ = vector_source.get_vectorfit()
 
+            # A source with no counter-rotating shunt (R_CR) reports its cross
+            # sign as the +1 default (asymmetric fundamental mode); record it
+            # so calc_induced_voltage can refuse a counter-rotating beam
+            # rather than apply that silent default. A source that does not
+            # participate in the R_CR convention at all is treated the same
+            # (its cross sign is likewise undefined for counter-rotation).
+            if isinstance(source, Resonators):
+                shunt_cr = source._shunt_impedances_counter_rotating
+                if shunt_cr is None:
+                    any_source_missing_shunt_cr = True
+
             poles.extend(poles_)
             residues.extend(residues_)
             counter_rotation_pole_flip.extend(cr_signs_)
+
+        self._any_source_missing_shunt_cr = any_source_missing_shunt_cr
 
         self._poles = backend.array(poles, dtype=complex)
         self._residues = backend.array(residues, dtype=complex)
@@ -1438,11 +1467,27 @@ class MultiPoleSparseSolve(WakeFieldSolver):
             self._states[-1] -= complex(passed_time)
             assert self._states[-1].real <= profile_dts[0]
 
-        self._charge_per_macroparticle = (
-            -(1 * beam.particle_type.charge * e)
-            * beam.intensity
-            * self._parent_wakefield.profile.hist_y_to_density_factor
+        # Direction-signed charge, consistent with MultiPassResonatorSolver:
+        # the injected gap current of a counter-rotating beam has the same
+        # sign as the co-rotating one; per-pole direction geometry is carried
+        # by ``counterrotating_pole_signs`` in the kernel.
+        _factor = self._hist_y_to_intensity_factor(
+            beam=beam, profile=self._parent_wakefield.profile
         )
+
+        # Fail fast on a counter-rotating beam whose sources never defined
+        # their counter-rotating shunt (R_CR). This mirrors the RuntimeError
+        # MultiPassResonatorSolver raises for the same misconfiguration.
+
+        if beam.is_counter_rotating and self._any_source_missing_shunt_cr:
+            raise RuntimeError(
+                "shunt_impedances_counter_rotating (R_CR) needs to be set on "
+                "every source before tracking a counter-rotating beam through "
+                "MultiPoleSparseSolve. Leaving it unset silently defaults the "
+                "counter-rotating cross-coupling sign to +1 (an asymmetric "
+                "fundamental mode), which is the sign-opposite of the "
+                "symmetric-mode (R_CR = +R) case."
+            )
 
         backend.specials.wake_from_pole_residue(
             profile=profile_hist_y,
@@ -1455,7 +1500,7 @@ class MultiPoleSparseSolve(WakeFieldSolver):
             voltage=self._voltage,
             voltage_threaded=self._voltage_threaded,
             update_on_bin=self._update_on_bin,
-            factor=self._charge_per_macroparticle,
+            factor=_factor,
         )
         self.last_reference_time = copy(beam.reference.time)
         return self._voltage
