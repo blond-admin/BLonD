@@ -624,7 +624,7 @@ class TestDynamicProfile(BLonDTestCase):
                     )
 
 
-class TestProfileWindowFitsInSpan(unittest.TestCase):
+class TestProfileWindowFitsInSpan(BLonDTestCase):
     """
     The single profile-window-vs-span guard on ProfileBaseClass.
 
@@ -785,7 +785,7 @@ class TestProfileWindowFitsInSpan(unittest.TestCase):
             self.profile.check_fits_in_span(1.001 * self.profile.hist_step)
 
 
-class TestProfileCapturesWholeBeam(unittest.TestCase):
+class TestProfileCapturesWholeBeam(BLonDTestCase):
     """
     The profile warns when its window does not hold the whole beam.
 
@@ -867,6 +867,24 @@ class TestProfileCapturesWholeBeam(unittest.TestCase):
             self.profile._track(beam)
             other._track(beam)
         self.assertEqual(2, len(self._capture_warnings(caught)))
+
+    def test_check_runs_on_power_of_two_passages(self):
+        """The capture check reads the device on passages 1, 2, 4, 8, ...
+
+        Every check brings the histogram sum to the host, so it must not
+        run on every passage. A beam that leaves the window at passage 3
+        is reported at passage 4, the next checked one.
+        """
+        inside = self._beam([0.1, 0.5, 0.9])
+        outside = self._beam([0.1, 0.5, 5.0])
+        reported_at = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for passage in range(1, 9):
+                self.profile._track(inside if passage < 3 else outside)
+                if self._capture_warnings(caught) and not reported_at:
+                    reported_at.append(passage)
+        self.assertEqual(reported_at, [4])
 
     def test_empty_beam_does_not_warn(self):
         """
