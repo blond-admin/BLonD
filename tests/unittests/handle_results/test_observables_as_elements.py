@@ -10,9 +10,6 @@ from blond import (
     StaticProfile,
     WakeField,
 )
-from blond.core.backends.mpi_distributed.callables import (
-    phase_space_moments,
-)
 from blond.core.backends.mpi_distributed.distributed_array import (
     DistributedArray,
 )
@@ -268,14 +265,14 @@ class TestBunchObservationMetaParams(BLonDTestCase):
 
 class TestBunchObservationMetaParamsStatistics(BLonDTestCase):
     """
-    One passage's statistics come from one set of phase-space sums.
+    The recorded statistics are the beam's own.
 
-    Means, RMS sizes and emittance are recorded from a single
-    :func:`~blond.core.backends.mpi_distributed.callables.phase_space_moments`
-    per passage, not from a separate pass over the particles per value.
+    Means and RMS sizes come from the beam's coordinate arrays and the
+    emittance from the beam, so they carry the precision of those
+    reductions and need no kernel of their own.
     """
 
-    def test_records_the_moments_of_one_set_of_sums(self):
+    def test_records_the_statistics_of_the_beam(self):
         observation = BunchObservationMetaParams(
             each_turn_i=1,
             folder=callers_relative_path("results/", stacklevel=1),
@@ -287,34 +284,25 @@ class TestBunchObservationMetaParamsStatistics(BLonDTestCase):
             simulation=simulation, beam=beam, n_turns=1
         )
 
-        rng = np.random.default_rng(5)
         passing = Mock(BeamBaseClass)
         passing.reference = Mock(ReferenceCoordinates)
         passing.reference.total_energy = 11.0
         passing.intensity = 2.0e12
-        passing._dt = DistributedArray(
-            rng.normal(2.0e-9, 3.0e-11, 1000).astype(float)
-        )
-        passing._dE = DistributedArray(rng.normal(0.0, 2.0e6, 1000))
-        # Any separate per-statistic pass is refused.
-        for array in (passing._dt, passing._dE):
-            array.mean = Mock(side_effect=AssertionError("separate mean"))
-            array.std = Mock(side_effect=AssertionError("separate std"))
+        passing._dt = Mock(DistributedArray, global_size=4)
+        passing._dt.mean.return_value = 1.0
+        passing._dt.std.return_value = 2.0
+        passing._dE = Mock(DistributedArray, global_size=4)
+        passing._dE.mean.return_value = 3.0
+        passing._dE.std.return_value = 4.0
+        passing.rms_emittance = 5.0
 
         observation.track(passing)
 
-        # A second, separate evaluation: a threaded backend may combine its
-        # partial sums in another order, so equal to rounding, not bits.
-        # (``sigma_dt`` carries the <dt^2> - <dt>^2 cancellation.)
-        moments = phase_space_moments(dt=passing._dt, dE=passing._dE)
-        for recorded, expected in (
-            (observation.mean_dt[0], moments.mean_dt),
-            (observation.mean_dE[0], moments.mean_dE),
-            (observation.sigma_dt[0], moments.sigma_dt),
-            (observation.sigma_dE[0], moments.sigma_dE),
-            (observation.rms_emittance[0], moments.rms_emittance),
-        ):
-            np.testing.assert_allclose(recorded, expected, rtol=1e-9)
+        self.assertEqual(observation.mean_dt[0], 1.0)
+        self.assertEqual(observation.sigma_dt[0], 2.0)
+        self.assertEqual(observation.mean_dE[0], 3.0)
+        self.assertEqual(observation.sigma_dE[0], 4.0)
+        self.assertEqual(observation.rms_emittance[0], 5.0)
 
     def test_an_empty_beam_records_nan_statistics(self):
         """A beam without particles writes NaN, not a ZeroDivisionError.
@@ -378,6 +366,7 @@ class TestBunchObservationMetaParamsPlacement(BLonDTestCase):
         # Distributed arrays, as a real beam holds its coordinates.
         real._dt = DistributedArray(np.array([0.0, 1.0, 2.0, 3.0]) * 1e-12)
         real._dE = DistributedArray(np.array([-1.0, 0.0, 1.0, 2.0]) * 1e6)
+        real.rms_emittance = 1.0e-6
         return real
 
     def test_records_turn_energy_and_intensity(self):

@@ -6,9 +6,9 @@ own wake, whatever RF phase the station kicks at. The cavity feedback
 demodulates the beam current at the design carrier with an explicit
 ``carrier_phase_offset``, while the station applies the kick at
 ``sin(omega_rf ts + phi_rf + phase_correction)`` with
-``phi_rf = phi_rf_design + delta_phi_rf``. The demodulation must therefore
-subtract the *whole* phase the readout and the station add back on top of
-``angle(V_ant)`` -- ``phi_rf + _carrier_slip_gap``. Leaving ``phi_rf_design``
+``phi_rf = phi_rf_design + phi_rf_loop``. The demodulation must therefore
+subtract the *whole* phase the station adds back on top of
+``angle(V_ant)`` -- ``phi_rf``. Leaving ``phi_rf_design``
 out of it rotates the beam-induced voltage by ``-phi_rf_design`` and, at
 ``phi_rf_design = pi``, inverts the beam loading outright: the bunch is then
 accelerated by its own wake.

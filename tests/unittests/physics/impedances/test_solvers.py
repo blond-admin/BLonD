@@ -16,6 +16,8 @@ from scipy.fft import next_fast_len
 from blond import (
     Beam,
     ConstantMagneticCycle,
+    DriftSimple,
+    MagneticCyclePerTurnAllRFStations,
     Numpy64Bit,
     Ring,
     Simulation,
@@ -5184,6 +5186,8 @@ class TestMultiPassResonatorSolverRetuneToRf(BLonDTestCase):
 
         simulation = Mock(Simulation)
         simulation.ring.circumference = 100.0
+        # A ring without further stations: the stub station is the only one.
+        simulation.ring.elements.elements = ()
         return solver, parent_wakefield, simulation
 
     def _make_solver(self, **kwargs):
@@ -5550,3 +5554,631 @@ class TestMultiPassResonatorSolverRetuneToRf(BLonDTestCase):
             self._center_frequency(solver),
             self.CONSTRUCTED_CENTER_FREQUENCY,
         )
+
+
+class TestRetunedResonanceFollowsEverySection(BLonDTestCase):
+    """
+    The retuned resonance follows the design RF of every ring section.
+
+    One cavity has one resonance. On a ring with several RF stations the
+    design frequency steps at each of them, so between two passages of
+    one station the phase of its resonator is ``sum_k omega_k T_k`` over
+    the sections in between, not the frequency at the last passage times
+    the interval. The reference is a lab-frame sum over all deposits,
+    with that phase built from the energy programme alone: the stations
+    are equidistant and half a section away from the ring start, so the
+    ``j``-th station crossing of either beam happens at one common time.
+    """
+
+    CIRCUMFERENCE = 5990.0
+    E0 = 20e9
+    # Not divisible by the section counts used: the RF phase of a section
+    # is then no whole number of periods.
+    HARMONIC = 25901
+    SHUNT_IMPEDANCE = 1e8
+    QUALITY_FACTOR = 1e5
+    INTENSITY = 1e9
+    N_MACROPARTICLES = 2000
+    N_BINS = 128
+
+    def setUp(self):
+        """Require double precision, as the solver does."""
+        enforce_64_bit_backend()
+
+    def _energies(self, n_sections, n_turns):
+        """
+        Curved energy programme, one value per station crossing.
+
+        Parameters
+        ----------
+        n_sections
+            Number of ring sections, one RF station each.
+        n_turns
+            Number of turns.
+
+        Returns
+        -------
+        energies
+            Total energy after every crossing, in [eV], in time order.
+        """
+        turns = (np.arange(n_sections * n_turns) + 1) / n_sections
+        return self.E0 + 3e9 * turns + 0.8e9 * turns**2
+
+    def _omega(self, energy, delta_f=0.0):
+        """
+        Resonance frequency at a given design energy.
+
+        Parameters
+        ----------
+        energy
+            Total energy, in [eV].
+        delta_f
+            Offset of the resonance from the design RF, in [Hz].
+
+        Returns
+        -------
+        omega
+            Angular resonance frequency, in [rad/s].
+        """
+        beta = np.sqrt(1.0 - (mu_plus.mass / energy) ** 2)
+        return (
+            2 * np.pi * (self.HARMONIC * beta * c / self.CIRCUMFERENCE)
+            + 2 * np.pi * delta_f
+        )
+
+    def _track(  # noqa: PLR0913
+        self,
+        energies,
+        n_sections,
+        two_beams=False,
+        delta_f=0.0,
+        quality_factor=QUALITY_FACTOR,
+        harmonic=HARMONIC,
+        first_drift_fraction=0.5,
+        on_passage=None,
+        prepare_solver=None,
+        separate_wakefield=False,
+    ):
+        """
+        Track one or two beams and record every passage of every station.
+
+        Parameters
+        ----------
+        energies
+            Total energy after every crossing, in [eV].
+        n_sections
+            Number of ring sections, one RF station each.
+        two_beams
+            Whether a counter-rotating beam is tracked as well.
+        delta_f
+            Offset of the resonance from the design RF, in [Hz].
+        quality_factor
+            Quality factor of the resonator.
+        harmonic
+            Harmonic number of the RF stations.
+        first_drift_fraction
+            Share of a section in front of its station.
+        on_passage
+            Called as ``on_passage(solver, stations, calculate)`` in place
+            of the solver's calculation; returns what ``calculate`` does.
+        prepare_solver
+            Called with every solver before the run.
+        separate_wakefield
+            Whether the wakefield is a ring element in front of its
+            station instead of the station's local wakefield.
+
+        Returns
+        -------
+        passages
+            One list per station with a dictionary per passage.
+        """
+        n_turns = len(energies) // n_sections
+        cycle = MagneticCyclePerTurnAllRFStations(
+            reference_particle=mu_plus,
+            value_init=self.E0,
+            values_after_rf_station_per_turn=energies.reshape(
+                n_turns, n_sections
+            ).T,
+            in_unit="total energy",
+        )
+        t_rf = 2 * np.pi / self._omega(self.E0) * self.HARMONIC / harmonic
+        voltage = 8e9
+        phi_s = np.arcsin(np.diff(energies).mean() * n_sections / voltage)
+        section_length = self.CIRCUMFERENCE / n_sections
+        elements, stations, solvers = [], [], []
+        for section in range(n_sections):
+            profile = StaticProfile.from_rad(
+                phi_s - np.pi,
+                phi_s + np.pi,
+                self.N_BINS,
+                t_rf,
+                section_index=section,
+            )
+            solver = MultiPassResonatorSolver(
+                decay_fraction_threshold=1e-12,
+                retune_to_rf=True,
+                delta_f=delta_f,
+            )
+            wakefield = WakeField(
+                sources=(
+                    Resonators(
+                        shunt_impedances=self.SHUNT_IMPEDANCE,
+                        center_frequencies=1.0 / t_rf,
+                        quality_factors=quality_factor,
+                        shunt_impedances_counter_witness=(
+                            -self.SHUNT_IMPEDANCE
+                        ),
+                    ),
+                ),
+                solver=solver,
+                profile=profile,
+                section_index=section,
+            )
+            station = SingleHarmonicRFStation(
+                voltage=voltage / n_sections,
+                phi_rf=0.0,
+                harmonic=harmonic,
+                local_wakefield=None if separate_wakefield else wakefield,
+                section_index=section,
+            )
+            if separate_wakefield:
+                wakefield._parent_rf_station = station
+            drifts = [
+                DriftSimple(
+                    orbit_length=section_length * fraction,
+                    momentum_compaction_factor=0.0,
+                    section_index=section,
+                )
+                for fraction in (
+                    first_drift_fraction,
+                    1.0 - first_drift_fraction,
+                )
+            ]
+            elements += [
+                drifts[0],
+                profile,
+                *([wakefield] if separate_wakefield else []),
+                station,
+                profile,
+                drifts[1],
+            ]
+            stations.append(station)
+            solvers.append(solver)
+        ring = Ring(
+            circumference=self.CIRCUMFERENCE, check_section_indices=False
+        )
+        ring.add_elements(elements, reorder=False)
+        simulation = Simulation(ring=ring, magnetic_cycle=cycle)
+
+        beams = []
+        for is_counter_rotating in (False, True)[: 1 + two_beams]:
+            beam = Beam(
+                intensity=self.INTENSITY,
+                particle_type=mu_minus if is_counter_rotating else mu_plus,
+                is_counter_rotating=is_counter_rotating,
+            )
+            beam.reference.total_energy = self.E0
+            rng = np.random.default_rng(1 + is_counter_rotating)
+            beam.setup_beam(
+                dt=rng.normal(
+                    phi_s / (2 * np.pi) * t_rf,
+                    0.03 * t_rf,
+                    self.N_MACROPARTICLES,
+                ),
+                dE=np.zeros(self.N_MACROPARTICLES),
+            )
+            beams.append(beam)
+
+        passages = [[] for _ in range(n_sections)]
+        for station_index, solver in enumerate(solvers):
+            self._record(
+                solver,
+                station_index,
+                passages[station_index],
+                stations,
+                on_passage,
+            )
+            if prepare_solver is not None:
+                prepare_solver(solver)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            simulation.run_simulation(
+                tuple(beams), n_turns=n_turns, show_progressbar=False
+            )
+        return passages
+
+    @staticmethod
+    def _record(solver, station_index, records, stations, on_passage):
+        """
+        Make a solver note every passage it calculates.
+
+        Parameters
+        ----------
+        solver
+            Solver whose ``calc_induced_voltage`` is wrapped.
+        station_index
+            Index of the solver's station in the ring.
+        records
+            List that receives one dictionary per passage.
+        stations
+            All RF stations of the ring.
+        on_passage
+            See :meth:`_track`.
+        """
+        calculate = solver.calc_induced_voltage
+        n_sections = len(stations)
+
+        def calculate_and_record(beam):
+            if on_passage is None:
+                voltage = calculate(beam=beam)
+            else:
+                voltage = on_passage(
+                    solver, stations, lambda: calculate(beam=beam)
+                )
+            turn = stations[station_index]._turn_counter.value
+            profile = solver._parent_wakefield.profile
+            records.append(
+                {
+                    "crossing": turn * n_sections
+                    + (
+                        n_sections - 1 - station_index
+                        if beam.is_counter_rotating
+                        else station_index
+                    ),
+                    "time": float(beam.reference.time),
+                    "hist_x": copy_to_cpu(profile.hist_x),
+                    "charges": copy_to_cpu(profile.hist_y)
+                    * float(profile.hist_y_to_density_factor)
+                    * beam.intensity
+                    * e,
+                    "voltage": copy_to_cpu(voltage),
+                    "wakes": [
+                        (copy_to_cpu(time), copy_to_cpu(wake))
+                        for time, wake in zip(
+                            solver._wake_function_time,
+                            solver._wake_function_vals,
+                            strict=True,
+                        )
+                    ],
+                }
+            )
+            return voltage
+
+        solver.calc_induced_voltage = calculate_and_record
+
+    def _clock(self, energies, n_sections, delta_f=0.0):
+        """
+        Time and accumulated resonance phase at every station crossing.
+
+        Parameters
+        ----------
+        energies
+            Total energy after every crossing, in [eV].
+        n_sections
+            Number of ring sections.
+        delta_f
+            Offset of the resonance from the design RF, in [Hz].
+
+        Returns
+        -------
+        times
+            Time of every crossing, in [s].
+        phases
+            ``sum_k omega_k T_k`` up to every crossing, in [rad].
+        omegas
+            Resonance frequency right after every crossing, in [rad/s].
+        """
+        energy_in_section = np.concatenate(([self.E0], energies[:-1]))
+        beta = np.sqrt(1.0 - (mu_plus.mass / energy_in_section) ** 2)
+        lengths = np.full(len(energies), self.CIRCUMFERENCE / n_sections)
+        lengths[0] /= 2
+        durations = lengths / (beta * c)
+        return (
+            np.cumsum(durations),
+            np.cumsum(self._omega(energy_in_section, delta_f) * durations),
+            self._omega(energies, delta_f),
+        )
+
+    def _lab_reference(
+        self, records, energies, n_sections, delta_f, frozen=False
+    ):
+        """
+        Lab-frame sum over all deposits at one station.
+
+        Parameters
+        ----------
+        records
+            Passages of the station, from :meth:`_track`.
+        energies
+            Total energy after every crossing, in [eV].
+        n_sections
+            Number of ring sections.
+        delta_f
+            Offset of the resonance from the design RF, in [Hz].
+        frozen
+            Keep the resonance of a passage until the next one instead of
+            following every section.
+
+        Returns
+        -------
+        voltages
+            Beam-induced voltage of every passage, in [V].
+        """
+        crossings = [record["crossing"] for record in records]
+        times, phases, omegas = (
+            values[crossings]
+            for values in self._clock(energies, n_sections, delta_f)
+        )
+        if frozen:
+            phases = np.concatenate(
+                ([0.0], np.cumsum(omegas[:-1] * np.diff(times)))
+            )
+        voltages = []
+        for k, witness in enumerate(records):
+            voltage = np.zeros(len(witness["hist_x"]))
+            for p, source in enumerate(records[: k + 1]):
+                phase = np.subtract.outer(
+                    phases[k] + omegas[k] * witness["hist_x"],
+                    phases[p] + omegas[p] * source["hist_x"],
+                )
+                wake = (
+                    self.SHUNT_IMPEDANCE
+                    * omegas[p]
+                    / self.QUALITY_FACTOR
+                    * np.exp(-phase / (2 * self.QUALITY_FACTOR))
+                    * (
+                        np.cos(phase)
+                        - np.sin(phase) / (2 * self.QUALITY_FACTOR)
+                    )
+                )
+                if p == k:
+                    wake = np.tril(wake, -1) + np.diag(np.diag(wake)) / 2
+                voltage -= wake @ source["charges"]
+            voltages.append(voltage)
+        return voltages
+
+    def _worst_error(self, passages, *args, **kwargs):
+        """
+        Largest deviation from the reference over all passages.
+
+        Parameters
+        ----------
+        passages
+            Recorded passages, from :meth:`_track`.
+        *args
+            Passed to :meth:`_lab_reference`.
+        **kwargs
+            Passed to :meth:`_lab_reference`.
+
+        Returns
+        -------
+        worst_error
+            Largest deviation, relative to the peak voltage of the passage.
+        """
+        return max(
+            np.max(np.abs(record["voltage"] - reference))
+            / np.max(np.abs(reference))
+            for records in passages
+            for record, reference in zip(
+                records,
+                self._lab_reference(records, *args, **kwargs),
+                strict=True,
+            )
+        )
+
+    def test_matches_the_lab_frame_sum_on_a_curved_ramp(self):
+        """2 and 4 sections, one and two beams, with and without offset."""
+        for n_sections in (2, 4):
+            energies = self._energies(n_sections, n_turns=5)
+            for two_beams in (False, True):
+                for delta_f in (0.0, 3e3):
+                    with self.subTest(
+                        n_sections=n_sections,
+                        two_beams=two_beams,
+                        delta_f=delta_f,
+                    ):
+                        passages = self._track(
+                            energies,
+                            n_sections,
+                            two_beams=two_beams,
+                            delta_f=delta_f,
+                        )
+                        for records in passages:
+                            np.testing.assert_allclose(
+                                [record["time"] for record in records],
+                                self._clock(energies, n_sections)[0][
+                                    [record["crossing"] for record in records]
+                                ],
+                                rtol=1e-12,
+                            )
+                        self.assertLess(
+                            self._worst_error(
+                                passages, energies, n_sections, delta_f
+                            ),
+                            2e-5,
+                        )
+                        # Keeping the frequency of the last passage would
+                        # be visibly wrong, except where the two beams
+                        # together pass this station at every crossing.
+                        if n_sections == 2 and two_beams:  # noqa: PLR2004
+                            continue
+                        self.assertGreater(
+                            self._worst_error(
+                                passages,
+                                energies,
+                                n_sections,
+                                delta_f,
+                                frozen=True,
+                            ),
+                            0.05,
+                        )
+
+    def test_single_section_keeps_the_frequency_of_its_last_passage(self):
+        """With one station the two histories are the same one."""
+        energies = self._energies(1, n_turns=5)
+        passages = self._track(energies, 1, delta_f=3e3)
+        for frozen in (False, True):
+            self.assertLess(
+                self._worst_error(passages, energies, 1, 3e3, frozen=frozen),
+                2e-5,
+            )
+
+    def test_without_a_ramp_the_sections_change_nothing(self):
+        """At constant energy the section walk is bit-identical to none."""
+        energies = np.full(4 * 4, self.E0)
+
+        def ignore_the_sections(solver):
+            solver._n_rf_stations_in_ring = 1
+
+        followed = self._track(energies, 4, two_beams=True, delta_f=3e3)
+        frozen = self._track(
+            energies,
+            4,
+            two_beams=True,
+            delta_f=3e3,
+            prepare_solver=ignore_the_sections,
+        )
+        for records, records_frozen in zip(followed, frozen, strict=True):
+            for record, record_frozen in zip(
+                records, records_frozen, strict=True
+            ):
+                np.testing.assert_array_equal(
+                    record["voltage"], record_frozen["voltage"]
+                )
+
+    def test_wakefield_as_a_ring_element_matches_the_local_one(self):
+        """Where the wakefield is mounted does not change the history."""
+        energies = self._energies(2, n_turns=4)
+        local = self._track(energies, 2)
+        separate = self._track(energies, 2, separate_wakefield=True)
+        for records, records_separate in zip(local, separate, strict=True):
+            for record, record_separate in zip(
+                records, records_separate, strict=True
+            ):
+                np.testing.assert_allclose(
+                    record_separate["voltage"],
+                    record["voltage"],
+                    rtol=0.0,
+                    atol=1e-9 * np.max(np.abs(record["voltage"])),
+                )
+
+    def test_damping_follows_the_same_frequencies(self):
+        """
+        The carried wake decays by ``exp(-sum_k omega_k T_k / 2 Q)``.
+
+        A low-harmonic, low-Q resonator on a non-relativistic ramp, where
+        the frequency at the current passage would give a damping that is
+        off by several per cent.
+        """
+        self.E0 = 0.2e9
+        self.HARMONIC = 21
+        quality_factor = 50.0
+        energies = self.E0 + 0.04e9 * (np.arange(8) + 1) ** 1.3
+        # With two beams the station is passed at every crossing; the
+        # deposit before the last one is then from the same beam again.
+        # A single station keeps the frequency of its last passage.
+        for n_sections, two_beams, n_passages_ago in (
+            (1, False, 1),
+            (2, False, 1),
+            (2, True, 2),
+        ):
+            with self.subTest(n_sections=n_sections, two_beams=two_beams):
+                times, phases, omegas = self._clock(energies, n_sections)
+                records = self._track(
+                    energies,
+                    n_sections,
+                    two_beams=two_beams,
+                    harmonic=self.HARMONIC,
+                    quality_factor=quality_factor,
+                )[0]
+                now = records[2]["crossing"]
+                before = records[2 - n_passages_ago]["crossing"]
+                time, wake = records[2]["wakes"][n_passages_ago]
+                elapsed = times[now] - times[before]
+                accumulated = phases[now] - phases[before]
+                alpha = omegas[now] / (2 * quality_factor)
+                omega_bar = np.sqrt(omegas[now] ** 2 - alpha**2)
+                phase = accumulated - omegas[now] * elapsed + omega_bar * time
+                damping = np.exp(
+                    -accumulated / (2 * quality_factor)
+                    - alpha * (time - elapsed)
+                )
+                expected = (
+                    2
+                    * self.SHUNT_IMPEDANCE
+                    * alpha
+                    * damping
+                    * (np.cos(phase) - alpha / omega_bar * np.sin(phase))
+                )
+                np.testing.assert_allclose(
+                    wake,
+                    expected,
+                    rtol=0.0,
+                    atol=1e-8 * np.max(np.abs(expected)),
+                )
+
+    def test_walk_covers_exactly_the_time_between_two_passages(self):
+        """
+        An arrival inside a section ends the last segment there.
+
+        With unequal drifts on the two sides of a station the beams do not
+        cross stations at the same time, and the segment in which the next
+        beam arrives is cut at its arrival.
+        """
+        energies = self._energies(2, n_turns=4)
+        walks = []
+
+        def check_walk(solver, stations, calculate):
+            start = solver._last_reference_time
+            first = solver._active_omega is None
+            walk = solver._walk_design_rf
+
+            def noted_walk(current_time):
+                segments = walk(current_time)
+                walks.append((current_time - start, segments))
+                return segments
+
+            solver._walk_design_rf = noted_walk
+            n_walks = len(walks)
+            voltage = calculate()
+            solver._walk_design_rf = walk
+            self.assertEqual(len(walks) - n_walks, 0 if first else 1)
+            return voltage
+
+        self._track(
+            energies,
+            2,
+            two_beams=True,
+            first_drift_fraction=0.3,
+            on_passage=check_walk,
+        )
+        self.assertGreater(len(walks), 0)
+        for interval, segments in walks:
+            durations = [duration for _, duration in segments]
+            self.assertGreater(min(durations), 0.0)
+            np.testing.assert_allclose(sum(durations), interval, rtol=1e-9)
+
+    def test_walk_leaves_the_other_stations_alone(self):
+        """Rebuilding the history does not move another station's RF."""
+        energies = self._energies(4, n_turns=3)
+
+        def check_stations(solver, stations, calculate):
+            own = solver._parent_wakefield._parent_rf_station
+            others = [station for station in stations if station is not own]
+
+            def state():
+                return [
+                    (
+                        float(station.omega_rf_design),
+                        station.design_energy_gain,
+                        station._turn_counter.value,
+                    )
+                    for station in others
+                ]
+
+            before = state()
+            voltage = calculate()
+            self.assertEqual(state(), before)
+            return voltage
+
+        self._track(energies, 4, two_beams=True, on_passage=check_stations)

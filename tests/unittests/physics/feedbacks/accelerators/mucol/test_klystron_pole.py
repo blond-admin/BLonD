@@ -286,7 +286,7 @@ class TestTheCavitySeesTheKlystronOutput(BLonDTestCase):
             self.CARRIED,
             R_OVER_Q,
             rotations[0],
-            rotations[3],
+            rotations[2],
         )
         np.testing.assert_allclose(
             feedback.antenna_voltage_gen_coarse_grid, voltage_gen, rtol=RTOL

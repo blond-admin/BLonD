@@ -8,7 +8,6 @@ from copy import deepcopy
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pytest
 
 from blond import (
     Beam,
@@ -36,8 +35,6 @@ from blond.physics.feedbacks.cavity_feedback import (
 from blond.physics.feedbacks.rf_center_segment import (
     PerTurnGridSpan,
     RFCenterSegment,
-    accumulated_phases,
-    accumulated_phases_at_centers,
 )
 from blond.physics.impedances.solvers import (
     SingleTurnResonatorConvolutionSolver,
@@ -47,7 +44,7 @@ from blond.testing.backend_testing import BLonDTestCase
 DEBUG_PLOTTING = False
 
 
-class TestRFCenterSegment:
+class TestRFCenterSegment(BLonDTestCase):
     """
     Unit tests for the RFCenterSegment value class and the derived flat arrays.
 
@@ -60,19 +57,19 @@ class TestRFCenterSegment:
 
     # ---- field guards (__post_init__) -----------------------------------
     def test_rejects_non_positive_omega(self):
-        with pytest.raises(ValueError, match="omega must be > 0"):
+        with self.assertRaisesRegex(ValueError, "omega must be > 0"):
             RFCenterSegment(
                 omega=0.0, duration=1.0, residual=0.1, centers=np.zeros(0)
             )
 
     def test_rejects_negative_duration(self):
-        with pytest.raises(ValueError, match="duration must be >= 0"):
+        with self.assertRaisesRegex(ValueError, "duration must be >= 0"):
             RFCenterSegment(
                 omega=1.0, duration=-1.0, residual=0.0, centers=np.zeros(0)
             )
 
     def test_rejects_multidimensional_centers(self):
-        with pytest.raises(ValueError, match="centers must be 1-D"):
+        with self.assertRaisesRegex(ValueError, "centers must be 1-D"):
             RFCenterSegment(
                 omega=1.0,
                 duration=1.0,
@@ -83,7 +80,7 @@ class TestRFCenterSegment:
     def test_rejects_residual_outside_duration(self):
         # A segment's residual is the leftover after its last centre,
         # so it must lie within [0, duration].
-        with pytest.raises(ValueError, match="residual"):
+        with self.assertRaisesRegex(ValueError, "residual"):
             RFCenterSegment(
                 omega=1.0,
                 duration=1.0,
@@ -96,29 +93,29 @@ class TestRFCenterSegment:
         # segment's residual through without adding its own duration to
         # the bridging coarse step. Such a segment is now unconstructible:
         # every segment must hold at least two coarse centres.
-        with pytest.raises(ValueError, match="at least two") as excinfo:
+        with self.assertRaisesRegex(ValueError, "at least two") as raised:
             RFCenterSegment(
                 omega=1.0, duration=1e-6, residual=5.0, centers=np.zeros(0)
             )
-        message = str(excinfo.value)
-        assert "1e-06" in message  # the segment duration is named
-        assert "reduce n_rf_periods_per_coarse_grid" in message
-        assert "fewer/longer sections" in message
+        message = str(raised.exception)
+        self.assertIn("1e-06", message)  # the segment duration is named
+        self.assertIn("reduce n_rf_periods_per_coarse_grid", message)
+        self.assertIn("fewer/longer sections", message)
 
     def test_rejects_single_center(self):
         # A single-centre segment is as degenerate as an empty one: the
         # coincidence-guard tolerance rf_centers[-1] - rf_centers[-2]
         # would cross the segment boundary (D1), so it must raise too.
-        with pytest.raises(ValueError, match="at least two") as excinfo:
+        with self.assertRaisesRegex(ValueError, "at least two") as raised:
             RFCenterSegment(
                 omega=1.0,
                 duration=1.2,
                 residual=0.7,
                 centers=np.array([0.5]),
             )
-        message = str(excinfo.value)
-        assert "reduce n_rf_periods_per_coarse_grid" in message
-        assert "fewer/longer sections" in message
+        message = str(raised.exception)
+        self.assertIn("reduce n_rf_periods_per_coarse_grid", message)
+        self.assertIn("fewer/longer sections", message)
 
     def test_len_matches_centers(self):
         seg = RFCenterSegment(
@@ -127,7 +124,7 @@ class TestRFCenterSegment:
             residual=0.1,
             centers=np.array([0.1, 0.4, 0.7]),
         )
-        assert len(seg) == 3
+        self.assertEqual(len(seg), 3)
 
     # ---- derived flat arrays (_append_segment / _rebuild / _validate) ----
     @staticmethod
@@ -162,7 +159,7 @@ class TestRFCenterSegment:
         np.testing.assert_allclose(
             fdbk._rf_centers, np.array([0.3, 0.8, 0.1, 0.3, 0.5])
         )
-        assert list(fdbk._rf_centers_lengths) == [2, 3]
+        self.assertEqual(list(fdbk._rf_centers_lengths), [2, 3])
         # The per-turn consistency guard must pass.
         fdbk._validate_grid()
 
@@ -177,8 +174,8 @@ class TestRFCenterSegment:
             )
         )
         fdbk._clear_segments()
-        assert len(fdbk._rf_centers) == 0
-        assert len(fdbk._rf_centers_lengths) == 0
+        self.assertEqual(len(fdbk._rf_centers), 0)
+        self.assertEqual(len(fdbk._rf_centers_lengths), 0)
         fdbk._validate_grid()
 
     def test_validate_grid_detects_direct_mutation(self):
@@ -196,7 +193,7 @@ class TestRFCenterSegment:
         fdbk._rf_centers_lengths = np.array(
             [5], dtype=int
         )  # corrupt on purpose
-        with pytest.raises(AssertionError, match="out of sync"):
+        with self.assertRaisesRegex(AssertionError, "out of sync"):
             fdbk._validate_grid()
 
     def test_segments_no_overlap_in_absolute_time(self):
@@ -229,7 +226,7 @@ class TestRFCenterSegment:
             [seg.centers + offsets[i] for i, seg in enumerate(fdbk._segments)]
         )
         # Raw values coincide across segments, but absolute times must not.
-        assert np.all(np.diff(absolute_centers) > 0)
+        self.assertTrue(np.all(np.diff(absolute_centers) > 0))
 
 
 T_RF_BOUNDARY = 1e-9
@@ -245,7 +242,7 @@ RESIDUAL_FORWARD_SEGMENT = 0.50 * T_RF_BOUNDARY
 CENTERS_PER_SEGMENT = 4
 
 
-class TestSegmentBoundaryStep:
+class TestSegmentBoundaryStep(BLonDTestCase):
     """
     The coarse step across a segment boundary is a PER-SEGMENT quantity.
 
@@ -343,8 +340,9 @@ class TestSegmentBoundaryStep:
         delta_t = fdbk._coarse_step_sizes(
             OMEGA_BOUNDARY, CENTERS_PER_SEGMENT, 2 * CENTERS_PER_SEGMENT
         )
-        assert delta_t[0] == (
-            fdbk._rf_centers[CENTERS_PER_SEGMENT] + RESIDUAL_BACKFILL_SEGMENT
+        self.assertEqual(
+            delta_t[0],
+            fdbk._rf_centers[CENTERS_PER_SEGMENT] + RESIDUAL_BACKFILL_SEGMENT,
         )
 
     def test_segment_boundary_step_reference_loop(self):
@@ -352,8 +350,13 @@ class TestSegmentBoundaryStep:
         phases = self._tracked_phases(
             fdbk, CENTERS_PER_SEGMENT, 2 * CENTERS_PER_SEGMENT
         )
-        assert phases[0] == OMEGA_BOUNDARY * (
-            fdbk._rf_centers[CENTERS_PER_SEGMENT] + RESIDUAL_BACKFILL_SEGMENT
+        self.assertEqual(
+            phases[0],
+            OMEGA_BOUNDARY
+            * (
+                fdbk._rf_centers[CENTERS_PER_SEGMENT]
+                + RESIDUAL_BACKFILL_SEGMENT
+            ),
         )
 
     def test_turn_boundary_step_vectorised(self):
@@ -363,13 +366,16 @@ class TestSegmentBoundaryStep:
         delta_t = fdbk._coarse_step_sizes(
             OMEGA_BOUNDARY, 0, CENTERS_PER_SEGMENT
         )
-        assert delta_t[0] == (fdbk._rf_centers[0] + RESIDUAL_PREVIOUS_TURN)
+        self.assertEqual(
+            delta_t[0], fdbk._rf_centers[0] + RESIDUAL_PREVIOUS_TURN
+        )
 
     def test_turn_boundary_step_reference_loop(self):
         fdbk = self._two_segment_feedback()
         phases = self._tracked_phases(fdbk, 0, CENTERS_PER_SEGMENT)
-        assert phases[0] == OMEGA_BOUNDARY * (
-            fdbk._rf_centers[0] + RESIDUAL_PREVIOUS_TURN
+        self.assertEqual(
+            phases[0],
+            OMEGA_BOUNDARY * (fdbk._rf_centers[0] + RESIDUAL_PREVIOUS_TURN),
         )
 
     def test_scalar_and_vectorised_paths_agree(self):
@@ -392,11 +398,11 @@ class TestSegmentBoundaryStep:
         # feedback module, which only imports it.
         from blond.physics.feedbacks import cavity_feedback
 
-        assert (
-            PerTurnGridSpan.__module__
-            == "blond.physics.feedbacks.rf_center_segment"
+        self.assertEqual(
+            PerTurnGridSpan.__module__,
+            "blond.physics.feedbacks.rf_center_segment",
         )
-        assert cavity_feedback.PerTurnGridSpan is PerTurnGridSpan
+        self.assertIs(cavity_feedback.PerTurnGridSpan, PerTurnGridSpan)
 
     def test_hand_built_grid_without_segments_keeps_live_scalar(self):
         # Byte-compat guard for the direct-call tests: a grid built by hand
@@ -413,12 +419,13 @@ class TestSegmentBoundaryStep:
         delta_t = fdbk._coarse_step_sizes(
             OMEGA_BOUNDARY, CENTERS_PER_SEGMENT, 2 * CENTERS_PER_SEGMENT
         )
-        assert delta_t[0] == (
-            fdbk._rf_centers[CENTERS_PER_SEGMENT] + RESIDUAL_FORWARD_SEGMENT
+        self.assertEqual(
+            delta_t[0],
+            fdbk._rf_centers[CENTERS_PER_SEGMENT] + RESIDUAL_FORWARD_SEGMENT,
         )
 
 
-class TestGuardCellWidthInvariant:
+class TestGuardCellWidthInvariant(BLonDTestCase):
     """
     D1: the coincidence-guard tolerance ``rf_centers[-1] - rf_centers[-2]``.
 
@@ -461,7 +468,7 @@ class TestGuardCellWidthInvariant:
         # rf_centers[-1] - rf_centers[-2] = -2.3 T was negative and
         # abs(arrival-time difference) < 0.5 * width could never fire.
         fdbk = self._feedback_with_backfill_segment()
-        with pytest.raises(ValueError, match="at least two"):
+        with self.assertRaisesRegex(ValueError, "at least two"):
             fdbk._append_segment(
                 RFCenterSegment(
                     omega=OMEGA_BOUNDARY,
@@ -487,7 +494,7 @@ class TestGuardCellWidthInvariant:
             )
         )
         width = float(fdbk._rf_centers[-1] - fdbk._rf_centers[-2])
-        assert width > 0
+        self.assertGreater(width, 0)
         np.testing.assert_allclose(width, forward_spacing, rtol=1e-12)
 
 
@@ -497,470 +504,6 @@ class TestGuardCellWidthInvariant:
 BACKFILL_OMEGAS = (0.9 * OMEGA_BOUNDARY, 1.1 * OMEGA_BOUNDARY, OMEGA_BOUNDARY)
 BACKFILL_LENGTHS = (3, 2, 2)
 FORWARD_OMEGA = 1.2 * OMEGA_BOUNDARY
-
-
-SECOND_BACKFILL_OMEGAS = (
-    1.05 * OMEGA_BOUNDARY,
-    0.95 * OMEGA_BOUNDARY,
-    1.25 * OMEGA_BOUNDARY,
-)
-SECOND_FORWARD_OMEGA = 1.35 * OMEGA_BOUNDARY
-
-
-class TestAccumulatedPhaseField(BLonDTestCase):
-    """``RFCenterSegment.accumulated_phase``: optional, zero, finite."""
-
-    def test_accumulated_phase_defaults_to_zero(self):
-        # Hand-built segments (tests, direct callers) need not state it.
-        segment = RFCenterSegment(
-            omega=2.0, duration=1.0, residual=0.2, centers=np.array([0.3, 0.8])
-        )
-        self.assertEqual(segment.accumulated_phase, 0.0)
-
-    def test_rejects_non_finite_accumulated_phase(self):
-        for value in (np.nan, np.inf, -np.inf):
-            with (
-                self.subTest(value=value),
-                self.assertRaisesRegex(ValueError, "accumulated_phase"),
-            ):
-                RFCenterSegment(
-                    omega=2.0,
-                    duration=1.0,
-                    residual=0.2,
-                    centers=np.array([0.3, 0.8]),
-                    accumulated_phase=value,
-                )
-
-
-class TestAccumulatedPhases(BLonDTestCase):
-    """
-    ``accumulated_phases``: the phase each backfill segment record stores.
-
-    A passage's backfill segments rebuild the interval since this station's
-    previous passage, each at its own design frequency, while the envelope
-    carried across that interval was demodulated against ONE carrier -- the
-    forward-segment frequency of the previous passage. Each segment stores
-    the phase the piecewise grid has accumulated against that carrier up to
-    its end, on top of the phase the previous passage handed over.
-    """
-
-    CARRIED_PHASE = 0.25
-
-    @staticmethod
-    def _durations():
-        return np.array([(n + 1) * T_RF_BOUNDARY for n in BACKFILL_LENGTHS])
-
-    def _increments(self, carrier_omega):
-        return (carrier_omega - np.array(SECOND_BACKFILL_OMEGAS)) * (
-            self._durations()
-        )
-
-    def _phases(self, carrier_omega=FORWARD_OMEGA):
-        return accumulated_phases(
-            carried_phase=self.CARRIED_PHASE,
-            carrier_omega=carrier_omega,
-            segment_omegas=np.array(SECOND_BACKFILL_OMEGAS),
-            segment_durations=self._durations(),
-        )
-
-    def test_each_segment_stores_its_running_phase(self):
-        phases = self._phases()
-        increments = self._increments(FORWARD_OMEGA)
-
-        self.assertEqual(len(phases), len(SECOND_BACKFILL_OMEGAS))
-        for index, phase in enumerate(phases):
-            with self.subTest(segment=index):
-                self.assertEqual(
-                    phase,
-                    self.CARRIED_PHASE
-                    + float(np.sum(increments[: index + 1])),
-                )
-
-    def test_last_segment_is_the_passage_total_bit_for_bit(self):
-        # The value the passage reads off its forward segment: the carried
-        # phase plus the whole passage increment, summed as one array, so
-        # that storing the phase per segment changes no tracked result.
-        increments = self._increments(FORWARD_OMEGA)
-        self.assertEqual(
-            self._phases()[-1],
-            self.CARRIED_PHASE + float(np.sum(increments)),
-        )
-        self.assertNotEqual(float(np.sum(increments)), 0.0)
-
-    def test_phase_refers_to_the_previous_carrier(self):
-        # Referring to THIS passage's forward carrier, with the opposite
-        # sign, is the former defect. The two agree only for a linear
-        # frequency programme, so the fixture pulls them apart by more than
-        # 10 % of the increment.
-        increment = self._phases()[-1] - self.CARRIED_PHASE
-        former = -float(np.sum(self._increments(SECOND_FORWARD_OMEGA)))
-        self.assertGreater(abs(increment - former), 0.1 * abs(increment))
-
-    def test_without_a_carrier_every_segment_keeps_the_carried_phase(self):
-        phases = accumulated_phases(
-            carried_phase=0.0,
-            carrier_omega=None,
-            segment_omegas=np.array(SECOND_BACKFILL_OMEGAS),
-            segment_durations=self._durations(),
-        )
-        self.assertTrue(np.all(phases == 0.0))
-        # Exactly +0.0, so single-section and first-passage runs stay
-        # bit-identical.
-        self.assertFalse(np.any(np.signbit(phases)))
-
-    def test_no_backfill_segments_give_no_phases(self):
-        phases = accumulated_phases(
-            carried_phase=self.CARRIED_PHASE,
-            carrier_omega=FORWARD_OMEGA,
-            segment_omegas=np.array([]),
-            segment_durations=np.array([]),
-        )
-        self.assertEqual(len(phases), 0)
-
-
-class TestAccumulatedPhasesAtCenters(BLonDTestCase):
-    """
-    ``accumulated_phases_at_centers``: the phase at every backfill centre.
-
-    ``accumulated_phases`` gives the phase at the END of each backfill
-    segment, but the coarse recursion samples the envelope at the
-    segment's centres, and the frame rotation of a backfill cell has to
-    follow the phase as it accumulates across the span. A centre of
-    segment ``k`` at segment-local time ``c`` therefore sits at the phase
-    its segment started from plus ``(omega_carrier - omega_k) c``: the
-    carried phase for the first segment, the stored phase of its
-    predecessor for every later one.
-    """
-
-    CARRIED_PHASE = 0.25
-
-    @classmethod
-    def _segments(
-        cls,
-        carrier_omega=FORWARD_OMEGA,
-        carried_phase=CARRIED_PHASE,
-        segment_omegas=SECOND_BACKFILL_OMEGAS,
-    ):
-        """
-        Backfill segments storing the phases ``accumulated_phases`` gives.
-
-        Parameters
-        ----------
-        carrier_omega
-            Carrier the stored phases refer to [rad/s], or None.
-        carried_phase
-            Phase [rad] the previous passage handed over.
-        segment_omegas
-            Design frequency [rad/s] of each backfill segment.
-
-        Returns
-        -------
-        segments
-            One segment per entry of ``BACKFILL_LENGTHS``, centres half a
-            period into each period, spanning one period more than its
-            centres.
-        """
-        durations = np.array(
-            [(n_centers + 1) * T_RF_BOUNDARY for n_centers in BACKFILL_LENGTHS]
-        )
-        stored_phases = accumulated_phases(
-            carried_phase=carried_phase,
-            carrier_omega=carrier_omega,
-            segment_omegas=np.array(segment_omegas),
-            segment_durations=durations,
-        )
-        segments = []
-        for omega, n_centers, duration, stored_phase in zip(
-            segment_omegas, BACKFILL_LENGTHS, durations, stored_phases
-        ):
-            centers = (np.arange(n_centers) + 0.5) * T_RF_BOUNDARY
-            segments.append(
-                RFCenterSegment(
-                    omega=omega,
-                    duration=float(duration),
-                    residual=float(duration - centers[-1]),
-                    centers=centers,
-                    accumulated_phase=float(stored_phase),
-                )
-            )
-        return segments
-
-    def test_one_phase_per_centre_in_grid_order(self):
-        segments = self._segments()
-        phases = accumulated_phases_at_centers(
-            self.CARRIED_PHASE, FORWARD_OMEGA, segments
-        )
-        self.assertEqual(len(phases), sum(BACKFILL_LENGTHS))
-
-    def test_first_segment_starts_from_the_carried_phase(self):
-        segments = self._segments()
-        phases = accumulated_phases_at_centers(
-            self.CARRIED_PHASE, FORWARD_OMEGA, segments
-        )
-        first = segments[0]
-        np.testing.assert_array_equal(
-            phases[: len(first)],
-            self.CARRIED_PHASE + (FORWARD_OMEGA - first.omega) * first.centers,
-        )
-
-    def test_later_segments_start_from_the_stored_phase_before_them(self):
-        segments = self._segments()
-        phases = accumulated_phases_at_centers(
-            self.CARRIED_PHASE, FORWARD_OMEGA, segments
-        )
-        offset = len(segments[0])
-        for index in range(1, len(segments)):
-            segment = segments[index]
-            with self.subTest(segment=index):
-                np.testing.assert_array_equal(
-                    phases[offset : offset + len(segment)],
-                    segments[index - 1].accumulated_phase
-                    + (FORWARD_OMEGA - segment.omega) * segment.centers,
-                )
-            offset += len(segment)
-
-    def test_phase_is_the_running_phase_of_the_elapsed_time(self):
-        # Implementation-independent reference: integrate the grid-vs-
-        # carrier frequency difference over the absolute time elapsed since
-        # the start of the backfill span, segment by segment.
-        segments = self._segments()
-        phases = accumulated_phases_at_centers(
-            self.CARRIED_PHASE, FORWARD_OMEGA, segments
-        )
-        expected = []
-        phase_at_segment_start = self.CARRIED_PHASE
-        for segment in segments:
-            rate = FORWARD_OMEGA - segment.omega
-            expected.extend(phase_at_segment_start + rate * segment.centers)
-            phase_at_segment_start += rate * segment.duration
-        np.testing.assert_allclose(phases, expected, rtol=0, atol=1e-12)
-        # Non-vacuous: the phase really moves within and between segments.
-        self.assertGreater(float(np.ptp(phases)), 1.0)
-
-    def test_a_segment_ends_on_its_stored_phase(self):
-        # Carrying the last centre's phase over the unfilled tail lands on
-        # the phase the segment stores -- for the last one, the phase the
-        # forward segment inherits.
-        segments = self._segments()
-        phases = accumulated_phases_at_centers(
-            self.CARRIED_PHASE, FORWARD_OMEGA, segments
-        )
-        offset = 0
-        for index, segment in enumerate(segments):
-            offset += len(segment)
-            end_phase = (
-                phases[offset - 1]
-                + (FORWARD_OMEGA - segment.omega) * segment.residual
-            )
-            with self.subTest(segment=index):
-                self.assertAlmostEqual(
-                    end_phase, segment.accumulated_phase, delta=1e-12
-                )
-
-    def test_without_a_carrier_every_centre_keeps_the_carried_phase(self):
-        segments = self._segments(carrier_omega=None, carried_phase=0.0)
-        phases = accumulated_phases_at_centers(0.0, None, segments)
-        self.assertEqual(len(phases), sum(BACKFILL_LENGTHS))
-        self.assertTrue(np.all(phases == 0.0))
-        # Exactly +0.0, so single-section and first-passage runs keep their
-        # unit rotations bit for bit.
-        self.assertFalse(np.any(np.signbit(phases)))
-
-    def test_an_unaccelerated_passage_accumulates_exactly_zero(self):
-        # Every segment at the carrier: no ramp, so every rate is exactly
-        # zero and so is every centre's phase.
-        segments = self._segments(
-            carried_phase=0.0,
-            segment_omegas=(FORWARD_OMEGA,) * len(BACKFILL_LENGTHS),
-        )
-        phases = accumulated_phases_at_centers(0.0, FORWARD_OMEGA, segments)
-        self.assertTrue(np.all(phases == 0.0))
-        self.assertFalse(np.any(np.signbit(phases)))
-
-    def test_no_segments_give_no_phases(self):
-        phases = accumulated_phases_at_centers(
-            self.CARRIED_PHASE, FORWARD_OMEGA, []
-        )
-        self.assertEqual(len(phases), 0)
-
-
-class TestSegmentsCarryTheAccumulatedPhase(BLonDTestCase):
-    """
-    The grid sets each segment's accumulated phase and carries it on.
-
-    The backfill segments take their phases from the forward segment the
-    previous passage ended on, which closing that passage's grid keeps; the
-    forward segment then inherits the phase of the last backfill segment
-    (or the carried one, when this passage has no backfill). A single-
-    station ring and a station's first passage accumulate nothing.
-    """
-
-    @staticmethod
-    def _durations():
-        return np.array([(n + 1) * T_RF_BOUNDARY for n in BACKFILL_LENGTHS])
-
-    @staticmethod
-    def _carried_forward(accumulated_phase=0.25):
-        return RFCenterSegment(
-            omega=FORWARD_OMEGA,
-            duration=4 * T_RF_BOUNDARY,
-            residual=0.5 * T_RF_BOUNDARY,
-            centers=np.arange(3) * T_RF_BOUNDARY + 0.5 * T_RF_BOUNDARY,
-            accumulated_phase=accumulated_phase,
-        )
-
-    def _feedback_after_backfill_walk(self, n_stations, carried):
-        fdbk = TestRFCenterSegment._bare_feedback()
-        fdbk._n_rf_stations_in_ring = n_stations
-        fdbk._forward_segment_carried_into_turn = carried
-        fdbk._backfill_segment_omega_design_list = np.array(
-            SECOND_BACKFILL_OMEGAS
-        )
-        fdbk._backfill_time_array = self._durations()
-        return fdbk
-
-    def test_a_new_feedback_carries_no_forward_segment(self):
-        fdbk = TestRFCenterSegment._bare_feedback()
-        self.assertIsNone(fdbk._forward_segment_carried_into_turn)
-
-    def test_closing_a_passage_carries_its_forward_segment(self):
-        fdbk = TestBackfillSpanWalksSegments._passage_feedback()
-        forward = fdbk._segments[-1]
-
-        fdbk._close_previous_turn_grid()
-
-        self.assertIs(fdbk._forward_segment_carried_into_turn, forward)
-        self.assertEqual(fdbk._segments, [])
-
-    def test_backfill_phases_refer_to_the_carried_forward_segment(self):
-        carried = self._carried_forward()
-        fdbk = self._feedback_after_backfill_walk(2, carried)
-
-        np.testing.assert_array_equal(
-            fdbk._backfill_accumulated_phases(),
-            accumulated_phases(
-                carried_phase=carried.accumulated_phase,
-                carrier_omega=carried.omega,
-                segment_omegas=np.array(SECOND_BACKFILL_OMEGAS),
-                segment_durations=self._durations(),
-            ),
-        )
-
-    def test_single_station_ring_accumulates_nothing(self):
-        # One section builds the passage at one frequency: nothing to
-        # register, and the phase must stay EXACTLY +0.0.
-        fdbk = self._feedback_after_backfill_walk(
-            1, self._carried_forward(accumulated_phase=0.0)
-        )
-        phases = fdbk._backfill_accumulated_phases()
-        self.assertTrue(np.all(phases == 0.0))
-        self.assertFalse(np.any(np.signbit(phases)))
-
-    def test_first_passage_accumulates_nothing(self):
-        fdbk = self._feedback_after_backfill_walk(2, None)
-        phases = fdbk._backfill_accumulated_phases()
-        self.assertEqual(len(phases), len(SECOND_BACKFILL_OMEGAS))
-        self.assertTrue(np.all(phases == 0.0))
-
-    def test_forward_segment_inherits_the_last_backfill_phase(self):
-        fdbk = TestRFCenterSegment._bare_feedback()
-        fdbk._forward_segment_carried_into_turn = self._carried_forward(0.7)
-        fdbk._clear_segments()
-        for accumulated_phase in (0.1, 0.4):
-            fdbk._append_segment(
-                RFCenterSegment(
-                    omega=OMEGA_BOUNDARY,
-                    duration=3 * T_RF_BOUNDARY,
-                    residual=0.5 * T_RF_BOUNDARY,
-                    centers=np.arange(2) * T_RF_BOUNDARY + 0.5 * T_RF_BOUNDARY,
-                    accumulated_phase=accumulated_phase,
-                )
-            )
-        self.assertEqual(fdbk._accumulated_phase_for_forward_segment(), 0.4)
-
-    def test_forward_segment_without_backfill_keeps_the_carried_phase(self):
-        fdbk = TestRFCenterSegment._bare_feedback()
-        fdbk._clear_segments()
-        fdbk._forward_segment_carried_into_turn = self._carried_forward(0.7)
-        self.assertEqual(fdbk._accumulated_phase_for_forward_segment(), 0.7)
-
-    def test_forward_segment_of_a_first_passage_is_zero(self):
-        fdbk = TestRFCenterSegment._bare_feedback()
-        fdbk._clear_segments()
-        self.assertEqual(fdbk._accumulated_phase_for_forward_segment(), 0.0)
-
-    def _feedback_with_passage_grid(self, n_stations, carried):
-        """
-        Feedback holding a backfill + forward grid after a carried passage.
-
-        Parameters
-        ----------
-        n_stations
-            Number of RF stations in the ring.
-        carried
-            Forward segment the previous passage ended on, or None.
-
-        Returns
-        -------
-        fdbk, backfill_segments
-            The feedback, and the backfill segments of its grid.
-        """
-        fdbk = TestRFCenterSegment._bare_feedback()
-        fdbk._n_rf_stations_in_ring = n_stations
-        fdbk._forward_segment_carried_into_turn = carried
-        backfill_segments = TestAccumulatedPhasesAtCenters._segments(
-            carrier_omega=None if carried is None else carried.omega,
-            carried_phase=0.0
-            if carried is None
-            else carried.accumulated_phase,
-        )
-        fdbk._clear_segments()
-        for segment in backfill_segments:
-            fdbk._append_segment(segment)
-        fdbk._append_segment(
-            RFCenterSegment(
-                omega=SECOND_FORWARD_OMEGA,
-                duration=4 * T_RF_BOUNDARY,
-                residual=0.5 * T_RF_BOUNDARY,
-                centers=np.arange(3) * T_RF_BOUNDARY + 0.5 * T_RF_BOUNDARY,
-                accumulated_phase=backfill_segments[-1].accumulated_phase,
-            )
-        )
-        return fdbk, backfill_segments
-
-    def test_backfill_centre_phases_continue_the_carried_forward_segment(self):
-        carried = self._carried_forward()
-        fdbk, backfill_segments = self._feedback_with_passage_grid(2, carried)
-
-        np.testing.assert_array_equal(
-            fdbk._backfill_center_phases(),
-            accumulated_phases_at_centers(
-                carried.accumulated_phase, carried.omega, backfill_segments
-            ),
-        )
-
-    def test_single_station_ring_centre_phases_are_zero(self):
-        fdbk, _ = self._feedback_with_passage_grid(
-            1, self._carried_forward(accumulated_phase=0.0)
-        )
-        phases = fdbk._backfill_center_phases()
-        self.assertEqual(len(phases), sum(BACKFILL_LENGTHS))
-        self.assertTrue(np.all(phases == 0.0))
-        self.assertFalse(np.any(np.signbit(phases)))
-
-    def test_first_passage_centre_phases_are_zero(self):
-        fdbk, _ = self._feedback_with_passage_grid(2, None)
-        phases = fdbk._backfill_center_phases()
-        self.assertEqual(len(phases), sum(BACKFILL_LENGTHS))
-        self.assertTrue(np.all(phases == 0.0))
-
-    def test_a_grid_without_backfill_has_no_centre_phases(self):
-        fdbk = TestRFCenterSegment._bare_feedback()
-        fdbk._forward_segment_carried_into_turn = self._carried_forward()
-        fdbk._n_rf_stations_in_ring = 2
-        fdbk._clear_segments()
-        fdbk._append_segment(self._carried_forward())
-        self.assertEqual(len(fdbk._backfill_center_phases()), 0)
 
 
 class TestBackfillSpanWalksSegments(BLonDTestCase):
@@ -973,8 +516,7 @@ class TestBackfillSpanWalksSegments(BLonDTestCase):
     passage are ``_segments[:-1]``: the grid is cleared at the start of
     every passage, the backfill generation appends exactly one segment per
     elapsed frequency span, and the forward generation then appends exactly
-    one more. The phase each segment stores is tested in
-    ``TestAccumulatedPhases`` and ``TestSegmentsCarryTheAccumulatedPhase``.
+    one more.
     """
 
     @staticmethod

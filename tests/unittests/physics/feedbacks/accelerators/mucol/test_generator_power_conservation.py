@@ -42,9 +42,13 @@ from blond.physics.feedbacks.cavity_solvers import (
     cavity_response_sparse_matrix,
 )
 from blond.physics.feedbacks.generator_current_controller import (
+    GeneratorCurrentPIController,
     current_limit_from_power,
 )
 from blond.testing.backend_testing import BLonDTestCase
+
+from .ramped_ring import R_OVER_Q as RING_R_OVER_Q
+from .ramped_ring import track_ramped_ring
 
 # RCS1-like cavity (matches the sibling feedback tests).
 R_OVER_Q = 518.0
@@ -348,6 +352,141 @@ class TestPowerCurrentRoundTrip(BLonDTestCase):
                     magnitude,
                     rtol=1e-12,
                 )
+
+
+class TestGeneratorEnergyBalanceOnAMultiSectionRamp(BLonDTestCase):
+    r"""
+    The generator's net energy is stored in the cavity or given to the beam.
+
+    Per passage and per cavity,
+
+    .. math::
+        \int (P_\mathsf{for} - P_\mathsf{refl})\,dt
+            = \Delta U + E_\mathsf{beam},
+
+    with ``U = |V|^2 / (2 omega (R/Q))`` between the last cell of the
+    previous passage and the last cell of this one, so over the backfill
+    span and the forward span. ``E_beam`` is taken from the wave the
+    station kicks with, not from the envelope. The balance closes only if
+    the beam- and the generator-driven component of the voltage ring at
+    one frequency.
+    """
+
+    N_TURNS = 5
+    # Of the generator's net energy; the present discretisation leaves up
+    # to 3e-6.
+    TOLERANCE = 1e-5
+
+    @staticmethod
+    def _controller(generator_current_bias):
+        """
+        Build a PI loop that settles in a few microseconds.
+
+        Parameters
+        ----------
+        generator_current_bias
+            Matched generator current [A].
+
+        Returns
+        -------
+        controller
+            The controller of one station.
+        """
+        gain_proportional = 0.3 / (RING_R_OVER_Q * 2 * np.pi * F_RF * 1e-6)
+        return GeneratorCurrentPIController(
+            gain_proportional=gain_proportional,
+            gain_integral=gain_proportional / 20e-6,
+            generator_current_bias=generator_current_bias,
+            n_delay=81,
+        )
+
+    @staticmethod
+    def _energies(feedback, previous, passage, omega, n_cavities):
+        """
+        Net generator, stored and beam energy of one passage.
+
+        Parameters
+        ----------
+        feedback
+            Feedback of the station.
+        previous, passage
+            Two consecutive passages of the station.
+        omega
+            Design RF [rad/s] at this passage.
+        n_cavities
+            Cavities of the station.
+
+        Returns
+        -------
+        generator, stored, beam
+            Energies per cavity [J].
+        """
+        voltage = np.concatenate(
+            (previous.antenna_voltage[-1:], passage.antenna_voltage)
+        )
+        rotation = np.concatenate(
+            (previous.generator_rotation[-1:], passage.generator_rotation)
+        )
+        # The command of a cell is held over the step into the next one.
+        current = np.concatenate(
+            (previous.generator_current[-1:], passage.generator_current[:-1])
+        )
+
+        def net_power(cells):
+            return feedback.generator_power(
+                current
+            ) - feedback.reflected_power(
+                generator_current=current,
+                antenna_voltage=voltage[cells],
+                generator_frame_rotation=rotation[cells],
+            )
+
+        generator = np.sum(
+            passage.step_durations
+            * 0.5
+            * (net_power(slice(None, -1)) + net_power(slice(1, None)))
+        )
+        stored = (abs(voltage[-1]) ** 2 - abs(voltage[0]) ** 2) / (
+            2 * omega * RING_R_OVER_Q
+        )
+        beam = np.sum(passage.charge * passage.applied_voltage) / n_cavities
+        return float(generator), float(stored), float(beam)
+
+    def test_balance_closes_on_every_passage(self):
+        """Two sections with one beam, four with two, PI loop running."""
+        for n_sections, two_beams in ((2, False), (4, True)):
+            ring = track_ramped_ring(
+                n_sections=n_sections,
+                n_turns=self.N_TURNS,
+                two_beams=two_beams,
+                controller_factory=self._controller,
+            )
+            for station, passages in enumerate(ring.passages):
+                # With two beams every other passage was projected forward
+                # by the one before it and has no backfill span.
+                self.assertGreaterEqual(
+                    sum(passage.n_backfill > 0 for passage in passages[1:]),
+                    self.N_TURNS - 1,
+                )
+                for index in range(1, len(passages)):
+                    passage = passages[index]
+                    with self.subTest(
+                        n_sections=n_sections, station=station, index=index
+                    ):
+                        generator, stored, beam = self._energies(
+                            ring.feedbacks[station],
+                            passages[index - 1],
+                            passage,
+                            ring.clock.omega[passage.visit],
+                            ring.n_cavities,
+                        )
+                        # The generator does feed the beam here.
+                        self.assertGreater(beam, 5.0)
+                        self.assertAlmostEqual(
+                            generator,
+                            stored + beam,
+                            delta=self.TOLERANCE * abs(generator),
+                        )
 
 
 if __name__ == "__main__":

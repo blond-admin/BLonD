@@ -586,7 +586,7 @@ class GeneratorCurrentPIController(GeneratorCurrentController):
     @property
     def n_delay(self) -> int:
         """
-        Loop delay in coarse-grid samples, fixed at construction.
+        Loop delay in controller samples, fixed at construction.
 
         Read-only: the delay line is sized once, in ``__init__``, so a write
         here could never change the delay. Rejecting it makes an attempted

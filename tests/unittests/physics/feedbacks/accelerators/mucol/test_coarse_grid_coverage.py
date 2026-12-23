@@ -136,7 +136,9 @@ def _track_two_stations(
     Returns
     -------
     unwritten
-        One entry per checked passage: ``(n_backfill_cells, n_unwritten)``.
+        One entry per checked passage: ``(n_backfill_cells, n_unwritten,
+        beam_kick)``, the last one the largest step [V] of the
+        beam-sourced voltage on the forward span.
     """
     cycle = ConstantMagneticCycle(
         reference_particle=mu_plus, value=ENERGY, in_unit="total energy"
@@ -184,7 +186,11 @@ def _track_two_stations(
             n_backfill = len(feedback._rf_centers) - int(
                 feedback._rf_centers_lengths[-1]
             )
-            unwritten.append((n_backfill, n_unwritten))
+            beam_voltage = feedback.antenna_voltage_beam_coarse_grid
+            beam_kick = float(
+                np.max(np.abs(np.diff(beam_voltage[n_backfill:])))
+            )
+            unwritten.append((n_backfill, n_unwritten, beam_kick))
             if skip_backfill_replay and n_backfill > 0:
                 raise _StopTracking
 
@@ -210,6 +216,9 @@ def _track_two_stations(
             reinsertion=True,
         ),
     )
+    # The bunch is matched about dt = 0; the profile window covers the
+    # second RF period.
+    beam._dt.array_local += t_rf
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
@@ -235,19 +244,23 @@ class TestEveryAntennaCellIsWrittenEachPassage(BLonDTestCase):
                     )
                     self.assertEqual(len(unwritten), N_TURNS * N_STATIONS)
                     self.assertTrue(
-                        any(n_backfill > 0 for n_backfill, _ in unwritten),
+                        any(n_backfill > 0 for n_backfill, _, _ in unwritten),
                         msg="no passage replayed a backfill span",
                     )
                     self.assertEqual(
-                        [n_unwritten for _, n_unwritten in unwritten],
+                        [n_unwritten for _, n_unwritten, _ in unwritten],
                         [0] * len(unwritten),
                     )
+                    # The bunch loads the cavity on every passage, so the
+                    # beam-sourced grid is written by a charged cell too.
+                    for _, _, beam_kick in unwritten:
+                        self.assertGreater(beam_kick, 1e-3 * V_DESIGN)
 
     def test_the_harness_finds_cells_left_unwritten(self):
         unwritten = _track_two_stations(
             use_kernel=True, with_controller=False, skip_backfill_replay=True
         )
-        n_backfill, n_unwritten = unwritten[-1]
+        n_backfill, n_unwritten, _ = unwritten[-1]
         self.assertGreater(n_backfill, 0)
         # Each of the three grids keeps every skipped backfill cell unset.
         self.assertGreaterEqual(n_unwritten, 3 * n_backfill)

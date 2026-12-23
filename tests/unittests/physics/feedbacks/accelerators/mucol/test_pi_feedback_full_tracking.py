@@ -456,11 +456,8 @@ class TestPIStepsOnEveryTrackedCell(BLonDTestCase):
     hold: a stepped loop varies it there.
 
     Both are asserted in the regime where every frame rotation is exactly
-    unity (multi-section, constant energy, no phase loop --
-    ``phi_acc = phi_rf_loop = 0``), so the expectation is
-    unambiguous. Under a ramp each backfill cell is regulated in the frame
-    of the phase accumulated up to it; that frame is pinned by
-    ``TestKickFrameVoltageIsContinuousAcrossBackfill``, not here.
+    unity (multi-section, constant energy, no phase loop), so the
+    expectation is unambiguous.
     """
 
     ENERGY = 4.0e9
@@ -627,18 +624,12 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
     r"""
     The kick-frame antenna voltage must not jump where nothing happens.
 
-    The controller regulates, and the station applies, the antenna voltage
-    in the KICK frame. With beam but no generator drive, on resonance and
-    without an RF-frequency offset, that voltage is the beam-induced
-    envelope rotated by the grid-vs-carrier phase accumulated so far, and
-    between two adjacent coarse cells without a beam deposit only two
-    things may change it:
-
-    - the cavity decay, ``|V_next| / |V_prev| = exp(-omega dt / (2 Q_L))``
-      (the exact propagator, on resonance);
-    - the smooth drift of the accumulated phase, ``(omega_carrier -
-      omega_k) dt``, of the backfill segment ``k`` being replayed against
-      the previous passage's forward carrier.
+    The controller regulates, and the station applies, the coarse antenna
+    voltage. With beam but no generator drive and on resonance, that
+    voltage is the beam-induced envelope against the design RF of each
+    ring segment, and between two adjacent coarse cells without a beam
+    deposit only the cavity decay may change it, ``|V_next| / |V_prev| =
+    exp(-omega dt / (2 Q_L))`` (the exact propagator). Its phase stays.
 
     It is checked at every place where the grid changes hands -- (a) the
     last forward cell of passage ``m`` to the first backfill cell of
@@ -650,21 +641,14 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
 
     **Gates.** A coarse step is at most ``1.5 t_rf``: a segment's unfilled
     tail (at most one period) plus the next segment's first local centre
-    (half a period into it). The frequency spread over one passage
-    interval is below the one-turn change ``omega(E + dE_turn) -
-    omega(E)``, largest at the injection energy: ``2.8e4`` rad/s on this
-    fast ramp. So a phase step is below ``3.3e-5`` rad and a magnitude
-    step below ``1.5 pi / Q_L = 3.7e-6``; the gates sit ``GATE_FACTOR``
-    above both, at ``3.3e-4`` rad and ``3.7e-5``.
+    (half a period into it). So a magnitude step is below ``1.5 pi / Q_L =
+    3.7e-6``; its gate sits ``GATE_FACTOR`` above, at ``3.7e-5``. The
+    phase gate is rounding of the recovered voltage.
 
-    **What it catches.** Rotating the whole backfill span of passage
-    ``m + 1`` with that passage's FINAL accumulated phase, while the last
-    forward cell of passage ``m`` carries passage ``m``'s, makes the
-    voltage jump at (a) by the whole per-passage increment -- measured
-    0.136 .. 0.140 rad on two sections and 0.203 .. 0.211 rad on four,
-    400 to 650 times the phase gate. A frame rotation never changes
-    ``|V|``, so that defect leaves the magnitude alone; the magnitude gate
-    guards the per-cell rotation against changing it.
+    **What it catches.** A resonance other than the design RF of the
+    segment being replayed turns the voltage inside the backfill span, by
+    0.14 rad per passage on two sections if it is the design RF of the
+    previous passage.
 
     **Fixture.** A zero-gain, zero-bias controller and a zero feedforward
     bias and initial voltage keep the generator-sourced component exactly
@@ -681,15 +665,17 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
     DELTA_E_TURN = 20.0e6
     N_TURNS = 3
     GATE_FACTOR = 10.0
+    # Rounding of the recovered voltage; measured at most 2.5e-15 rad.
+    PHASE_GATE = 1.0e-13
     # The recovered voltage carries rounding of order |V_set| * eps ~ 7e-9
     # V; a deposit leaves ~1.6 MV, so every checked cell must hold far more
     # than that floor for its phase to mean anything.
     MIN_CHECKED_VOLTAGE = 1.0e5
 
     @classmethod
-    def _gates(cls, n_sections: int) -> tuple[float, float]:
+    def _magnitude_gate(cls, n_sections: int) -> float:
         """
-        Phase and magnitude gates for adjacent cells without a deposit.
+        Magnitude gate for adjacent cells without a deposit.
 
         Parameters
         ----------
@@ -698,20 +684,14 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
 
         Returns
         -------
-        phase_gate, magnitude_gate
-            Largest admissible ``|angle(V_next / V_prev)|`` [rad] and
-            ``| |V_next| / |V_prev| - 1 |``.
+        magnitude_gate
+            Largest admissible ``| |V_next| / |V_prev| - 1 |``.
         """
         harmonic = int(HARMONIC - HARMONIC % (2 * n_sections))
         omega_rf = _design_omega_rf(cls.ENERGY, harmonic)
         largest_step = 1.5 * 2.0 * np.pi / omega_rf
-        frequency_spread = (
-            _design_omega_rf(cls.ENERGY + cls.DELTA_E_TURN, harmonic)
-            - omega_rf
-        )
-        phase_bound = frequency_spread * largest_step
         decay_bound = omega_rf * largest_step / (2.0 * Q_L)
-        return cls.GATE_FACTOR * phase_bound, cls.GATE_FACTOR * decay_bound
+        return cls.GATE_FACTOR * decay_bound
 
     def _record(self, n_sections: int, delta_e_turn: float) -> tuple:
         """
@@ -877,7 +857,7 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
         """
         controllers, passages = self._record(n_sections, delta_e_turn)
         self._assert_fixture_premises(controllers, passages)
-        phase_gate, magnitude_gate = self._gates(n_sections)
+        magnitude_gate = self._magnitude_gate(n_sections)
         checked = {}
         for station_index, controller in enumerate(controllers):
             voltage = V_DESIGN - np.array(controller.errors)
@@ -901,13 +881,13 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
                     )
                     self.assertLess(
                         float(phase_step.max()),
-                        phase_gate,
+                        self.PHASE_GATE,
                         f"{n_sections} section(s), station {station_index}: "
                         f"the kick-frame voltage turns by "
                         f"{float(phase_step.max()):.4e} rad at a "
                         f"'{kind}' step (cell {int(later[worst])}; all such "
                         f"steps: {np.array2string(phase_step[:6])}), gate "
-                        f"{phase_gate:.3e} rad",
+                        f"{self.PHASE_GATE:.3e} rad",
                     )
                     self.assertLess(
                         float(magnitude_step.max()),
@@ -937,17 +917,16 @@ class TestKickFrameVoltageIsContinuousAcrossBackfill(BLonDTestCase):
 
     def test_constant_energy_control_four_sections(self):
         """
-        Control: without a ramp the accumulated phase is exactly zero.
+        Control: the same ring, recording and gates without a ramp.
 
-        Same ring, recording and gates; only ``delta_e_turn = 0``. The
-        voltage must be continuous whatever the rotation bookkeeping, so a
-        failure of the ramped cases comes from the ramp, not the fixture.
+        A failure of the ramped cases alone comes from the ramp, not the
+        fixture.
         """
         self._assert_continuous(4, 0.0)
 
     def test_single_section_control_fast_ramp(self):
         """
-        Control: a single section accumulates no phase, ramp or not.
+        Control: a single section replays no other station's segment.
 
         Its later passages have no backfill span at all, so only the
         passage boundary is checked, on the same fast ramp.
@@ -969,16 +948,10 @@ class TestDrivenSteadyStateFastRamp(BLonDTestCase):
     moves and however many RF stations the ring has. Single section does, to
     ~2e-12.
 
-    Multi-section used to rotate the carried antenna voltage by the per-turn
-    grid-vs-carrier phase ``sum_k (omega_k - omega_0) T_seg,k``, which is a
-    registration phase of the *piecewise* coarse grid against the single
-    forward demodulation carrier. Applying it to the state also hit the
-    generator-driven field -- which carries no such error, being re-injected
-    on the current grid every cell -- and the constant drive then pulled the
-    rotating state back toward the real axis, so ``|V_ant|`` drifted ~3 %
-    over 5 turns (~0.6 %/turn, diverging). The phase is now carried on the
-    demodulation/readout carrier, where it belongs, leaving the state and
-    hence the driven steady state exact.
+    The voltage state itself must never be rotated by a bookkeeping phase:
+    that turns the generator-driven field too, and the constant drive then
+    pulls it back, which shows as a drift of ``|V_ant|`` (0.6 % per turn
+    here for 0.14 rad per passage).
     """
 
     ENERGY = 4.0e9
@@ -1040,34 +1013,32 @@ class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
     the backfill span included (``TestReflectedPower`` pins that limit on
     single samples).
 
-    The composed grid carries the generator component rotated per cell --
-    a backfill cell by the phase accumulated up to it, the forward span by
-    the passage's -- so the default readout must subtract the generator
-    current with the same per-cell rotation. With the passage's rotation on
-    a backfill cell instead, the two differ by the phase ``delta`` still to
-    accumulate there, and the ratio becomes ``|2 exp(i delta) - 1|**2 ~
-    1 + 2 delta**2``. The same readout with the passage's rotation passed
-    explicitly shows that such cells exist, so a pass is not vacuous.
-
-    Measured with the passage's rotation as the default, on the first
-    backfill cell of every station's second and later passages: 3.8e-2 ..
-    3.9e-2 on two sections and 8.4e-2 .. 8.9e-2 on four -- ``2 delta**2``
-    of the 0.14 and 0.21 rad passage increments that
-    ``TestKickFrameVoltageIsContinuousAcrossBackfill`` measures.
+    The composed grid carries the generator component rotated per cell, by
+    the phase-loop offset in force there, so the default readout must
+    subtract the generator current with the same per-cell rotation. The
+    ramped runs step the offset by ``STEP`` between two turns, which the
+    backfill span of the next passage does not know yet; with the
+    passage's rotation on it the ratio becomes ``|2 exp(i STEP) - 1|**2 ~ 1 + 2 STEP**2``. The same
+    readout with the passage's rotation passed explicitly shows that such
+    cells exist, so a pass is not vacuous.
     """
 
     ENERGY = 4.0e9
     DELTA_E_TURN = 20.0e6
     N_TURNS = 3
-    #: Measured on this ramp: the default readout sits within 2.2e-15 of 1
-    #: on every cell; the passage's rotation on a backfill cell moves it by
-    #: ``2 delta**2``, i.e. by 1e-2 already at 0.07 rad.
+    #: Phase-loop offset [rad] the ramped runs step to after turn 0.
+    STEP = 0.1
+    #: The default readout sits within 2.2e-15 of 1 on every cell; the
+    #: passage's rotation on a cell before the step moves it by
+    #: ``2 STEP**2 = 2e-2``.
     GATE = 1.0e-8
     #: Smallest deviation the passage's rotation must produce somewhere on
     #: the backfill span of a ramped multi-section run (non-vacuity).
     MIN_PASSAGE_ROTATION_ERROR = 1.0e-3
 
-    def _record(self, n_sections: int, delta_e_turn: float) -> list:
+    def _record(
+        self, n_sections: int, delta_e_turn: float, step: float
+    ) -> list:
         """
         Track a driven, beam-free ring and record the reflection ratios.
 
@@ -1077,6 +1048,8 @@ class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
             Number of RF stations.
         delta_e_turn
             Reference energy gain per turn [eV].
+        step
+            Phase-loop offset [rad] every station steps to after turn 0.
 
         Returns
         -------
@@ -1105,6 +1078,8 @@ class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
                         ),
                     }
                 )
+            for station in stations:
+                station.phi_rf_loop = step
 
         _run_config(
             n_sections,
@@ -1118,7 +1093,7 @@ class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
         return records
 
     def _assert_total_reflection(
-        self, n_sections: int, delta_e_turn: float
+        self, n_sections: int, delta_e_turn: float, step: float
     ) -> float:
         """
         Gate the default readout on every cell of every passage.
@@ -1129,6 +1104,8 @@ class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
             Number of RF stations.
         delta_e_turn
             Reference energy gain per turn [eV].
+        step
+            Phase-loop offset [rad] every station steps to.
 
         Returns
         -------
@@ -1136,7 +1113,7 @@ class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
             Largest deviation from 1 of the ratio with the passage's
             rotation over all backfill cells, for the non-vacuity checks.
         """
-        records = self._record(n_sections, delta_e_turn)
+        records = self._record(n_sections, delta_e_turn, step)
         worst_passage_rotation_error = 0.0
         for index, record in enumerate(records):
             n_cells = len(record["ratio"])
@@ -1174,124 +1151,23 @@ class TestReflectedPowerIsTotalOnEveryCell(BLonDTestCase):
 
     def test_two_sections_fast_ramp(self):
         """Two sections: the backfill span is half of every passage."""
-        worst = self._assert_total_reflection(2, self.DELTA_E_TURN)
+        worst = self._assert_total_reflection(2, self.DELTA_E_TURN, self.STEP)
         self.assertGreater(worst, self.MIN_PASSAGE_ROTATION_ERROR)
 
     def test_four_sections_fast_ramp(self):
         """Four sections: three backfill segments per passage."""
-        worst = self._assert_total_reflection(4, self.DELTA_E_TURN)
+        worst = self._assert_total_reflection(4, self.DELTA_E_TURN, self.STEP)
         self.assertGreater(worst, self.MIN_PASSAGE_ROTATION_ERROR)
 
-    def test_constant_energy_control_four_sections(self):
+    def test_no_offset_control_four_sections(self):
         """
-        Control: without a ramp every rotation is exactly unity.
+        Control: without an offset every rotation is exactly unity.
 
-        The passage's rotation is then right on every backfill cell too, so
-        a failure of the ramped cases comes from the ramp, not the fixture.
+        The ramp itself rotates nothing: the passage's rotation is then
+        right on every backfill cell too.
         """
-        worst = self._assert_total_reflection(4, 0.0)
+        worst = self._assert_total_reflection(4, self.DELTA_E_TURN, 0.0)
         self.assertLess(worst, self.GATE)
-
-
-class TestTrackReadsTheForwardSegmentPhase(BLonDTestCase):
-    """
-    Each passage takes its accumulated phase from its forward segment.
-
-    On a driven, beam-free fast ramp every passage must hand the
-    demodulation and the readout the forward segment's
-    ``accumulated_phase``, and that phase must grow from one
-    passage to the next by exactly the increment of this passage's backfill
-    segments against the previous passage's forward carrier. The run is
-    beam-free because the phase bookkeeping is the only thing under test.
-    """
-
-    ENERGY = 4.0e9
-    DELTA_E_TURN = 20.0e6
-    N_TURNS = 4
-
-    def _record_passages(self, n_sections: int) -> dict:
-        """
-        Track the ring and record every passage of every station.
-
-        Parameters
-        ----------
-        n_sections
-            Number of RF stations in the ring.
-
-        Returns
-        -------
-        dict
-            Per station index, one ``(segments, forward_accumulated_phase)``
-            tuple per passage, in passage order.
-        """
-        passages: dict = {}
-        original_track = IQCavityFeedbackCoarseGrid._track
-
-        def recording_track(feedback, beam):
-            original_track(feedback, beam)
-            passages.setdefault(feedback.section_index, []).append(
-                (
-                    tuple(feedback._segments),
-                    feedback._forward_accumulated_phase,
-                )
-            )
-
-        with mock.patch.object(
-            IQCavityFeedbackCoarseGrid, "_track", recording_track
-        ):
-            _run_config(
-                n_sections,
-                self.ENERGY,
-                self.DELTA_E_TURN,
-                self.N_TURNS,
-                intensity=0.0,
-                use_controller=False,
-            )
-        return passages
-
-    def test_carrier_phase_is_the_forward_segment_phase(self):
-        passages = self._record_passages(2)
-        for section, records in passages.items():
-            for index, (segments, phase) in enumerate(records):
-                with self.subTest(section=section, passage=index):
-                    self.assertEqual(phase, segments[-1].accumulated_phase)
-
-    def test_forward_phase_grows_by_the_backfill_increment(self):
-        passages = self._record_passages(2)
-        n_checked = 0
-        for section, records in passages.items():
-            for index in range(1, len(records)):
-                previous_forward = records[index - 1][0][-1]
-                segments = records[index][0]
-                backfill = segments[:-1]
-                increments = (
-                    previous_forward.omega
-                    - np.array([segment.omega for segment in backfill])
-                ) * np.array([segment.duration for segment in backfill])
-                with self.subTest(section=section, passage=index):
-                    self.assertEqual(
-                        segments[-1].accumulated_phase,
-                        previous_forward.accumulated_phase
-                        + float(np.sum(increments)),
-                    )
-                n_checked += 1
-        self.assertGreater(n_checked, 0)
-        # The fast ramp really accumulates a phase, so the pin is not
-        # satisfied by zeros.
-        self.assertGreater(
-            max(
-                abs(records[-1][0][-1].accumulated_phase)
-                for records in passages.values()
-            ),
-            0.0,
-        )
-
-    def test_single_section_accumulates_exactly_zero(self):
-        passages = self._record_passages(1)
-        for records in passages.values():
-            for segments, _ in records:
-                for segment in segments:
-                    self.assertEqual(segment.accumulated_phase, 0.0)
 
 
 class TestDrivenFeedbackIsPhaseNeutralWithoutBeam(BLonDTestCase):
@@ -1304,11 +1180,9 @@ class TestDrivenFeedbackIsPhaseNeutralWithoutBeam(BLonDTestCase):
     ``TestDrivenSteadyStateFastRamp`` for the magnitude), so the feedback
     must be a no-op -- ``phase_correction == 0`` on every turn. The
     generator drive is locked to the DESIGN frequency, whose per-segment
-    values the coarse grid already samples, so the driven field carries no
-    grid-vs-carrier registration phase: adding the multi-section
-    registration phase ``Psi = sum_k (omega_k - omega_0) T_seg,k`` to the
-    generator-driven component at the readout is a bookkeeping error that
-    walks the bucket off the design synchronous phase with no beam at all.
+    values the coarse grid already samples, so the driven field stays in
+    phase with the RF; any phase added to it at the readout walks the
+    bucket off the design synchronous phase with no beam at all.
     """
 
     ENERGY = 4.0e9
@@ -1582,7 +1456,9 @@ class TestPIFullTrackingMultiSectionSlowRamp(BLonDTestCase):
     # and the current response by <= 1.7e-6 -- marginally beyond the 1e-6
     # pin tolerance, a real (declared) modelling shift, not FP noise.
     # Both stations still hold the setpoint and respond to the loading,
-    # which the behavioural tests above assert independently.
+    # which the behavioural tests above assert independently. (The
+    # registration phase and the kick-frame rotation no longer exist;
+    # removing them moved these pins by <= 9.2e-10.)
     # Regenerated 2026-09-02 for the PI-on-every-tracked-cell change: the
     # loop now regulates over the backfill span rather than holding the
     # forward pass's last command. On this slow ramp the move is only
@@ -1670,69 +1546,40 @@ class TestPIFullTrackingMultiSectionFastRamp(BLonDTestCase):
     """
     Two sections, strong beam loading, transition-adjacent fast ramp.
 
-    This configuration used to be excluded: the multi-section grid-vs-carrier
-    registration phase was applied as a rotation of the antenna-voltage
-    state, which on the fast ramp dragged the driven field off its steady
-    state (see ``TestDrivenSteadyStateFastRamp``) and made a PI
-    characterization here meaningless. With that phase carried on the
-    demodulation/readout carrier instead, the fast ramp behaves like the
-    slow one: both loops restore the setpoint by the end of every turn (to
-    ~1e-16 relative here) while the ramp is 5x steeper at 1/16 the energy.
+    Both loops restore the setpoint by the end of every turn (to ~1e-16
+    relative here) although the ramp is 5x steeper than the slow one, at
+    1/16 the energy.
     """
 
     ENERGY = 4.0e9
     DELTA_E_TURN = 20.0e6
     N_TURNS = 6
 
-    # Regenerated with the split coarse envelope (generator- vs
-    # beam-sourced components; see ``_update_frame_rotations``): these
-    # pins previously encoded the driven multi-section readout-phase
-    # artefact this configuration exists to expose -- the registration
-    # phase ``Psi ~ 0.14 rad/turn/station`` was applied to the
-    # generator-driven field too, and the PI partially fought that
-    # bookkeeping rotation. With the generator component design-anchored
-    # and the PI regulating the kick-frame sum, |V_ant| moved by up to
-    # 1.8e-2 relative and the current response by up to ~9 % here.
-    # ``TestDrivenFeedbackIsPhaseNeutralWithoutBeam`` pins the fixed
-    # zero-intensity behaviour these numbers now build on.
-    # Regenerated again for the registration-phase reference fix (the
-    # increment is now referred to the PREVIOUS passage's design carrier;
-    # see ``RFCenterSegment.accumulated_phase``). See
-    # ``test_pinned_trajectories`` for the size of that move.
-    # Regenerated once more (2026-09-02) for the PI-on-every-tracked-cell
-    # change: the loop now regulates over the backfill span instead of
-    # holding the forward pass's last command there, which on this fast
-    # ramp moved |V_ant| by ~0.75 % relative -- the physics of the change,
-    # not FP noise. ``TestPIStepsOnEveryTrackedCell`` pins the stepping
-    # itself; the four behavioural gates in this class are independent of
-    # these numbers.
-    # Regenerated for bin-centred fine sampling (2026-09-10): voltage moves
-    # by <= 2.19e-5 relative; the physical validation gates remain unchanged.
-    # Regenerated (2026-09-11) for the per-cell backfill frame rotations and
-    # the removal of the forward-Euler coarse step: ``v_min`` moved by at
-    # most 3.46e-6 relative (101.7 V, turn 5 / section 1) and ``i_max_dev``
-    # by at most 1.03e-4 (5.8 mA, turn 4 / section 0). The exact coarse step
-    # accounts for 4.0e-8 / 1.22e-6 of that, including the whole turn-0 move;
-    # the rest is the per-cell rotation, which has no phase to act on before
-    # turn 1. The physical validation gates remain unchanged.
+    # Recorded with every field component ringing at the design RF of each
+    # ring segment. Against the pins before, which referred the beam-driven
+    # field to the design RF of the previous passage, ``v_min`` moved by at
+    # most 3.49e-6 relative (102 V, turn 5 / section 0) and ``i_max_dev``
+    # by at most 1.02e-4 (5.7 mA, turn 4 / section 0). Turn 0 did not move:
+    # it has no previous passage.
+    # Regenerate with PI_TRACKING_PRINT_PINS=1.
     PIN_V_MIN = np.array(
         [
             [29587938.133928843, 29544294.27454843],
-            [29455641.705598153, 29334221.368279517],
-            [29204049.460080918, 29095336.204429694],
-            [29028740.29674523, 29013179.733474284],
-            [29048524.23273264, 29131267.16098882],
-            [29248811.304775227, 29377900.469029594],
+            [29455667.58807021, 29334247.289884906],
+            [29204098.465065338, 29095384.73945149],
+            [29028809.406486213, 29013248.879652996],
+            [29048611.13738886, 29131354.43349348],
+            [29248913.2392718, 29378001.535326764],
         ]
     )
     PIN_I_MAX_DEV = np.array(
         [
             [56.698917272010874, 56.77562101799427],
-            [56.858944589660965, 56.87413986935526],
-            [56.78474041226436, 56.613193448518324],
-            [56.40245734438234, 56.21463663951346],
-            [56.086838727884334, 56.06397329361385],
-            [56.140369612472156, 56.27334676177378],
+            [56.85981266872841, 56.87517773206521],
+            [56.787572247349274, 56.61606403911973],
+            [56.40729494150893, 56.21891711844283],
+            [56.09252910853437, 56.06842269242034],
+            [56.145355788852875, 56.276666029133516],
         ]
     )
 
@@ -1779,38 +1626,7 @@ class TestPIFullTrackingMultiSectionFastRamp(BLonDTestCase):
         self.assertLess(float(sigma[-1]), 3.0 * float(sigma[0]))
 
     def test_pinned_trajectories(self):
-        """
-        Characterization: the exact recorded trajectories.
-
-        MOVED by the registration-phase reference fix. The per-passage
-        increment of the accumulated phase (stored per segment as
-        ``RFCenterSegment.accumulated_phase`` since 2026-09-11, without
-        moving any number) is now referred to
-        the PREVIOUS passage's forward-segment design carrier,
-        ``sum_k (omega_prev - omega_k) T_seg,k``, instead of to this
-        passage's carrier with the opposite sign. This configuration --
-        DRIVEN, two sections, accelerating on the fast ramp -- is exactly
-        the one that change acts on, so the trajectories really do differ:
-        the two expressions agree only to first order in the design-
-        frequency programme (they differ by its second difference, which
-        vanishes identically for a linear ramp), and the surviving
-        curvature term feeds through the demodulation/readout carrier into
-        the beam-loading sag the PI then regulates against.
-
-        Measured size of the move: ``v_min`` shifted by at most 4913.32 V
-        on ~2.98e7 V (1.65e-4 relative; worst at turn 4 / section 1,
-        29825765.18 -> 29830678.50 V) and ``i_max_dev`` by at most
-        0.0492457 A on ~50.2 A (9.81e-4 relative; worst at turn 3 /
-        section 0, 50.21869159 -> 50.16944594 A). Turn 0 is unchanged to
-        roundoff (1.3e-16 relative) in both, as it must be: the first
-        passage of a station has no previous carrier and so contributes
-        exactly zero.
-
-        The physics gates in this class (sag, loop response, setpoint
-        recovery, bounded bunch) all still hold at their existing
-        thresholds -- this is a bookkeeping-phase correction, not a change
-        of regime.
-        """
+        """Characterization: the exact recorded trajectories."""
         if PRINT_PINS or self.PIN_V_MIN is None:
             self.skipTest("pins not recorded yet")
         np.testing.assert_allclose(
@@ -2066,9 +1882,7 @@ class TestPhaseStepWalksTheGeneratorFieldOff(BLonDTestCase):
         )
 
 
-class TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace(
-    unittest.TestCase
-):
+class TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace(BLonDTestCase):
     r"""
     A clocked step inside the profile window must not move the wake either.
 
@@ -2159,10 +1973,7 @@ class TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace(
             bunch_offsets.append(bunch_cell - n_backfill)
             coarse_lab_phases.append(
                 float(
-                    np.angle(
-                        feedback.antenna_voltage_coarse_grid[bunch_cell]
-                        * feedback._cell_kick_frame_rotations[bunch_cell]
-                    )
+                    np.angle(feedback.antenna_voltage_coarse_grid[bunch_cell])
                     + feedback._cell_phase_loop_offsets[bunch_cell]
                 )
             )
@@ -2208,8 +2019,7 @@ class TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace(
     def test_the_step_lands_inside_the_window_before_the_bunch(self):
         """Non-vacuity: the geometry puts a sample between the two cells."""
         # Forward cell 2: the cell the demodulation bins the bunch into.
-        # (Counting cells from the window start, as before 2026-12-21,
-        # gave 1.)
+        # (Counted from the window start instead it would be 1.)
         self.assertEqual(
             int(self.reference["bunch_offset"][self.STEP_TURN]), 2
         )
@@ -2502,10 +2312,9 @@ class TestPhaseLoopMeasuresTheBunchItKicks(BLonDTestCase):
     def test_escaped_particles_do_not_move_the_measured_centroid(self):
         """A few particles far outside the window leave the phase alone.
 
-        Twelve of 50 000 macroparticles moved 300 ns away shifted the
-        measured centroid phase by about 1.7 degrees while it was the
-        mean over every macroparticle; a pickup over the profile window
-        does not see them.
+        Twelve of 50 000 macroparticles moved 300 ns away shift the mean
+        phase over all macroparticles by 33.6 degrees; the measurement
+        takes the mean over the profile window, which does not see them.
         """
         errors = {}
         for escaped in (False, True):

@@ -30,12 +30,7 @@ below -- initialises in ``__init__`` / ``on_run_simulation``.
   ``RFCenterGridMixin._close_previous_turn_grid`` before it clears the
   previous turn's segments: ``_residual_time_carried_into_turn``, which
   ``RFCenterGridMixin._preceding_segment_residual`` reads back at a turn
-  boundary; ``_forward_segment_carried_into_turn``, the forward segment
-  the previous passage ended on, from whose ``omega`` and
-  ``accumulated_phase`` ``RFCenterGridMixin._backfill_accumulated_phases``
-  continues the accumulated phase (and
-  ``RFCenterGridMixin._backfill_center_phases`` the phase at every backfill
-  centre); and ``_last_rf_centers_entry``, the
+  boundary; and ``_last_rf_centers_entry``, the
   previous turn's last centre -- the only piece the host reads back (as a
   first-turn ``None`` / not-``None`` flag in its per-cell step sizing).
 - Walk results: ``_backfill_time_array`` /
@@ -54,8 +49,8 @@ below -- initialises in ``__init__`` / ``on_run_simulation``.
   ``RFCenterGridMixin.get_passed_time_forward_direction`` projection, and
   every read is gated on ``_last_tracked_beam_state_frwrd is not None``.
 - Plain host configuration: ``n_rf_periods_per_coarse_grid``,
-  ``section_index``, ``_parent_rf_station``, ``_ring_circumference`` and
-  ``_n_rf_stations_in_ring``. The inspection-only grid snapshots
+  ``section_index``, ``_parent_rf_station`` and ``_ring_circumference``.
+  The inspection-only grid snapshots
   (``current_slice_elements_forward``, ``reference_time_after_backfill``,
   ...) are not written here: the test variant
   ``blond.testing.cavity_feedback.DiagnosticIQCavityFeedbackCoarseGrid``
@@ -94,16 +89,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from blond.core.base import AltersReference
-from blond.physics.feedbacks.rf_center_segment import (
-    RFCenterSegment,
-    accumulated_phases,
-    accumulated_phases_at_centers,
-)
+from blond.physics.feedbacks.rf_center_segment import RFCenterSegment
 from blond.physics.rf_station import RFStationBaseClass
 
 if TYPE_CHECKING:
-    from numpy.typing import NDArray as NumpyArray
-
     from blond.core.beam.base import BeamBaseClass
     from blond.physics.feedbacks.cavity_feedback import (
         IQCavityFeedbackCoarseGrid,
@@ -457,9 +446,7 @@ class RFCenterGridMixin:
                 np.array(time_list[0] - start_time), np.diff(time_list)
             )
             # Grid geometry stays on the *design* RF clock (see
-            # forward_segment_omega_design); the RF-frequency offset
-            # enters only as the constant demodulation/readout phase,
-            # not the grid.
+            # forward_segment_omega_design).
             self._backfill_segment_omega_design_list = np.array(omega_list)
         else:
             # Durations since the walk's start, exactly as the branch above:
@@ -471,9 +458,7 @@ class RFCenterGridMixin:
                 np.asarray(time_list, dtype=float) - start_time
             )
             # Grid geometry stays on the *design* RF clock (see
-            # forward_segment_omega_design); the RF-frequency offset
-            # enters only as the constant demodulation/readout phase,
-            # not the grid.
+            # forward_segment_omega_design).
             self._backfill_segment_omega_design_list = np.array(omega_list)
 
         self._unify_same_frequency_time_points_backfill()
@@ -582,13 +567,6 @@ class RFCenterGridMixin:
         """
         if len(self._rf_centers) != 0:
             self._last_rf_centers_entry = self._rf_centers[-1]
-
-        # The forward segment the previous passage ended on: its carrier and
-        # accumulated phase are what this passage's backfill segments
-        # continue the accumulated phase from (see
-        # _backfill_accumulated_phases).
-        if self._segments:
-            self._forward_segment_carried_into_turn = self._segments[-1]
 
         # No segment has ever been generated: continue the tiling backwards
         # so the first passage is demodulated in the same frame as every
@@ -913,136 +891,6 @@ class RFCenterGridMixin:
         self._last_segment_omega_design = omega_design
         return rf_centers
 
-    def _carried_phase_reference(
-        self: IQCavityFeedbackCoarseGrid,
-    ) -> tuple[float, float | None]:
-        """
-        Phase and carrier this passage's backfill continues from.
-
-        The single rule both the per-segment and the per-centre phases of
-        the backfill span are built on: continue the forward segment the
-        previous passage ended on (``_forward_segment_carried_into_turn``),
-        against its carrier.
-
-        Returns
-        -------
-        carried_phase
-            Accumulated phase [rad] of that forward segment; ``0.0`` on a
-            station's first passage.
-        carrier_omega
-            Its design frequency [rad/s], or ``None`` when nothing
-            accumulates: a station's first passage (no carried segment)
-            and a single-station ring, whose passage is built at one
-            frequency.
-        """
-        carried = self._forward_segment_carried_into_turn
-        carrier_omega = (
-            carried.omega
-            if carried is not None and self._n_rf_stations_in_ring > 1
-            else None
-        )
-        carried_phase = 0.0 if carried is None else carried.accumulated_phase
-        return carried_phase, carrier_omega
-
-    def _backfill_accumulated_phases(
-        self: IQCavityFeedbackCoarseGrid,
-    ) -> NumpyArray:
-        """
-        Accumulated phase of each backfill segment about to be generated.
-
-        Continues the phase of the forward segment the previous passage
-        ended on (``_forward_segment_carried_into_turn``), against that
-        segment's carrier, over the frequency spans of the backfill walk
-        (``_backfill_segment_omega_design_list`` /
-        ``_backfill_time_array``); see
-        :func:`~blond.physics.feedbacks.rf_center_segment.accumulated_phases`.
-
-        Returns
-        -------
-        phases
-            One accumulated phase [rad] per backfill span, in order.
-
-        Notes
-        -----
-        Nothing accumulates on a station's first passage (no carried
-        segment) or on a single-station ring, whose passage is built at one
-        frequency; both keep the phase at exactly ``+0.0``, so those runs
-        stay bit-identical.
-
-        The phase is carried on the demodulation and readout carrier and
-        must never be applied as a rotation of the antenna-voltage state:
-        that would also rotate the generator-driven field, which is
-        re-injected on the current grid every coarse cell and carries no
-        such phase, and the phase error would become an amplitude drift. It
-        is also separate from the cavity resonance detuning
-        ``delta_omega_cavity_resonance``, whose precession the coarse recursion already applies on every
-        step.
-        """
-        carried_phase, carrier_omega = self._carried_phase_reference()
-        return accumulated_phases(
-            carried_phase=carried_phase,
-            carrier_omega=carrier_omega,
-            segment_omegas=self._backfill_segment_omega_design_list,
-            segment_durations=self._backfill_time_array,
-        )
-
-    def _backfill_center_phases(
-        self: IQCavityFeedbackCoarseGrid,
-    ) -> NumpyArray:
-        """
-        Accumulated phase at every backfill centre of the current grid.
-
-        The per-centre counterpart of :meth:`_backfill_accumulated_phases`,
-        read off the backfill segment records (``_segments[:-1]``) and
-        continued from the same carried phase and carrier; see
-        :func:`~blond.physics.feedbacks.rf_center_segment.accumulated_phases_at_centers`.
-
-        Returns
-        -------
-        phases
-            One accumulated phase [rad] per backfill centre, in grid order;
-            empty when the passage has no backfill span.
-
-        Notes
-        -----
-        ORDERING: the forward segment must already be appended, since the
-        backfill segments are taken as every segment before it. The carried
-        forward segment is still the previous passage's until the next
-        ``_close_previous_turn_grid``.
-
-        Nothing accumulates on a station's first passage or on a
-        single-station ring, and without a ramp every rate is exactly zero:
-        all three give exactly ``+0.0`` at every centre.
-        """
-        carried_phase, carrier_omega = self._carried_phase_reference()
-        return accumulated_phases_at_centers(
-            carried_phase=carried_phase,
-            carrier_omega=carrier_omega,
-            segments=self._segments[:-1],
-        )
-
-    def _accumulated_phase_for_forward_segment(
-        self: IQCavityFeedbackCoarseGrid,
-    ) -> float:
-        """
-        Accumulated phase the forward segment of this passage stores.
-
-        The forward segment adds no increment of its own -- its interval is
-        corrected by the NEXT passage's backfill -- so it inherits the phase
-        of this passage's last backfill segment, or the carried phase when
-        this passage has no backfill.
-
-        Returns
-        -------
-        accumulated_phase
-            The passage's accumulated phase [rad]; ``0.0`` on a station's
-            first passage without backfill.
-        """
-        if self._segments:
-            return self._segments[-1].accumulated_phase
-        carried = self._forward_segment_carried_into_turn
-        return 0.0 if carried is None else carried.accumulated_phase
-
     def calculate_rf_centers_for_forward_direction(
         self: IQCavityFeedbackCoarseGrid, beam: BeamBaseClass
     ) -> None:
@@ -1073,9 +921,6 @@ class RFCenterGridMixin:
                 duration=self._forward_tracking_time,
                 residual=self._residual_time_last_rf_centers_calculation,
                 centers=new_rf_centers,
-                accumulated_phase=(
-                    self._accumulated_phase_for_forward_segment()
-                ),
             )
         )
 
@@ -1126,7 +971,6 @@ class RFCenterGridMixin:
             return
 
         self.get_time_omega_array_backfill(beam=beam)
-        backfill_phases = self._backfill_accumulated_phases()
 
         # Generated in order (each segment continues the previous one's
         # residual) but appended as one batch, so the flat grid is
@@ -1149,7 +993,6 @@ class RFCenterGridMixin:
                     duration=time,
                     residual=self._residual_time_last_rf_centers_calculation,
                     centers=new_rf_centers,
-                    accumulated_phase=float(backfill_phases[time_ind]),
                 )
             )
         self._append_segments(segments)

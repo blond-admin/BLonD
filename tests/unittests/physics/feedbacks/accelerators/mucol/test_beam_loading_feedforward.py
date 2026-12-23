@@ -44,6 +44,7 @@ class _Span:
         #: setpoint to start from steady state, so that the only error
         #: the loop sees is the one the beam makes.
         self.voltage_gen_init = 0.0 + 0.0j
+        self.voltage_beam_init = 0.0 + 0.0j
         ones = np.ones(n_cells, dtype=np.complex128)
         # A lossless, undetuned cavity: the propagator is unity, so the
         # arithmetic under test is the controller's and not the cavity's.
@@ -52,11 +53,16 @@ class _Span:
         self.omega_times_dt = np.full(n_cells, 1.0e-3)
         self.beam_current = np.zeros(n_cells, dtype=np.complex128)
         self.generator_frame_rotation = ones.copy()
-        self.kick_frame_rotation = ones.copy()
         self.pi_error_frame_rotation = ones.copy()
         self.beam_step_rotation = ones.copy()
 
-    def run(self, feedforward=None, bias=0.05 + 0.0j):
+    def run(
+        self,
+        feedforward=None,
+        bias=0.05 + 0.0j,
+        gain_proportional=1.0e-9,
+        gain_integral=1.0e-6,
+    ):
         """
         Scan the span and return the generator current it commanded.
 
@@ -67,6 +73,8 @@ class _Span:
             scalar setpoint alone.
         bias
             Generator current bias ``I_0`` [A].
+        gain_proportional, gain_integral
+            PI gains [A/V] and [A/(V s)].
 
         Returns
         -------
@@ -92,11 +100,10 @@ class _Span:
             voltage_out,
             generator_current_out,
             self.voltage_gen_init,
-            0.0 + 0.0j,
+            self.voltage_beam_init,
             bias,
             100.0,
             self.generator_frame_rotation,
-            self.kick_frame_rotation,
             self.pi_error_frame_rotation,
             self.beam_step_rotation,
             1,
@@ -107,8 +114,8 @@ class _Span:
             # reference-side term (see test_feedforward_table.py).
             np.zeros(self.n_cells, dtype=np.complex128),
             1.0e9,
-            1.0e-9,
-            1.0e-6,
+            gain_proportional,
+            gain_integral,
             bias,
             np.zeros(1, dtype=np.complex128),
             0,
@@ -116,6 +123,114 @@ class _Span:
             self.max_output,
         )
         return generator_current_out, voltage_out, voltage_beam_out
+
+
+class _PeriodicallyLoadedCavity:
+    """A lossy cavity in periodic steady state under a train of bunches.
+
+    One bunch every ``PERIOD`` cells; the beam-sourced voltage starts on
+    its periodic solution, and the generator bias is the one that puts the
+    mean of the total voltage on the setpoint.
+    """
+
+    PERIOD = 32
+    N_PERIODS = 60
+    #: Mean beam-induced voltage over the setpoint.
+    BEAM_LOADING = 0.2
+    #: Decay of the envelope per cell.
+    DECAY = 1.0 / 200.0
+    #: Voltage a unit drive current adds per cell, ``omega dt (R/Q)`` [V/A].
+    VOLTAGE_PER_AMPERE = 1.0e3
+    #: Correction of a voltage error per cell by the proportional term.
+    LOOP_GAIN = 0.1
+    setpoint = 3.0e7 + 0.0j
+
+    def __init__(self):
+        n_cells = self.PERIOD * self.N_PERIODS
+        self.span = _Span(n_cells=n_cells, setpoint=self.setpoint)
+        multiplier = np.exp(-self.DECAY)
+        weight = -np.expm1(-self.DECAY) / self.DECAY
+        self.span.voltage_multiplier *= multiplier
+        self.span.drive_weight *= weight
+        self.span.omega_times_dt[:] = self.VOLTAGE_PER_AMPERE / 100.0
+
+        # Steady voltage per ampere of constant drive.
+        voltage_per_current = self.VOLTAGE_PER_AMPERE / self.DECAY
+        steady_beam_voltage = -self.BEAM_LOADING * self.setpoint
+        mean_beam_current = -2.0 * steady_beam_voltage / voltage_per_current
+        self.span.beam_current[:: self.PERIOD] = (
+            mean_beam_current * self.PERIOD
+        )
+        kick = (
+            -0.5
+            * mean_beam_current
+            * self.PERIOD
+            * self.VOLTAGE_PER_AMPERE
+            * weight
+        )
+        # Periodic solution: value just before a bunch's cell.
+        self.span.voltage_beam_init = (
+            kick
+            * multiplier ** (self.PERIOD - 1)
+            / (1.0 - multiplier**self.PERIOD)
+        )
+        self.span.voltage_gen_init = self.setpoint - steady_beam_voltage
+        self.matched_bias = complex(
+            self.span.voltage_gen_init / voltage_per_current
+        )
+
+    def run(self, feedforward):
+        """
+        Close the loop on the loaded cavity.
+
+        Parameters
+        ----------
+        feedforward
+            Per-cell reference feedforward [V], or ``None``.
+
+        Returns
+        -------
+        generator_current, voltage
+            The commanded current and the antenna voltage per cell.
+        """
+        gain_proportional = self.LOOP_GAIN / self.VOLTAGE_PER_AMPERE
+        # The sample time is omega_times_dt / 1e9; the integral takes over
+        # a proportional correction in 20 samples.
+        sample_time = self.span.omega_times_dt[0] / 1.0e9
+        generator_current, voltage, _ = self.span.run(
+            feedforward=feedforward,
+            bias=self.matched_bias,
+            gain_proportional=gain_proportional,
+            gain_integral=gain_proportional / (20.0 * sample_time),
+        )
+        return generator_current, voltage
+
+    def beam_voltage(self):
+        """
+        Beam-sourced voltage, which the generator loop cannot change.
+
+        Returns
+        -------
+        voltage_beam
+            One value per cell [V].
+        """
+        return self.span.run(bias=self.matched_bias)[2]
+
+    def last_period_mean(self, voltage):
+        """
+        Mean over the last bunch period.
+
+        Parameters
+        ----------
+        voltage
+            One value per cell [V].
+
+        Returns
+        -------
+        mean
+            The mean of the last ``PERIOD`` cells [V].
+        """
+        return complex(voltage[-self.PERIOD :].mean())
 
 
 class TestFeedforwardEntersTheReference(BLonDTestCase):
@@ -221,23 +336,45 @@ class TestFeedforwardMakesTheLoopBlindToTheBeam(BLonDTestCase):
         self.assertGreater((self.MAX_OUTPUT - np.abs(fed)).min(), 0.0)
 
     def test_only_the_ripple_belongs_in_the_table_on_a_real_ring(self):
-        """Feeding the steady part forward too would double-count the bias.
+        """Feeding the steady part forward too makes the cavity sag by it.
 
         A generator bias matched to the *loaded* operating point already
-        replaces the average beam loading. Feed the whole beam-sourced
-        voltage forward on top of that and the loop stops holding the
-        average as well, so the cavity sags by it; only the deviation
-        from the average is the loop's to ignore. Here that shows up as
-        the two tables differing by exactly the mean.
+        replaces the average beam loading. Fed only the ripple, the loop
+        sees no error, stays at that bias and the mean voltage is the
+        setpoint. Fed the whole beam-sourced voltage, it regulates to a
+        reference that is low by the mean beam voltage as well, and the
+        mean voltage ends up below the setpoint by exactly that.
         """
-        loaded = self._with_beam(self._span())
-        _, _, beam_voltage = loaded.run(bias=self.BIAS)
-        ripple = beam_voltage - beam_voltage.mean()
-        self.assertAlmostEqual(complex(ripple.mean()), 0.0 + 0.0j, places=9)
+        ring = _PeriodicallyLoadedCavity()
+        beam_voltage = ring.beam_voltage()
+        steady_part = beam_voltage.mean()
+        # The beam takes a fifth of the setpoint on average, and the
+        # ripple about that average is not small either.
+        self.assertAlmostEqual(
+            abs(steady_part) / ring.setpoint, ring.BEAM_LOADING, places=9
+        )
+        self.assertGreater(
+            np.ptp(beam_voltage.real), 0.01 * abs(ring.setpoint)
+        )
+
+        ripple_current, ripple_voltage = ring.run(beam_voltage - steady_part)
+        _, full_voltage = ring.run(beam_voltage)
+
+        # Ripple alone: nothing left for the loop to do, setpoint held.
         np.testing.assert_allclose(
-            beam_voltage - ripple,
-            np.full(loaded.n_cells, beam_voltage.mean()),
-            rtol=1.0e-12,
+            ripple_current, ring.matched_bias, rtol=1.0e-9
+        )
+        self.assertAlmostEqual(
+            ring.last_period_mean(ripple_voltage) / ring.setpoint,
+            1.0,
+            places=9,
+        )
+        # Whole beam voltage: the mean is lost by the steady part.
+        self.assertAlmostEqual(
+            (ring.last_period_mean(full_voltage) - ring.setpoint)
+            / steady_part,
+            1.0,
+            places=6,
         )
 
 

@@ -290,24 +290,65 @@ class TestFineGridInitialization(BLonDTestCase):
         )
 
     def test_circuit_track_hands_off_at_the_physical_seed_time(self):
-        """Exercise the handoff after the real coarse recursion."""
-        feedback = self.make_feedback(delta_omega_cavity_resonance=2e7)
+        """The first cell's own charge is not in the seed of the fine grid.
+
+        The window starts at the passage origin and holds one charged bin,
+        and the first coarse cell carries the same charge. The coarse
+        voltage at the first centre therefore contains the deposit already;
+        a fine solve seeded from it would count the charge twice, before
+        the charge has even arrived. Seeded one step earlier, the fine grid
+        is the carried voltage decaying from ``seed_time`` plus one deposit.
+        """
+        detuning = 2e7
+        charged_bin = 40
+        beam_current = 0.05
+        feedback = self.make_feedback(
+            left=0.0, delta_omega_cavity_resonance=detuning
+        )
         feedback._residual_time_last_rf_centers_calculation = 0
         feedback._last_rf_centers_entry = None
         feedback.antenna_voltage_coarse_grid = None
         feedback.reset_arrays()
-        feedback.beam_current_forward_coarse_grid = np.zeros(200, complex)
+        bin_width = float(feedback.profile.hist_step)
         feedback.beam_current_fine_grid = np.zeros(100, complex)
+        feedback.beam_current_fine_grid[charged_bin] = beam_current
+        feedback.beam_current_forward_coarse_grid = np.zeros(200, complex)
+        feedback.beam_current_forward_coarse_grid[0] = (
+            beam_current * bin_width / self.coarse_step
+        )
         feedback.circuit_track(
             omega_input=self.omega,
             no_beam=False,
             start_index=0,
             end_index=200,
         )
-        expected = feedback.antenna_voltage_coarse_grid[0] * np.exp(
-            (-self.omega / 200 + 2e7j)
-            * (copy_to_cpu(feedback.profile.hist_x) - self.first_center)
+
+        exponent = -self.omega / 200 + 1j * detuning
+        time = copy_to_cpu(feedback.profile.hist_x)
+        carried = np.exp(exponent * (time - self.seed_time))
+        # Time integral of the decay of a deposit spread over its bin; at
+        # the centre of the charged bin half of it has arrived.
+        bin_start = charged_bin * bin_width
+        deposit = (
+            -0.5
+            * self.omega
+            * beam_current
+            * (
+                np.expm1(exponent * np.clip(time - bin_start, 0.0, None))
+                - np.expm1(
+                    exponent * np.clip(time - bin_start - bin_width, 0.0, None)
+                )
+            )
+            / exponent
         )
         np.testing.assert_allclose(
-            feedback.antenna_voltage_fine_grid, expected, rtol=1e-9
+            feedback.antenna_voltage_fine_grid, carried + deposit, rtol=1e-6
         )
+        # Non-degeneracy: the coarse voltage at the first centre does
+        # contain the deposit.
+        without_deposit = np.exp(exponent * self.coarse_step)
+        self.assertGreater(
+            abs(feedback.antenna_voltage_coarse_grid[0] - without_deposit),
+            0.5 * abs(deposit[-1]),
+        )
+        self.assertGreater(abs(deposit[-1]), 1e-3)

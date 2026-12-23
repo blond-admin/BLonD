@@ -252,7 +252,8 @@ class TestCavitySumPhaseGuard(BLonDTestCase):
         """
         self.assertIn("I_BEAM_COARSE", message)
         self.assertIn("antenna_voltage_coarse_grid", message)
-        self.assertIn("open design task", message)
+        self.assertIn("not supported", message)
+        self.assertIn("StationPhaseLoop", message)
 
     def test_raises_for_feedback_on_a_non_main_harmonic(self):
         # The silent skip: the feedback sits on slot 1, so the

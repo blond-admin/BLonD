@@ -241,8 +241,8 @@ class GeneratorRegulationMixin:
             value or one per cell. Defaults to the rotation
             ``antenna_voltage`` was composed with: for the coarse-grid
             antenna voltage of this passage (the default, or that very
-            array) one per cell, a backfill cell carrying the phase
-            accumulated up to it; for any other antenna voltage the
+            array) one per cell, with the phase-loop offset in force at
+            it; for any other antenna voltage the
             passage's rotation, which the forward span and the fine grid
             are composed with.  Pass ``1`` for arrays that are already in
             one frame.
@@ -297,24 +297,21 @@ class GeneratorRegulationMixin:
 
         **The two grids are not in the same frame.**  The composed
         antenna voltage is ``V_beam + V_gen * r_gen``: the generator
-        component is rotated by the generator frame rotation (station
-        clock and accumulated phase), while the stored
-        generator current stays in the design frame that drives
-        ``V_gen``.  Subtracting it unrotated mixes frames, which on an
-        accelerating multi-section ring -- where the rotation grows turn
-        by turn -- leaves the cavity energy balance
+        component is rotated by the generator frame rotation (the
+        station's phase-loop offset), while the stored generator current
+        stays in the design frame that drives ``V_gen``.  Subtracting it
+        unrotated mixes frames, which under a phase-loop offset leaves the
+        cavity energy balance
         :math:`P_\mathsf{for} - P_\mathsf{refl} = P_\mathsf{beam} +
-        \mathrm{d}U/\mathrm{d}t` open by a few per cent.  With the
-        rotation it closes to rounding.  :meth:`generator_power` depends
-        only on :math:`|I_\mathsf{gen}|` and needs no rotation.
+        \mathrm{d}U/\mathrm{d}t` open.  With the rotation it closes to
+        rounding, under a ramp too.  :meth:`generator_power` depends only
+        on :math:`|I_\mathsf{gen}|` and needs no rotation.
 
-        The rotation has to be the cell's own.  Over the backfill span the
-        phase is still accumulating, so each backfill cell is composed
-        with the phase accumulated up to it; the passage's rotation there
-        misses it by the phase still to come, :math:`\delta`, and a
-        driven, beam-free cavity would appear to reflect
-        :math:`|2 e^{i\delta} - 1|^2 \simeq 1 + 2\delta^2` of its forward
-        power.
+        The rotation has to be the cell's own: where the offset steps
+        between two cells by :math:`\delta`, the passage's rotation misses
+        the cells before the step, and a driven, beam-free cavity would
+        appear to reflect :math:`|2 e^{i\delta} - 1|^2 \simeq 1 +
+        2\delta^2` of its forward power there.
         """
         if generator_current is None:
             generator_current = self.generator_current_coarse_grid
@@ -322,10 +319,11 @@ class GeneratorRegulationMixin:
             antenna_voltage = self.antenna_voltage_coarse_grid
         if generator_frame_rotation is None:
             if antenna_voltage is self.antenna_voltage_coarse_grid:
-                # Composed per cell: a backfill cell with the phase
-                # accumulated up to it, the forward span with the passage's.
-                generator_frame_rotation, _ = self._frame_rotations_of_cells(
-                    0, len(antenna_voltage)
+                # Composed per cell, each with the offset in force at it.
+                generator_frame_rotation = (
+                    self._generator_frame_rotations_of_cells(
+                        0, len(antenna_voltage)
+                    )
                 )
             else:
                 generator_frame_rotation = self._generator_frame_rotation
@@ -402,14 +400,9 @@ class GeneratorRegulationMixin:
         to the attached controller, which returns the generator current
         written to the coarse grid.
 
-        The error is formed in the KICK frame: the demodulation-frame sum
-        of this cell rotated by this cell's kick-frame rotation
-        ``exp(+i * accumulated phase)`` -- the passage's phase over the
-        forward span, and on a backfill cell the phase accumulated up to
-        that cell (see ``_update_frame_rotations``) -- i.e. the envelope
-        of the kick the station actually applies against ``phi_rf``, so the
-        loop regulates the applied voltage, not a bookkeeping frame. The
-        rotation is exactly unity without multi-section acceleration.
+        The error is formed on the antenna voltage of this cell, which is
+        the envelope of the kick the station actually applies against
+        ``phi_rf``, so the loop regulates the applied voltage.
 
         It is then rotated into the ACTUATOR frame by the cell's
         ``_pi_error_frame_rotation_of_cell`` (``exp(+i * station clock)``): the
@@ -431,11 +424,10 @@ class GeneratorRegulationMixin:
                 " controller needs omega_input to recover the sampling time."
             )
         idx = coarse_grid_index_to_update
-        _, kick_frame_rotation = self._frame_rotations_of_cell(idx)
         error = (
             self.pi_setpoint
             + self._setpoint_feedforward_of_cell(idx)
-            - (self.antenna_voltage_coarse_grid[idx] * kick_frame_rotation)
+            - self.antenna_voltage_coarse_grid[idx]
         ) * self._pi_error_frame_rotation_of_cell(idx)
         # The command is held until the next controller sample, so the
         # integrator credits it with the whole update interval rather than

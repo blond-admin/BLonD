@@ -246,9 +246,9 @@ class IQCavityFeedbackBase(LocalFeedback):
         antenna_voltage_gen_coarse_grid * generator frame rotation``
         (see ``IQCavityFeedbackCoarseGrid._update_frame_rotations``). The
         components are the propagated state; this sum is (re)composed from
-        them cell by cell: with the CURRENT passage's rotation over the
-        forward span, and over the backfill span with the rotation of the
-        phase accumulated up to each cell. With nothing driving the
+        them cell by cell, with the phase-loop offset in force at each
+        cell. It is the envelope of the kick the station applies against
+        its own phase ``phi_rf``. With nothing driving the
         generator -- no controller, zero ``generator_current_bias``, and
         neither a carried generator current nor a carried
         generator-sourced voltage (an initial or pre-fill voltage seeds
@@ -267,9 +267,8 @@ class IQCavityFeedbackBase(LocalFeedback):
         FRAME: natively anchored to the piecewise DESIGN clock -- the
         generator current is injected as a constant per segment at each
         segment's own design frequency, which *are* samples of the design
-        program, so this component does not carry the multi-section
-        registration phase. It is rotated into the
-        demodulation frame only when the sum above is composed. Stays
+        program. It is rotated into the demodulation frame, by the
+        phase-loop offset, only when the sum above is composed. Stays
         identically zero while the generator current is zero and no
         initial/pre-fill voltage was given.
         """
@@ -283,9 +282,9 @@ class IQCavityFeedbackBase(LocalFeedback):
 
         FRAME: the demodulation frame -- deposits enter through the
         demodulated beam current (whose ``carrier_phase_offset``
-        subtracted the station phase and the registration phase) and the
-        readout adds the identical total back, closing
-        the chain for every carried deposit exactly as before the split.
+        subtracted the station phase ``phi_rf``) and the station adds the
+        identical phase back in its kick, closing the chain for every
+        carried deposit.
         With nothing driving the generator (see above) this component
         IS the former single state, bit-for-bit.
         """
@@ -694,10 +693,8 @@ class IQCavityFeedbackCoarseGrid(
     :class:`~blond.physics.feedbacks.generator_current_controller.GeneratorCurrentController`
     instead turns it into a regulated generator current: each coarse-grid
     step the feedback forms the antenna-voltage error in the *kick frame*
-    -- ``V_set - V_sum[n] * exp(+i (gap + phi_acc[n]))``, the envelope the
-    station actually applies, ``phi_acc[n]`` being the grid-vs-carrier
-    phase accumulated up to cell ``n`` (the forward segment's value over
-    the whole forward span) -- and lets the controller convert it into the
+    -- ``V_set - V[n]``, the envelope the station actually applies against
+    its RF phase ``phi_rf`` -- and lets the controller convert it into the
     generator current (see ``_update_generator_current``). All control
     tuning (gains, loop delay, klystron limit) lives on the controller.
 
@@ -730,7 +727,7 @@ class IQCavityFeedbackCoarseGrid(
     n_cavities
         Number of cavities connected to the feedback.
     initial_voltage
-        Initial voltage [V].
+        Antenna voltage per cavity at the start [V].
     n_rf_periods_per_coarse_grid
         Width of one coarse-grid step, expressed in RF periods, i.e. the
         sampling period is ``n_rf_periods_per_coarse_grid * t_rf``. An integer
@@ -991,13 +988,6 @@ class IQCavityFeedbackCoarseGrid(
         # it has been overwritten by THIS turn's last-generated segment (see
         # _preceding_segment_residual).
         self._residual_time_carried_into_turn: float | None = None
-        # The forward segment the PREVIOUS passage ended on. Its ``omega``
-        # is the carrier the envelope carried into this passage was
-        # demodulated against, and its ``accumulated_phase`` is what this
-        # passage's backfill segments continue from (see
-        # RFCenterGridMixin._backfill_accumulated_phases). ``None`` before
-        # this station's first passage.
-        self._forward_segment_carried_into_turn: RFCenterSegment | None = None
 
         self._ring_circumference: float | None = None
 
@@ -1228,25 +1218,15 @@ class IQCavityFeedbackCoarseGrid(
         simultaneous counter-rotating passage detection (the arrival time
         and direction of the previous ``_track`` call, plus the
         coarse-cell width of its forward grid as the coincidence
-        tolerance), the forward segment's accumulated grid-vs-carrier
-        phase of this passage, and the frame rotations derived from it.
-        The accumulated phase itself is not state of the feedback: each
-        coarse-grid segment record stores it
-        (``RFCenterSegment.accumulated_phase``); the copy here is the
-        passage's, which the demodulation and the readout share.
+        tolerance), and the frame rotations of this passage.
         """
         self._last_track_arrival_time: float | None = None
         self._last_track_is_counter_rotating: bool | None = None
         self._last_forward_cell_width: float | None = None
-        # The forward segment's accumulated grid-vs-carrier phase at this
-        # passage: subtracted by the demodulation and added back by the
-        # readout. Exactly 0.0 without multi-section acceleration.
-        self._forward_accumulated_phase: float = 0.0
         # Per-passage frame rotations (see ``_update_frame_rotations``);
         # exactly unity until a passage computes them, which is also the
         # neutral value for direct (test) driving of the cell loops.
         self._generator_frame_rotation: complex = 1.0 + 0.0j
-        self._kick_frame_rotation: complex = 1.0 + 0.0j
         self._pi_error_frame_rotation: complex = 1.0 + 0.0j
         # The phase-loop offset in force at the end of the previous
         # passage: the first cell of the next grid steps from it (see
@@ -1265,7 +1245,7 @@ class IQCavityFeedbackCoarseGrid(
         self._readout_frame_cell: int = 0
         # Per-cell rotations of the current passage's grid, backfill cells
         # first, then the forward span (see ``_update_frame_rotations``):
-        # the generator and kick frame rotations, the PI-error rotation
+        # the generator frame rotation, the PI-error rotation
         # into the actuator frame, and the counter-rotation of the carried
         # beam-sourced envelope where the phase-loop offset steps between
         # a cell and the one before. Empty until a passage computes them;
@@ -1273,9 +1253,6 @@ class IQCavityFeedbackCoarseGrid(
         # through ``_track`` -- takes the per-passage scalars above and
         # unity for the step.
         self._cell_generator_frame_rotations: NumpyArray = np.zeros(
-            0, dtype=np.complex128
-        )
-        self._cell_kick_frame_rotations: NumpyArray = np.zeros(
             0, dtype=np.complex128
         )
         self._cell_pi_error_frame_rotations: NumpyArray = np.zeros(
@@ -1307,8 +1284,7 @@ class IQCavityFeedbackCoarseGrid(
         ``set_parent_rf_station``, typically from the station's own
         ``__init__`` with the feedback as an argument), so ``__init__``
         cannot see it. ``on_run_simulation`` is the first hook that both
-        knows the parent and still precedes every grid build -- the same
-        reason the first passage's demodulation frame is seeded there.
+        knows the parent and still precedes every grid build.
 
         Raises
         ------
@@ -1752,11 +1728,10 @@ class IQCavityFeedbackCoarseGrid(
         generator_current_out = self.generator_current_coarse_grid[
             start_index:end_index
         ].astype(np.complex128)
-        # Per cell, like the multipliers: a backfill cell carries the phase
-        # accumulated up to it, a forward cell the passage's rotation.
+        # Per cell, like the multipliers: each cell carries the phase-loop
+        # offset in force at it.
         (
             generator_frame_rotations,
-            kick_frame_rotations,
             error_frame_rotations,
             beam_step_rotations,
         ) = self._calculate_coarse_frame_rotations(start_index, end_index)
@@ -1802,7 +1777,6 @@ class IQCavityFeedbackCoarseGrid(
                 generator_current_init,
                 float(self.R_over_Q),
                 generator_frame_rotations,
-                kick_frame_rotations,
                 error_frame_rotations,
                 beam_step_rotations,
                 self._controller_update_interval,
@@ -2182,9 +2156,9 @@ class IQCavityFeedbackCoarseGrid(
         ``V_beam + V_gen * generator frame rotation``: the beam component
         already lives in the demodulation frame, the design-anchored
         generator component is rotated into it with this cell's rotation
-        (see :meth:`_frame_rotations_of_cell`). With nothing driving the
-        generator that component is identically zero, so the sum is then
-        the beam component bit-for-bit without a special case.
+        (see :meth:`_generator_frame_rotation_of_cell`). With nothing
+        driving the generator that component is identically zero, so the
+        sum is then the beam component bit-for-bit without a special case.
 
         Parameters
         ----------
@@ -2198,25 +2172,21 @@ class IQCavityFeedbackCoarseGrid(
             The demodulation-frame antenna voltage at that cell [V].
         """
         voltage_beam = self.antenna_voltage_beam_coarse_grid[coarse_grid_index]
-        generator_frame_rotation, _ = self._frame_rotations_of_cell(
-            coarse_grid_index
-        )
         return voltage_beam + (
             self.antenna_voltage_gen_coarse_grid[coarse_grid_index]
-            * generator_frame_rotation
+            * self._generator_frame_rotation_of_cell(coarse_grid_index)
         )
 
-    def _frame_rotations_of_cell(
+    def _generator_frame_rotation_of_cell(
         self, coarse_grid_index: int
-    ) -> tuple[complex, complex]:
+    ) -> complex:
         """
-        Generator and kick frame rotation of one coarse cell.
+        Generator frame rotation of one coarse cell.
 
-        A cell of the current passage's grid takes its own rotations
-        (backfill cells the phase accumulated up to them, forward cells
-        the forward segment's); every cell beyond the per-cell arrays --
-        a grid driven directly rather than through :meth:`_track` --
-        takes the per-passage scalars (see :meth:`_update_frame_rotations`).
+        A cell of the current passage's grid takes its own rotation; every
+        cell beyond the per-cell array -- a grid driven directly rather
+        than through :meth:`_track` -- takes the per-passage scalar (see
+        :meth:`_update_frame_rotations`).
 
         Parameters
         ----------
@@ -2228,22 +2198,16 @@ class IQCavityFeedbackCoarseGrid(
         generator_frame_rotation
             Rotation the design-anchored generator component of this cell
             is composed with.
-        kick_frame_rotation
-            Rotation taking this cell's demodulation-frame sum into the kick
-            frame, in which the PI error is formed.
         """
         if coarse_grid_index < len(self._cell_generator_frame_rotations):
-            return (
-                self._cell_generator_frame_rotations[coarse_grid_index],
-                self._cell_kick_frame_rotations[coarse_grid_index],
-            )
-        return self._generator_frame_rotation, self._kick_frame_rotation
+            return self._cell_generator_frame_rotations[coarse_grid_index]
+        return self._generator_frame_rotation
 
     def _pi_error_frame_rotation_of_cell(
         self, coarse_grid_index: int
     ) -> complex:
         """
-        Rotation of the kick-frame PI error into the actuator frame.
+        Rotation of the PI error into the actuator frame.
 
         Parameters
         ----------
@@ -2313,7 +2277,7 @@ class IQCavityFeedbackCoarseGrid(
             One unit complex value per cell of the standing coarse grid.
         """
         n_cells = len(self._rf_centers)
-        return self._calculate_coarse_frame_rotations(0, n_cells)[2]
+        return self._calculate_coarse_frame_rotations(0, n_cells)[1]
 
     def regulation_error_coarse_grid(
         self, include_feedforward: bool = True
@@ -2321,11 +2285,12 @@ class IQCavityFeedbackCoarseGrid(
         """
         The error the generator loop regulates on, over the standing grid.
 
-        ``(pi_setpoint + setpoint_feedforward - V * kick) * error_frame``
+        ``(pi_setpoint + setpoint_feedforward - V) * error_frame``
         per cell, i.e. the kick-frame voltage error rotated into the
         actuator frame -- the frame ``generator_current_bias`` and a
         drive-side feedforward live in. On a controller sample it is
-        exactly the value the control law was handed; on the cells in
+        the value the control law was handed, to rounding under a
+        phase-loop offset and exactly without one; on the cells in
         between it is the error the loop did not look at. Call it after a
         passage has been tracked.
 
@@ -2343,17 +2308,14 @@ class IQCavityFeedbackCoarseGrid(
             One complex value per cell of the standing coarse grid [V].
         """
         n_cells = len(self._rf_centers)
-        _, kick_frame_rotations, error_frame_rotations, _ = (
-            self._calculate_coarse_frame_rotations(0, n_cells)
-        )
         reference = self.pi_setpoint
         if include_feedforward and self.setpoint_feedforward is not None:
             reference = reference + self.setpoint_feedforward.over_cells(
                 self._grid_first_cell, n_cells
             )
         return (
-            reference - self.antenna_voltage_coarse_grid * kick_frame_rotations
-        ) * error_frame_rotations
+            reference - self.antenna_voltage_coarse_grid
+        ) * self.error_frame_rotation_coarse_grid()
 
     def _cell_clock_of(self, coarse_grid_index: int) -> int:
         """
@@ -2507,14 +2469,14 @@ class IQCavityFeedbackCoarseGrid(
             rotation = step if rotation == 1.0 else rotation * step
         return rotation
 
-    def _frame_rotations_of_cells(
+    def _generator_frame_rotations_of_cells(
         self, start_index: int, end_index: int
-    ) -> tuple[NumpyArray, NumpyArray]:
+    ) -> NumpyArray:
         """
-        Generator and kick frame rotations of a span of coarse cells.
+        Generator frame rotations of a span of coarse cells.
 
-        The vectorised twin of :meth:`_frame_rotations_of_cell`, for the
-        whole-grid readouts; the two must agree cell by cell.
+        The vectorised twin of :meth:`_generator_frame_rotation_of_cell`,
+        for the whole-grid readouts; the two must agree cell by cell.
 
         Parameters
         ----------
@@ -2528,19 +2490,16 @@ class IQCavityFeedbackCoarseGrid(
         generator_frame_rotations
             Per-cell generator frame rotation (complex128, length
             ``end_index - start_index``).
-        kick_frame_rotations
-            Per-cell kick frame rotation (complex128, same length).
         """
-        generator, kick, _, _ = self._calculate_coarse_frame_rotations(
-            start_index, end_index
-        )
-        return generator, kick
+        return self._calculate_coarse_frame_rotations(start_index, end_index)[
+            0
+        ]
 
     def _calculate_coarse_frame_rotations(
         self, start_index: int, end_index: int
-    ) -> tuple[NumpyArray, NumpyArray, NumpyArray, NumpyArray]:
+    ) -> tuple[NumpyArray, NumpyArray, NumpyArray]:
         """
-        All four per-cell frame rotations of a span of coarse cells.
+        All three per-cell frame rotations of a span of coarse cells.
 
         The vectorised twin of the single-cell accessors, for the compiled
         scan; the two must agree cell by cell, or the kernel-vs-reference
@@ -2557,8 +2516,6 @@ class IQCavityFeedbackCoarseGrid(
         -------
         generator_frame_rotations
             Per-cell generator frame rotation (complex128).
-        kick_frame_rotations
-            Per-cell kick frame rotation (complex128).
         pi_error_frame_rotations
             Per-cell rotation of the PI error into the actuator frame.
         beam_step_rotations
@@ -2584,9 +2541,6 @@ class IQCavityFeedbackCoarseGrid(
             span_of(
                 self._cell_generator_frame_rotations,
                 self._generator_frame_rotation,
-            ),
-            span_of(
-                self._cell_kick_frame_rotations, self._kick_frame_rotation
             ),
             span_of(
                 self._cell_pi_error_frame_rotations,
@@ -2695,16 +2649,10 @@ class IQCavityFeedbackCoarseGrid(
         # segments included: a real LLRF regulates continuously, and a loop
         # confined to the forward passage would be open-loop for
         # (N - 1) / N of every turn on an N-section ring, merely holding the
-        # current the forward pass last commanded. The error on a backfill
-        # cell is formed in the frame of THAT cell: its rotations carry the
-        # phase accumulated up to the cell (``_update_frame_rotations``
-        # computes them per backfill cell before the replay), not the
-        # passage's final phase, which would rotate the beam-induced part of
-        # the carried voltage by the phase still to accumulate over the rest
-        # of the span and make the regulated voltage jump by one passage's
-        # increment where the previous forward span hands over. All of them
-        # are exactly unity without a phase-loop offset and without
-        # multi-section acceleration.
+        # current the forward pass last commanded. The error of every cell is
+        # formed with the phase-loop offset in force at THAT cell
+        # (``_update_frame_rotations`` computes the rotations before the
+        # replay); they are exactly unity without an offset.
         if self._controller_active:
             if update_controller:
                 self._update_generator_current(
@@ -2858,11 +2806,10 @@ class IQCavityFeedbackCoarseGrid(
 
         The two constraints that cannot be expressed that way
         (:meth:`reset_arrays` sizing the coarse state before any
-        :meth:`circuit_track`, and ``_forward_accumulated_phase`` being
-        set before :meth:`calculate_rf_beam_current_partial` reads it off
-        the instance) are stated in the docstrings of
-        :meth:`_replay_backfill_span` and :meth:`_track_forward_span`, and
-        the first of the two is additionally asserted.
+        :meth:`circuit_track`, and the frame rotations being set before the
+        replay reads them off the instance) are stated in the docstring of
+        :meth:`_replay_backfill_span`, and the first of the two is
+        additionally asserted.
 
         A change of the station's phase-loop offset (``phi_rf_loop``) is a
         step of the RF reference. It is placed on the grid cell where it
@@ -2888,18 +2835,13 @@ class IQCavityFeedbackCoarseGrid(
         self._guard_simultaneous_passage(beam=beam)
 
         span = self._rebuild_per_turn_grid(beam=beam)
-        # The forward segment stores the grid-vs-carrier phase accumulated
-        # up to this passage (see RFCenterSegment.accumulated_phase).
-        self._forward_accumulated_phase = self._segments[-1].accumulated_phase
         self._clock_phase_loop(beam=beam, span=span)
         self._update_frame_rotations()
 
         self._replay_backfill_span(n_backfill_centers=span.n_backfill_centers)
 
         self._track_forward_span(beam=beam, span=span)
-        self._write_station_readout(
-            accumulated_phase=self._forward_accumulated_phase
-        )
+        self._write_station_readout()
 
     def _guard_simultaneous_passage(self, beam: BeamBaseClass) -> None:
         """
@@ -3052,12 +2994,10 @@ class IQCavityFeedbackCoarseGrid(
         segments are ``_segments[:-1]``, and their frequencies and lengths
         are the ones the flat parallel arrays used to be sliced for.
 
-        FRAME: every replayed cell is composed, and regulated, in the frame
-        of the phase accumulated up to THAT cell -- its entries of the
+        FRAME: every replayed cell is composed, and regulated, with the
+        phase-loop offset in force at THAT cell -- its entries of the
         per-cell ``_cell_generator_frame_rotations`` and
-        ``_cell_kick_frame_rotations`` -- rather than in the passage's
-        final frame, which the forward span keeps except where the
-        phase-loop offset steps inside it. So
+        ``_cell_pi_error_frame_rotations``. So
         :meth:`_update_frame_rotations` must have run for this passage
         first.
         """
@@ -3102,32 +3042,30 @@ class IQCavityFeedbackCoarseGrid(
         Compute this passage's component frame rotations.
 
         The coarse state is source-split (the envelope ODE is linear, so
-        superposition is exact): the BEAM component lives in the
-        demodulation frame, the GENERATOR component is natively anchored
-        to the piecewise design clock (its current is injected as a
-        constant per segment at each segment's own design frequency --
-        samples of the design program). Composing the demodulation-frame
-        sum therefore rotates the generator component by
+        superposition is exact). Both components ring at the design RF of
+        each ring segment plus ``delta_omega_cavity_resonance``. They
+        differ only in the phase they are referred to: the BEAM component
+        to the station's RF phase ``phi_rf`` (the demodulation frame), the
+        GENERATOR component to the design clock, on which its current is
+        injected. Composing the demodulation-frame sum therefore rotates
+        the generator component by
 
         .. math::
-            e^{-i(\phi_\mathsf{clock} + \phi_\mathsf{acc})}
+            e^{-i\phi_\mathsf{clock}}
 
-        (the station clock + the accumulated grid-vs-carrier phase
-        ``phi_acc``). The station clock ``phi_clock = phi_rf_loop`` is
-        the per-station phase-loop offset the station adds to the design
-        phase through ``phi_rf`` (the feedback refuses an RF-frequency
-        offset, so no frequency slip enters it). The readout later adds
-        ``phi_acc`` back and the station adds the clock, so the generator
-        component nets to its design-clock phase -- it appears at MINUS
-        the station clock relative to the RF, the walk-off of a
+        The station clock ``phi_clock = phi_rf_loop`` is the per-station
+        phase-loop offset the station adds to the design phase through
+        ``phi_rf`` (the feedback refuses an RF-frequency offset, so no
+        frequency slip enters it). The station adds the clock back, so the
+        generator component nets to its design-clock phase -- it appears
+        at MINUS the station clock relative to the RF, the walk-off of a
         design-locked drive under a phase-loop step (see
         :meth:`_write_station_readout`; the step itself is carried per
         cell, see :meth:`_clock_phase_loop`).
 
-        The kick-frame rotation ``exp(+i phi_acc)`` rotates the
-        demodulation-frame sum into the frame of the applied kick; the PI
-        error is formed there, so the loop regulates the voltage the
-        station actually applies.
+        The demodulation-frame sum is the envelope of the applied kick, so
+        the PI error is formed on it directly and the loop regulates the
+        voltage the station actually applies.
 
         The PI-error rotation ``exp(+i phi_clock)`` then takes that
         error into the ACTUATOR frame. The controller returns a generator
@@ -3135,27 +3073,13 @@ class IQCavityFeedbackCoarseGrid(
         ``d(V_kick) / d(I_gen)`` carries the composition's
         ``exp(-i phi_clock)``; rotating the error back cancels it, and
         the open-loop gain stays real instead of turning with the station
-        clock. Note ``phi_acc`` cancels between the two rotations, which
-        is why this third one uses the station clock alone.
+        clock.
 
-        **Which** ``phi_acc``. The forward span, the fine grid and the
-        readout use the forward segment's accumulated phase: the scalars
-        ``_generator_frame_rotation`` and ``_kick_frame_rotation``. The
-        backfill span replays the interval since this station's previous
-        passage, over which the phase is still accumulating, so every
-        backfill cell takes the phase accumulated up to THAT cell
-        (:meth:`~blond.physics.feedbacks.rf_center_grid.RFCenterGridMixin._backfill_center_phases`),
-        running from the previous passage's phase to this one's: the
-        backfill entries of ``_cell_generator_frame_rotations`` and
-        ``_cell_kick_frame_rotations``, one per backfill centre.
-        With the passage's final phase there instead, the beam-induced part
-        of the carried voltage would be rotated by the phase still to
-        accumulate, and the kick-frame voltage would jump by one passage's
-        increment where the previous forward span hands over to this
-        backfill span. Both rotations of a cell use the same phase, so the
-        generator component still nets to its design-clock phase on every
-        cell. Every cell also composes with the phase-loop offset in
-        force at it (:meth:`_phase_loop_offsets_of_grid`), and where that
+        The fine grid and the readout use the scalars
+        ``_generator_frame_rotation`` and ``_pi_error_frame_rotation``,
+        at the station's offset. Every coarse cell composes with the
+        phase-loop offset in force at it
+        (:meth:`_phase_loop_offsets_of_grid`), and where that
         offset steps from one cell to the next the carried beam-sourced
         envelope is counter-rotated into the new frame by a per-cell beam
         step rotation -- the field stays put in the cavity while the RF
@@ -3163,25 +3087,21 @@ class IQCavityFeedbackCoarseGrid(
         and run in the readout cell's frame, takes the product of the
         steps up to that cell (:meth:`_beam_step_rotation_into_readout_frame`).
 
-        The first two are exactly ``1 + 0j`` without a phase-loop offset
-        and without multi-section acceleration, on every backfill cell too;
-        the third is exactly ``1 + 0j`` whenever the station clock is
-        zero, independently of ``phi_acc`` (the zero short-circuits keep
-        the unrotated path free of ``exp`` sign dust).
+        All rotations are exactly ``1 + 0j`` without a phase-loop offset
+        (the zero short-circuits keep the unrotated path free of ``exp``
+        sign dust).
 
         Notes
         -----
         ORDERING: needs the per-passage station clock (the phase-loop
         offsets, whose first step is taken from ``_phi_rf_loop_seen`` as
-        the previous passage left it), this passage's
-        ``_forward_accumulated_phase`` and its complete grid (the backfill segments are
-        ``_segments[:-1]``); must precede every :meth:`circuit_track` of the
-        passage, whose per-cell sum composition and PI error read the
-        rotations off the instance.
+        the previous passage left it) and this passage's complete grid (the
+        backfill segments are ``_segments[:-1]``); must precede every
+        :meth:`circuit_track` of the passage, whose per-cell sum
+        composition and PI error read the rotations off the instance.
         """
-        backfill_center_phases = self._backfill_center_phases()
-        n_backfill_cells = len(backfill_center_phases)
-        n_cells = max(len(self._rf_centers), n_backfill_cells)
+        n_backfill_cells = sum(len(segment) for segment in self._segments[:-1])
+        n_cells = len(self._rf_centers)
         n_forward_cells = n_cells - n_backfill_cells
         # The phase-loop offset of every cell of this grid: what a clocked
         # loop wrote, or -- without one -- the offset in force before this
@@ -3190,28 +3110,18 @@ class IQCavityFeedbackCoarseGrid(
         offsets = self._phase_loop_offsets_of_grid(
             n_backfill_cells=n_backfill_cells, n_forward_cells=n_forward_cells
         )
-        # The offset the readout, the fine grid and the kick run in: the
-        # station's, which a clocked loop set to the bunch cell's.
-        forward_offset = self.phi_rf_loop
-        # The station clock: the phase-loop offset, applied by the station
-        # through ``phi_rf`` and walking the design-anchored generator
-        # component off the RF. The per-passage scalars are the forward
-        # span's, which the fine grid and the readout run in.
-        station_clock = forward_offset
-        accumulated_phase = self._forward_accumulated_phase
-        generator_phase = station_clock + accumulated_phase
+        # The station clock: the offset the readout, the fine grid and the
+        # kick run in, applied by the station through ``phi_rf`` (a clocked
+        # loop set it to the bunch cell's). It walks the design-anchored
+        # generator component off the RF.
+        station_clock = self.phi_rf_loop
         self._generator_frame_rotation = (
             1.0 + 0.0j
-            if generator_phase == 0.0
-            else complex(np.exp(-1j * generator_phase))
+            if station_clock == 0.0
+            else complex(np.exp(-1j * station_clock))
         )
-        self._kick_frame_rotation = (
-            1.0 + 0.0j
-            if accumulated_phase == 0.0
-            else complex(np.exp(1j * accumulated_phase))
-        )
-        # Actuator frame of the PI error. The error is read out in the
-        # KICK frame, but the controller's output is a generator
+        # Actuator frame of the PI error. The error is formed in the
+        # kick frame, but the controller's output is a generator
         # current, which drives the DESIGN-anchored generator
         # component: the composition multiplies it by the generator
         # frame rotation, so ``d(V_kick) / d(I_gen)`` carries
@@ -3226,53 +3136,45 @@ class IQCavityFeedbackCoarseGrid(
             if station_clock == 0.0
             else complex(np.exp(1j * station_clock))
         )
-        # The same rotations per cell. Backfill cells take the phase
-        # accumulated up to them and the offset in force at them; the
-        # forward cells take the forward span's scalars (filled from the
-        # scalars, so the two agree to the bit), with the exact-zero
+        # The same rotations per cell. Backfill cells take the offset in
+        # force at them; the forward cells take the scalars (filled from
+        # them, so the two agree to the bit), with the exact-zero
         # short-circuit everywhere: an unrotated passage composes and
         # regulates every cell with exactly 1 + 0j.
-        backfill_clocks = offsets[:n_backfill_cells]
-        backfill_generator_phases = backfill_clocks + backfill_center_phases
+        backfill_offsets = offsets[:n_backfill_cells]
         generator = np.full(
             n_cells, self._generator_frame_rotation, dtype=np.complex128
         )
         # ``unit_phasors`` is ``np.where(phase == 0, 1, exp(+-1j phase))``
         # to the bit, compiled and without the ``exp`` of a zero phase.
-        generator[:n_backfill_cells] = unit_phasors(
-            backfill_generator_phases, -1.0
-        )
-        kick = np.full(n_cells, self._kick_frame_rotation, dtype=np.complex128)
-        kick[:n_backfill_cells] = unit_phasors(backfill_center_phases, 1.0)
+        generator[:n_backfill_cells] = unit_phasors(backfill_offsets, -1.0)
         pi_error = np.full(
             n_cells, self._pi_error_frame_rotation, dtype=np.complex128
         )
-        pi_error[:n_backfill_cells] = unit_phasors(backfill_clocks, 1.0)
+        pi_error[:n_backfill_cells] = unit_phasors(backfill_offsets, 1.0)
         # A clocked loop may step the offset inside the forward span too
         # (in the empty tail of a profile window). Forward cells at the
         # bunch cell's offset keep the scalars, to the bit; the others get
         # their own rotations, so the generator walk-off and the PI error
         # are consistent with the beam step rotation on every cell.
         forward_offsets = offsets[n_backfill_cells:]
-        stepped = forward_offsets != forward_offset
+        stepped = forward_offsets != station_clock
         if np.any(stepped):
-            forward_clocks = forward_offsets
-            forward_generator_phases = forward_clocks + accumulated_phase
             generator[n_backfill_cells:] = np.where(
                 stepped,
                 np.where(
-                    forward_generator_phases == 0.0,
+                    forward_offsets == 0.0,
                     1.0 + 0.0j,
-                    np.exp(-1j * forward_generator_phases),
+                    np.exp(-1j * forward_offsets),
                 ),
                 self._generator_frame_rotation,
             )
             pi_error[n_backfill_cells:] = np.where(
                 stepped,
                 np.where(
-                    forward_clocks == 0.0,
+                    forward_offsets == 0.0,
                     1.0 + 0.0j,
-                    np.exp(1j * forward_clocks),
+                    np.exp(1j * forward_offsets),
                 ),
                 self._pi_error_frame_rotation,
             )
@@ -3294,7 +3196,6 @@ class IQCavityFeedbackCoarseGrid(
         self._phi_rf_design_seen = float(design_phase)
         beam_step = unit_phasors(steps, -1.0)
         self._cell_generator_frame_rotations = generator
-        self._cell_kick_frame_rotations = kick
         self._cell_pi_error_frame_rotations = pi_error
         self._cell_beam_step_rotations = beam_step
         self._cell_phase_loop_offsets = offsets
@@ -3337,11 +3238,12 @@ class IQCavityFeedbackCoarseGrid(
         self, beam: BeamBaseClass, span: PerTurnGridSpan
     ) -> None:
         """
-        Run the station's phase loop over this passage's backfill cells.
+        Run the attached phase loop over this passage's coarse cells.
 
-        Nothing happens without a loop on the parent station. With one,
+        Nothing happens without a loop on this feedback. With one,
         the passing bunch's centroid phase is recorded first, stamped with
-        the cell of its passage (the first forward cell), then the loop's
+        the bunch's own cell of the forward span (the first forward cell
+        when no particle is inside the profile window), then the loop's
         output is sampled on every controller sample of the whole grid
         (:meth:`~blond.physics.feedbacks.station_phase_loop.StationPhaseLoop.offsets_for_n_coarse_cells`),
         backfill and forward span alike, and the offset in force at the
@@ -3528,16 +3430,6 @@ class IQCavityFeedbackCoarseGrid(
             ``_residual_time_last_rf_centers_calculation`` off the instance
             instead would yield the forward-overwritten value and silently
             shift that frame.
-
-        Notes
-        -----
-        PRECONDITION: ``self._forward_accumulated_phase`` must already be
-        this passage's -- :meth:`calculate_rf_beam_current_partial` reads
-        the attribute directly (``carrier_phase_offset = -(phi_rf +
-        _forward_accumulated_phase)``) and :meth:`_write_station_readout`
-        adds it back on top of the ``phi_rf`` the station itself applies
-        -- the identical total -- or the demodulation/readout chain no
-        longer closes.
         """
         # default behavior
         self.calculate_rf_beam_current_partial(
@@ -3553,18 +3445,9 @@ class IQCavityFeedbackCoarseGrid(
             end_index=len(self._rf_centers),
         )  # for all rf_centers
 
-    def _write_station_readout(self, accumulated_phase: float) -> None:
+    def _write_station_readout(self) -> None:
         r"""
         Write ``relative_voltage_correction`` and ``phase_correction``.
-
-        Parameters
-        ----------
-        accumulated_phase
-            The forward segment's accumulated grid-vs-carrier phase [rad]
-            the demodulation of this passage subtracted, i.e.
-            ``self._forward_accumulated_phase``. Passed in rather than
-            re-read so the readout provably adds back the very same total
-            (see :meth:`_track_forward_span`).
 
         Notes
         -----
@@ -3576,31 +3459,26 @@ class IQCavityFeedbackCoarseGrid(
 
         .. math::
             V = V_\mathrm{beam}
-                + V_\mathrm{gen}\,
-                  e^{-i(\phi_\mathsf{loop} + \phi_\mathsf{acc})},
+                + V_\mathrm{gen}\,e^{-i\phi_\mathsf{loop}},
 
-        with ``phi_acc`` the forward segment's accumulated phase and
-        ``phi_loop`` the station's phase-loop offset. The station applies
-        ``sin(omega_rf ts + phi_rf + phase_correction)``, ``phi_rf =
-        phi_rf_design + phi_rf_loop``, with ``phase_correction = angle(V) +
-        phi_acc``, so each component nets, relative to the design RF wave
-        ``omega_rf ts + phi_rf_design``:
+        with ``phi_loop`` the station's phase-loop offset. The station
+        applies ``sin(omega_rf ts + phi_rf + phase_correction)``, ``phi_rf =
+        phi_rf_design + phi_rf_loop``, with ``phase_correction = angle(V)``
+        relative to the station voltage, so each component nets, relative
+        to the design RF wave ``omega_rf ts + phi_rf_design``:
 
-        - beam component: ``angle(V_beam) + phi_rf_loop + phi_acc``
-          against that wave, i.e. ``angle(V_beam) + phi_rf + phi_acc``
-          in absolute phase -- exactly the total its demodulation
-          subtracted (``carrier_phase_offset = -(phi_rf +
-          _forward_accumulated_phase)``; see
-          :meth:`calculate_rf_beam_current_partial`); the station
-          supplies the ``phi_rf`` half and this readout the ``phi_acc``
-          half, so the chain closes for every carried deposit;
+        - beam component: ``angle(V_beam) + phi_rf_loop`` against that
+          wave, i.e. ``angle(V_beam) + phi_rf`` in absolute phase --
+          exactly the phase its demodulation subtracted
+          (``carrier_phase_offset = -phi_rf``; see
+          :meth:`calculate_rf_beam_current_partial`), so the chain closes
+          for every carried deposit;
         - generator component: ``angle(V_gen) + 0`` -- design-locked, as
           the klystron drive follows the design programme. Relative to the
           RF the station kicks with, the driven field therefore appears at
-          minus the phase-loop offset. Without a phase-loop offset and
-          without multi-section acceleration ``phi_loop`` and ``phi_acc``
-          are both zero, and a driven, beam-free cavity on its setpoint
-          reads out ``phase_correction == 0`` -- the feedback is a no-op.
+          minus the phase-loop offset. Without a phase-loop offset a
+          driven, beam-free cavity on its setpoint reads out
+          ``phase_correction == 0`` -- the feedback is a no-op.
         """
         # Convert to amplitude and phase
         self.relative_voltage_correction, alpha_sum = cartesian_to_polar(
@@ -3622,19 +3500,15 @@ class IQCavityFeedbackCoarseGrid(
             )
         else:
             self.relative_voltage_correction /= parent_voltage
-        # The station applies phi_rf; adding the accumulated phase here
-        # completes the readout to the same total the demodulation
-        # subtracted (see calculate_rf_beam_current_partial). Exactly +0.0
-        # without multi-section acceleration.
+        # The station applies phi_rf, the phase the demodulation subtracted
+        # (see calculate_rf_beam_current_partial).
         #
         # The reference is the phase of the station voltage, one number
         # (0 or pi), not the mean over ``station_voltage_coarse_grid`` --
         # a whole-grid array of copies of it, whose mean is pi only up to
         # the rounding of the sum, and which cost a grid-sized pass per
         # passage.
-        self.phase_correction = (
-            alpha_sum - float(np.angle(parent_voltage)) + accumulated_phase
-        )
+        self.phase_correction = alpha_sum - float(np.angle(parent_voltage))
 
     def _state_before_forward_span(
         self, forward_start: int
@@ -3908,9 +3782,8 @@ class IQCavityFeedbackCoarseGrid(
 
         .. math:: \Delta E \propto (R/Q)\,\omega\,q\,\cos(\omega_c\,dT)
 
-        because ``carrier_phase_offset = -(phi_rf +
-        _forward_accumulated_phase)`` cancels the station phase and the
-        readout phase identically. ``phi_rf_design`` does not survive --
+        because ``carrier_phase_offset = -phi_rf`` cancels the station
+        phase identically. ``phi_rf_design`` does not survive --
         the grid geometry is design-clock only -- so ``omega_c * dT`` is the
         ONLY free phase left in the implemented beam-loading expression.
         Its energy-loss sign requires ``cos(omega_c * dT) < 0``; recovering
@@ -4038,12 +3911,11 @@ class IQCavityFeedbackCoarseGrid(
         #   sub-stepped convolution comparison.
 
         # omega_c * dT is the only phase left in the beam-loading sign
-        # after carrier_phase_offset cancels the station and readout
-        # phases; it must be an odd multiple of pi or the bunch gains
-        # energy from its own wake. Checked here, at the coarse-grid
-        # call site, NOT inside rf_beam_current: the fine-grid-only
-        # reference calls anchor on the profile's own hist_x and pass
-        # dT = 0.0, for which 0 is the correct frame.
+        # after carrier_phase_offset cancels the station phase; it must be
+        # an odd multiple of pi or the bunch gains energy from its own
+        # wake. Checked here, at the coarse-grid call site, NOT inside
+        # rf_beam_current: the fine-grid-only reference calls anchor on
+        # the profile's own hist_x and pass dT = 0.0, for which 0 is the correct frame.
         self._assert_demodulation_frame_aligned(dT_demodulation)
 
         (
@@ -4078,20 +3950,17 @@ class IQCavityFeedbackCoarseGrid(
             # being silently demodulated at the stated value.
             demodulation_phase=np.pi,
             # Anchor the demodulation to the phase the BEAM actually
-            # sees: minus the total that the station and the readout
-            # add back on top of ``angle(V_ant)``. That total is the
-            # station's RF phase ``phi_rf = phi_rf_design + phi_rf_loop``
-            # (applied by the kick, cavities.py) plus the registration
-            # phase ``_forward_accumulated_phase`` (applied via
-            # ``phase_correction``), so the chain closes for every
-            # deposit however long it is carried.
+            # sees: minus the phase that the station adds back on top of
+            # ``angle(V_ant)``, its RF phase ``phi_rf = phi_rf_design +
+            # phi_rf_loop`` (applied by the kick, rf_station.py), so the
+            # chain closes for every deposit however long it is carried.
             #
-            # Subtracting exactly that total is what makes a bunch LOSE
+            # Subtracting exactly that phase is what makes a bunch LOSE
             # energy to its own wake: in this implementation's mixing and
             # kick convention the stated frame ``pi`` cancels the
             # ``-elementary_charge`` sign of the demodulated charge
             # (``rf_beam_current``), so the beam-loading sign is right
-            # when ``demodulation phase + carrier_phase_offset + total ==
+            # when ``demodulation phase + carrier_phase_offset + phi_rf ==
             # pi``, which holds only when the DESIGN RF phase is
             # subtracted too. (A convention of this grid, not a statement
             # of the fundamental theorem of beam loading; the alignment
@@ -4108,11 +3977,8 @@ class IQCavityFeedbackCoarseGrid(
             # ``phi_rf``, so ``_generator_frame_rotation`` stays as it
             # is (see :meth:`_update_frame_rotations`). Exactly -0.0,
             # hence a bit-identical demodulation, for the shipped
-            # ``phi_rf_design = 0`` runs without multi-section
-            # acceleration or a phase-loop offset.
-            carrier_phase_offset=-(
-                self.phi_rf + self._forward_accumulated_phase
-            ),
+            # ``phi_rf_design = 0`` runs without a phase-loop offset.
+            carrier_phase_offset=-self.phi_rf,
             # The step from this passage's last centre into the next
             # passage's grid has no cell of its own, so it carries no beam
             # current, and charge past that centre is rejected outright:

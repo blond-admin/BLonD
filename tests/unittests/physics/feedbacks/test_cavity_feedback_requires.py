@@ -11,14 +11,21 @@ base method would silently drop the init-ordering constraint.
 from blond.physics.feedbacks.cavity_feedback import (
     IQCavityFeedbackCoarseGrid,
 )
+from blond.testing.backend_testing import BLonDTestCase
 
 
-def test_timing_on_run_simulation_carries_own_requires() -> None:
-    """The executed override itself declares its init-ordering deps."""
-    on_run_simulation = IQCavityFeedbackCoarseGrid.__dict__[
-        "on_run_simulation"
-    ]
-    assert getattr(on_run_simulation, "requires", None) == [
-        "RFStationBaseClass",
-        "BeamBaseClass",
-    ]
+class TestTimingClassRequires(BLonDTestCase):
+    """The timing class states its own init-ordering constraint."""
+
+    def test_timing_on_run_simulation_carries_own_requires(self) -> None:
+        """The executed override itself declares its init-ordering deps."""
+        on_run_simulation = IQCavityFeedbackCoarseGrid.__dict__[
+            "on_run_simulation"
+        ]
+        self.assertEqual(
+            getattr(on_run_simulation, "requires", None),
+            [
+                "RFStationBaseClass",
+                "BeamBaseClass",
+            ],
+        )

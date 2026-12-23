@@ -108,10 +108,13 @@ class DiagnosticIQCavityFeedbackCoarseGrid(IQCavityFeedbackCoarseGrid):
             return
         elements = self._reference_altering_elements
         own_index = self._own_index_in_reference_list
-        if next_reference_altering_element_index == -1 or (
-            next_reference_altering_element_index >= len(elements)
-        ):
-            # Either none was found, or the stop lies in the next turn.
+        if next_reference_altering_element_index == -1:
+            # No other RF station: the walk covers the whole turn.
+            self.current_slice_elements_forward = (
+                elements[own_index:] + elements[:own_index]
+            )
+        elif next_reference_altering_element_index >= len(elements):
+            # the stop lies in the next turn
             self.current_slice_elements_forward = elements[own_index:]
             self.current_slice_elements_forward += elements[
                 0 : next_reference_altering_element_index - len(elements)
@@ -187,19 +190,12 @@ class DiagnosticIQCavityFeedbackCoarseGrid(IQCavityFeedbackCoarseGrid):
             return
         super()._track_forward_span(beam=beam, span=span)
 
-    def _write_station_readout(self, accumulated_phase: float) -> None:
-        """
-        Write the station readout, or the neutral one in grid-only mode.
-
-        Parameters
-        ----------
-        accumulated_phase
-            The forward segment's accumulated phase [rad] of this passage.
-        """
+    def _write_station_readout(self) -> None:
+        """Write the station readout, or the neutral one in grid-only mode."""
         if self._grid_only_no_correction:
             self._write_no_correction_readout()
             return
-        super()._write_station_readout(accumulated_phase=accumulated_phase)
+        super()._write_station_readout()
 
     def _write_no_correction_readout(self) -> None:
         """

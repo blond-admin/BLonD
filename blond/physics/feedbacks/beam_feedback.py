@@ -331,16 +331,12 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
 
         The narrow predicate would be
         ``get_main_harmonic_cavity_feedback() is not None``. It is not used
-        because coupling this method to the surviving per-turn-grid
-        feedback API is an open design task (see the TODO below) and is out
-        of scope here; until it is done, refusing too much fails loudly
-        rather than letting the phase loop run against an unregulated-cavity
-        assumption. Narrow the predicate together with the implementation,
-        not before.
+        because this global phase loop is not supported together with the
+        surviving cavity feedback at all: it acts through an RF-frequency
+        offset, which that feedback refuses. Refusing too much fails loudly
+        rather than letting the phase loop run against an
+        unregulated-cavity assumption.
         """
-        # TODO: Couple the beam phase loop to the surviving cavity
-        #   feedback (``IQCavityFeedbackCoarseGrid``); see the
-        #   NotImplementedError message below for the two APIs involved.
         # TODO: Handling of simulations with some main rf stations
         #   without cavity FB and some with
         for cav in self._main_cavities:
@@ -368,8 +364,9 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
                 "exposes per-turn, variable-length grids as "
                 "beam_current_forward_coarse_grid and "
                 "antenna_voltage_coarse_grid and has no n_coarse. "
-                "Coupling the beam phase loop to that per-turn-grid "
-                "API is an open design task, not a rename. This is "
+                "It is not supported together with this global phase "
+                "loop, whose RF-frequency offset it refuses; use its "
+                "per-station loop (StationPhaseLoop) instead. This is "
                 "raised for a cavity feedback on ANY harmonic of the "
                 "station, not only on the main harmonic."
             )

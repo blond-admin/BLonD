@@ -722,7 +722,7 @@ class TestReflectedPower(BLonDTestCase):
         """
         On the coarse grid itself the default rotation is each cell's own.
 
-        A backfill cell is composed with the phase accumulated up to it, so
+        Each cell is composed with the phase-loop offset in force at it, so
         the default readout of the coarse grid -- or of that very array
         passed explicitly -- must take each cell's rotation. Any other
         antenna voltage (a copy, a slice, the fine grid) takes the passage's.
@@ -731,7 +731,6 @@ class TestReflectedPower(BLonDTestCase):
         backfill_rotations = np.exp(-1j * np.array([0.3, 0.2]))
         passage_rotation = complex(np.exp(-0.1j))
         cav._cell_generator_frame_rotations = backfill_rotations
-        cav._cell_kick_frame_rotations = np.conj(backfill_rotations)
         cav._generator_frame_rotation = passage_rotation
         cav.generator_current_coarse_grid = np.array(
             [0.01 + 0.0j, 0.02j, -0.03 + 0.0j]

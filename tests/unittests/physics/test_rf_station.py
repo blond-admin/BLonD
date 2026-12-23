@@ -13,13 +13,11 @@ from scipy.constants import speed_of_light as c0
 
 from blond import (
     Beam,
-    BiGaussian,
     ConstantMagneticCycle,
     MagneticCyclePerTurn,
     Ring,
     Simulation,
     StaticProfile,
-    make_multibunch_beam,
     mu_minus,
     mu_plus,
     positron,
@@ -2209,118 +2207,27 @@ class TestStationKickMatchesBlonder(BLonDTestCase):
 
 
 class TestCavityFeedbackSparseProfileIntegration(BLonDTestCase):
-    @pytest.mark.skip
-    @pytest.mark.backend_mutation
-    @multi_backend_testcase("Numpy64Bit")
-    def test_cavity_feedback_kick_with_gapped_filling_pattern_does_not_raise(
-        self,
-    ):
-        # Real (non-mocked) `SingleHarmonicRFStation` with a real
-        # `IQCavityFeedback` whose `.profile` is an
-        # `EquidistantMultiProfile` with a genuine internal gap
-        # (fill/fill/empty/empty, repeated -- not merely a shorter
-        # contiguous run followed by trailing zeros). This exercises the
-        # `any_feedback_not_none` branch of `_track`, i.e.
-        # `time_axis = self.cavity_feedback_list[0].profile.hist_x`
-        # followed by `_track_interp`, which previously passed the gapped
-        # (non-uniform) `hist_x` straight into `kick_interpolated` with no
-        # sparse metadata.
-        #
-        # Uses `multi_backend_testcase` (rather than a manual
-        # `backend.change_backend(...)`) so the original active
-        # backend is restored after the test, instead of leaking into
-        # whichever test happens to run next.
-        sync_momentum = 25.92e9  # [eV / c]
-        harmonic = 4620
+    """A cavity feedback refuses a gapped multi-bunch profile."""
 
-        ring = Ring(circumference=6911.56)
-        magnetic_cycle = ConstantMagneticCycle(
-            reference_particle=proton,
-            value=sync_momentum,
-            in_unit="momentum",
-        )
-        _bunch = Beam(intensity=1e10, particle_type=proton)
-        drift = DriftSimple(
-            momentum_compaction_factor=0.05,
-            orbit_length=ring.circumference,
-        )
-
-        # Genuine internal gap: two filled buckets, two empty buckets,
-        # repeated across the whole ring -- as opposed to one contiguous
-        # run of filled buckets followed by zero-padding at the end.
-        bucket_index = np.arange(harmonic)
-        filling_pattern = (bucket_index % 4) < 2
-
+    def test_a_gapped_profile_is_refused(self) -> None:
+        # Two filled buckets, two empty ones, repeated: the time axis has
+        # gaps, while the feedback's fine grid must be one uniform window.
         profile = EquidistantMultiProfile(
-            filling_pattern=filling_pattern,
-            bins_per_profile=2**8,
+            filling_pattern=(np.arange(16) % 4) < 2,
+            bins_per_profile=2**5,
             offset=0,
         )
-        cavity_feedback = IQCavityFeedbackCoarseGrid(
-            profile=profile,
-            n_cavities=1,
-            R_over_Q=1,
-            Q_L=1,
-            generator_current_bias=1,
-            n_rf_periods_per_coarse_grid=1,
-            harmonic_index=0,
-        )
 
-        rf_station = SingleHarmonicRFStation(
-            harmonic=harmonic,
-            voltage=0.9e6,
-            phi_rf=0.31,
-            cavity_feedback=cavity_feedback,
-        )
-
-        t_rf = (
-            magnetic_cycle.get_t_rev_init(
-                ring.circumference,
-                particle_type=proton,
+        with self.assertRaisesRegex(AssertionError, "require static profiles"):
+            IQCavityFeedbackCoarseGrid(
+                profile=profile,
+                n_cavities=1,
+                R_over_Q=1,
+                Q_L=1,
+                generator_current_bias=1,
+                n_rf_periods_per_coarse_grid=1,
+                harmonic_index=0,
             )
-            / harmonic
-        )
-
-        ring.add_elements((profile, rf_station, drift))
-        sim = Simulation(
-            ring=ring,
-            magnetic_cycle=magnetic_cycle,
-        )
-        # `profile.hist_x` is only allocated once `on_init_simulation`
-        # has run (triggered above by constructing `Simulation`); set
-        # the feedback's correction arrays on the real, gapped time
-        # axis rather than on the pre-init `None`.
-        cavity_feedback.phase_correction = np.zeros_like(profile.hist_x)
-        cavity_feedback.relative_voltage_correction = np.ones_like(
-            profile.hist_x
-        )
-
-        sim.prepare_beam(
-            preparation_routine=BiGaussian(
-                sigma_dt=2e-9 / 4,
-                seed=1,
-                n_macroparticles=1e4,
-            ),
-            beam=_bunch,
-        )
-
-        beam = make_multibunch_beam(
-            beam=_bunch,
-            n_times=int(harmonic // 10),
-            t_distance=t_rf * 10,
-        )
-        dE_before = beam.dE.copy_as_numpy()
-
-        drift.orbit_length = 0.0
-        sim.check_circumference = "ignore"
-        sim.run_simulation(beams=beam, n_turns=1)
-
-        dE_after = beam.dE.copy_as_numpy()
-        self.assertFalse(
-            np.allclose(dE_before, dE_after),
-            "Expected the sparse-aware cavity feedback kick to change "
-            "dE, but dE was unchanged.",
-        )
 
 
 class TestRFStationUnknownKwargs(BLonDTestCase):
@@ -2356,7 +2263,7 @@ class TestRFStationUnknownKwargs(BLonDTestCase):
 class TestCounterRotatingSynchronousPhase(BLonDTestCase):
     """Analytic ``phi_s`` must respect the collider's CR charge symmetry.
 
-    Every acceleration kick in ``cavities.py`` uses
+    Every acceleration kick in ``rf_station.py`` uses
     ``beam.signed_charge_with_direction()``, which flips the sign of the
     charge for a counter-rotating beam. A counter-rotating ``mu-`` beam is
     therefore accelerated with effective charge ``+1`` -- identical to a

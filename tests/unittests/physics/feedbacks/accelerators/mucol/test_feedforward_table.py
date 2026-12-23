@@ -162,7 +162,6 @@ class _Span:
             self.ones,
             self.ones,
             self.ones,
-            self.ones,
             self.interval,
             0,
             self.SETPOINT,
@@ -224,7 +223,6 @@ class TestDriveFeedforwardInTheKernels(BLonDTestCase):
             0.0 + 0.0j,
             bias,
             100.0,
-            span.ones,
             span.ones,
             span.ones,
             span.ones,
@@ -326,9 +324,17 @@ class TestFeedbackReadsItsTablesOnTheCellClock(BLonDTestCase):
     N_CELLS = 24
     INTERVAL = 4
 
-    def _run(self, use_kernel, *, spans, law="pi", **tables):
+    def _run(
+        self,
+        use_kernel,
+        *,
+        spans,
+        law="pi",
+        after_construction=False,
+        **tables,
+    ):
         """
-        Track ``spans`` of one seeded grid with the given tables attached.
+        Track ``spans`` of one seeded grid with the given tables.
 
         Parameters
         ----------
@@ -338,6 +344,9 @@ class TestFeedbackReadsItsTablesOnTheCellClock(BLonDTestCase):
             ``(start, end)`` index pairs, tracked in order.
         law
             ``"pi"`` or ``"p"``.
+        after_construction
+            Set the tables as attributes instead of handing them to the
+            constructor.
         **tables
             ``generator_current_feedforward`` / ``setpoint_feedforward``.
 
@@ -362,9 +371,11 @@ class TestFeedbackReadsItsTablesOnTheCellClock(BLonDTestCase):
             controller=controller,
             voltage_setpoint=3.0e7 + 0.0j,
             controller_update_interval=self.INTERVAL,
+            **({} if after_construction else tables),
         )
-        for name, table in tables.items():
-            setattr(feedback, name, table)
+        if after_construction:
+            for name, table in tables.items():
+                setattr(feedback, name, table)
         rng = np.random.default_rng(11)
         beam = 1e-4 * (
             rng.standard_normal(self.N_CELLS)
@@ -405,6 +416,31 @@ class TestFeedbackReadsItsTablesOnTheCellClock(BLonDTestCase):
         feedback = _make_feedback(True)
         self.assertIsNone(feedback.generator_current_feedforward)
         self.assertIsNone(feedback.setpoint_feedforward)
+
+        whole = ((0, self.N_CELLS),)
+        unfed = self._run(True, spans=whole)
+        for name, scale in (
+            ("generator_current_feedforward", 1.0e-4),
+            ("setpoint_feedforward", 1.0e4),
+        ):
+            with self.subTest(table=name):
+                table = self._table(scale)
+                feedback = _make_feedback(True, **{name: table})
+                self.assertIs(getattr(feedback, name), table)
+                # Handed to the constructor it acts from the first cell,
+                # exactly as the same table set on the attribute.
+                fed = self._run(True, spans=whole, **{name: table})
+                self.assertNotEqual(fed["I"][0], unfed["I"][0])
+                _assert_bit_identical(
+                    self,
+                    fed,
+                    self._run(
+                        True,
+                        spans=whole,
+                        after_construction=True,
+                        **{name: table},
+                    ),
+                )
 
     def test_no_table_and_a_zero_table_are_the_same_run(self):
         whole = ((0, self.N_CELLS),)
@@ -533,8 +569,11 @@ class TestWhatALearnerReadsBack(BLonDTestCase):
 
     N_CELLS = 24
     INTERVAL = 4
+    #: Phase-loop offset of each cell [rad] in the rotated runs; it differs
+    #: from cell to cell and is nowhere zero.
+    OFFSETS = np.linspace(0.3, 1.1, N_CELLS)
 
-    def _tracked(self, spans, setpoint_feedforward=None):
+    def _tracked(self, spans, setpoint_feedforward=None, offsets=None):
         controller = _RecordingController(
             gain_proportional=1.0e-9, generator_current_bias=BIAS
         )
@@ -545,6 +584,10 @@ class TestWhatALearnerReadsBack(BLonDTestCase):
             controller_update_interval=self.INTERVAL,
         )
         feedback.setpoint_feedforward = setpoint_feedforward
+        if offsets is not None:
+            # What a passage under these phase-loop offsets composes with.
+            feedback._cell_generator_frame_rotations = np.exp(-1j * offsets)
+            feedback._cell_pi_error_frame_rotations = np.exp(1j * offsets)
         rng = np.random.default_rng(2)
         beam = 1e-4 * (
             rng.standard_normal(self.N_CELLS)
@@ -593,37 +636,60 @@ class TestWhatALearnerReadsBack(BLonDTestCase):
             values=1.0e4 * np.arange(1, n_entries + 1) * (1.0 + 0.5j),
             cells_per_entry=self.INTERVAL,
         )
-        for setpoint_feedforward in (None, table):
-            with self.subTest(fed=setpoint_feedforward is not None):
+        for setpoint_feedforward, offsets in (
+            (None, None),
+            (table, None),
+            (table, self.OFFSETS),
+        ):
+            with self.subTest(
+                fed=setpoint_feedforward is not None,
+                rotated=offsets is not None,
+            ):
                 feedback, controller = self._tracked(
-                    ((0, self.N_CELLS),), setpoint_feedforward
+                    ((0, self.N_CELLS),), setpoint_feedforward, offsets
                 )
                 error = feedback.regulation_error_coarse_grid()
                 self.assertEqual(error.shape, (self.N_CELLS,))
-                np.testing.assert_array_equal(
-                    error[:: self.INTERVAL], np.array(controller.errors)
+                # Exact with a unit rotation; a rotated error is formed by
+                # an array product here and by a scalar one in the loop,
+                # and the two round differently in the last place.
+                np.testing.assert_allclose(
+                    error[:: self.INTERVAL],
+                    np.array(controller.errors),
+                    rtol=0.0 if offsets is None else 1e-15,
                 )
 
     def test_the_error_against_the_setpoint_leaves_the_table_out(self):
         """Fed or not, the voltage is as far from the setpoint as it is.
 
         The two errors differ by the table carried into the actuator
-        frame, which is what the public frame rotation is for.
+        frame, which is what the public frame rotation is for. The run is
+        under a phase-loop offset, so that rotation is not unity.
         """
         n_entries = self.N_CELLS // self.INTERVAL
         table = FeedforwardTable(
             values=1.0e4 * np.arange(1, n_entries + 1) * (1.0 + 0.5j),
             cells_per_entry=self.INTERVAL,
         )
-        feedback, _ = self._tracked(((0, self.N_CELLS),), table)
+        feedback, _ = self._tracked(((0, self.N_CELLS),), table, self.OFFSETS)
         seen = feedback.regulation_error_coarse_grid()
         true = feedback.regulation_error_coarse_grid(include_feedforward=False)
-        rotation = feedback.error_frame_rotation_coarse_grid()
-        np.testing.assert_allclose(np.abs(rotation), 1.0, rtol=1e-14)
+        into_actuator_frame = np.exp(1j * self.OFFSETS)
+        np.testing.assert_allclose(
+            feedback.error_frame_rotation_coarse_grid(),
+            into_actuator_frame,
+            rtol=1e-14,
+        )
+        np.testing.assert_allclose(
+            true,
+            (3.0e7 - feedback.antenna_voltage_coarse_grid)
+            * into_actuator_frame,
+            rtol=1e-12,
+        )
         np.testing.assert_allclose(
             seen - true,
-            table.over_cells(0, self.N_CELLS) * rotation,
-            rtol=1e-12,
+            table.over_cells(0, self.N_CELLS) * into_actuator_frame,
+            rtol=1e-9,
         )
 
 

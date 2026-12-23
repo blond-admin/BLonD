@@ -1,55 +1,36 @@
 # Muon-Collider Cavity Feedback — Work Context & Handoff
 
 Working notes for the mucol cavity-feedback branch
-(`blonder_feature/mucol_feedbacks`), July–September 2026. Checkpoint-committed
-throughout; last full re-verification of this file against the source
-2026-08-11; docs-consistency sweep (this file + both RSTs against the
-source, scripted name/role/test-name checks) 2026-08-12; split-envelope
-docs pass (this file + both RSTs + `observables.py` + the outer-repo
-example, see §2.13) 2026-08-12; design-gain-ledger work plus the
-absence-claim and portability audit 2026-09-01 (§2.14–§2.16, §3.1, §3.2,
-§5, §6); **re-sync against the `ec159a87` tip 2026-09-02** — every test
-count in §5 re-run rather than carried over, and the claims that
-`cdca671b` / `ec159a87` had invalidated corrected in §0, §1, §2.13, §3.2,
-§3.3, §4, §5 and §6. Still to be reviewed before the MR.
+(`blonder_feature/mucol_feedbacks`), started July 2026.
 
-**One thing that re-sync could NOT verify: the Sphinx doc build.** It has
-not been run since `064305e3`, four commits and ~2200 rewritten RST lines
-ago, because this checkout's venv has no sphinx installed. §5 says what to
-install and why it is the likeliest pre-MR failure.
+**Sync point: 2026-12-22, `f9f77d4ee` plus uncommitted work in the tree** (§6),
+including the one-resonance model (§2.41). At that point the header and §0, §1,
+§3–§6 were rewritten or checked against the code. §2 is a dated log: entries
+keep the names and numbers of their day, and where one no longer describes the
+code it carries a **Superseded** note.
 
 **What this file is.** A maintainer's handoff map: the invariants, the
 decisions (including the rejected ones and the user directives behind them),
-the module layout, and the open questions. It is kept deliberately and it is
-deliberately *not* published documentation.
+the module layout, and the open questions. It is a working note: it is not
+published documentation and is not to be merged into `blonder`.
 
 **What it is not.** It is not the design doc and it is not the test
 inventory. Those are:
 
-- `docs/feedbacks/mucol_cavity_feedback.rst` — design. Sections: *Concepts
-  and notation*, *Classes at a glance*, *Signal path of one turn*, *Initial
-  conditions and cavity pre-fill*, *Interplay with the RF station*,
-  *Counter-rotating beams*, *Validation*, *Known limitations*.
-- `docs/tests/mucol_cavity_feedback_tests.rst` — test inventory. Sections:
-  *Common physics context*, *Test modules*, *Shared feedback-machinery
-  tests*, *Guards tested outside the feedbacks tree*, *Support modules*,
-  *Data and assets*, *Running the tests*.
+- `docs/feedbacks/mucol_cavity_feedback.rst` — design, including *Known
+  limitations*.
+- `docs/feedbacks/mucol_feedback_history.rst` — reasoning behind earlier
+  fixes.
+- `docs/tests/mucol_cavity_feedback_tests.rst` — test inventory.
 
-Where this file would only restate them, it points instead.
+The branch review and the list of open work live in the outer repo:
+`docs/2026-12-08-blond-mucol-feedbacks-review.md` and
+`docs/2026-12-22-blond-mucol-feedbacks-open-work.md`.
 
-**Precedence.** The code wins over all three. This file has asserted the
-*opposite* of the code on a central invariant before (see the corrections
-logged in §2.11 and §3), so read the source, not the note.
-
-**Claims here are dated, bullet by bullet. A date means the claim was checked
-*then* — it is NOT a promise that it still holds.** Read the §3.2
-`_phase_offset_frwrd` entry before you trust anything else in this file: it is
-a "RESOLVED … deleted … grep returns nothing" bullet that was already false on
-the day it was written, and the blanket assurance that used to stand here
-("every claim below was re-checked") is exactly what let it survive
-unchallenged for three weeks. **Grep before you rely on any absence claim.**
-**HISTORY** bullets record *what was decided and when*, not what the code does
-today.
+**Precedence.** The code wins over all of them. This file has asserted the
+*opposite* of the code before, and has recorded a deletion that had not
+happened (§3.2). **Grep before you rely on any claim here, absence claims
+above all.**
 
 ---
 
@@ -57,185 +38,104 @@ today.
 
 **Scope**: muon-collider (mucol) cavity feedbacks and their base classes.
 Shared code (impedance solvers, `rf_beam_current`, `profiles.py`,
-`cavities.py`) was touched only where explicitly authorised (the
-counter-rotating work, the unified span guard, the multi-harmonic slot
-check).
+`rf_station.py`) was touched only where explicitly authorised.
 
 **Hard invariants (must always hold):**
 
-- **n = 1 / single-beam path bit-identical**: a single co-rotating beam must
-  produce bit-identical results before/after any change; a single
-  counter-rotating µ⁻ beam must reproduce the co-rotating µ⁺ run bit-for-bit.
-- **Design-clock grid**: the coarse `rf_centers` geometry is a pure function
-  of `calc_omega_rf_design` and the reference times. Frequency and phase
-  offsets (`delta_omega_rf`, `phi_rf_design`, the multi-section registration
-  phase Ψ) enter **only** as demodulation/readout phases, never as grid
-  geometry, and never as a rotation of the antenna-voltage state. Canonical
-  statement: the `IQCavityFeedbackCoarseGrid` class docstring (*RF-frequency
-  offset* under Notes) and the design RST's *Interplay with the RF station*.
-  Since the envelope split (§2.13) the propagated state is the two
-  source-split components; the offsets reach the generator-sourced one only
-  through the per-passage *composition* rotation of the demod-frame sum,
-  still never through its propagated state.
+- **n = 1 / single-beam path bit-identical**: a refactoring must not change a
+  single co-rotating beam's results by a bit, and a single counter-rotating
+  µ⁻ beam must reproduce the co-rotating µ⁺ run bit-for-bit. A deliberate
+  physics fix that moves a pin records the old value and the reason beside
+  it.
+- **Design RF only**: the coarse `rf_centers` geometry is a pure function of
+  `calc_omega_rf_design` and the reference times, and the demodulation
+  carrier and the generator drive run on the same clock. A station
+  `delta_omega_rf` other than zero at the feedback's harmonic is refused
+  with `NotImplementedError` (`_refuse_rf_frequency_offset`, at run start and
+  at every passage). Decision 2026-12-22: a global frequency loop is
+  incompatible with the MuCol architecture.
+- **One cavity resonance**: the beam- and the generator-driven envelope part
+  both ring at the design RF of every ring segment plus
+  `delta_omega_cavity_resonance`. There is no phase between two resonance
+  histories, pinned by `TestNoPhaseBetweenBeamAndGeneratorHistories`.
+- **Phases never move the grid.** `phi_rf_design` and `phi_rf_loop` enter as
+  demodulation and composition phases (§1.5). The one rotation applied to
+  propagated state is the counter-rotation of the carried beam-sourced
+  component where the RF reference *steps*.
 - **`_segments` is the single source of truth** for the per-turn grid; the
   flat `_rf_centers` / `_rf_centers_lengths` arrays are derived from it
-  (`_rebuild_grid_arrays`) and can therefore not desync. The sanctioned READ
-  surface is the three PUBLIC read-only properties on
-  `IQCavityFeedbackCoarseGrid` — `rf_centers`, `rf_centers_lengths` and
-  `forward_offset` (`cavity_feedback.py`, 1011/1042/1063 as of 2026-09-02,
-  having been ~1006/1037/1058 the day before; grep the `def` lines, not the
-  line numbers) — pinned by
-  `TestCoarseGridAccessorsAreStatedPublic`. Read through those; the private
-  `_rf_centers` / `_rf_centers_lengths` are the mixin's to mutate and are not
-  a public API.
-- **Every segment holds ≥ 2 coarse centres** (`RFCenterSegment.__post_init__`).
-  Three separate gates rely on it — see §2.12(b).
-- **`harmonic_index` == list slot** on a `MultiHarmonicRFStation` — see
-  §2.12(a).
-- `IQCavityFeedbackBase` was SLIMMED, not dissolved: the name is kept because
+  (`_rebuild_grid_arrays`). Read through the public read-only properties
+  `rf_centers`, `rf_centers_lengths` and `forward_offset`, pinned by
+  `TestCoarseGridAccessorsAreStatedPublic`.
+- **Every segment holds ≥ 2 coarse centres** (`RFCenterSegment.__post_init__`);
+  see §2.12(b) for the gates that rely on it.
+- **`harmonic_index` == list slot** on a `MultiHarmonicRFStation`. Attaching
+  sets it from the slot; `_validate_multi_harmonic_slot` checks it at run
+  start.
+- `IQCavityFeedbackBase` keeps its name because
   `@requires(["IQCavityFeedbackBase"])` in `handle_results/observables.py`
   string-matches the MRO. `n_cavities` is legally `int | float` (a fractional
   effective-voltage scale) and must NOT be int-coerced.
 
-**HISTORY — invariants that were retired:**
+**Guards a run can hit** (all deliberate):
 
-- ~~LHC path frozen~~ **OBSOLETE (2026-07-25)**: the LHC/SPS cavity feedbacks
-  and the blond2 comparison suite were REMOVED from the codebase. **The phase
-  loop survived**: `BeamFeedbackBase` in
-  `blond/physics/feedbacks/beam_feedback.py`, with the machine-specific
-  subclasses in `blond/physics/feedbacks/accelerators/{lhc,ps,psb,sps}/beam_feedback.py`
-  (four modules, each with a matching test module — see §4). `lhc` and `sps`
-  call `cavity_sum_phase`, i.e. they reach the `NotImplementedError` contract
-  of §3.3; do not read "LHC feedback removed" as "no LHC feedback code left".
-  The byte-identical obligation and its bridge machinery (`dT_index_sign`, the
-  `coarse_center_offset` **kwarg**, the helpers re-export shims) were stripped
-  in the same cleanup — note the *name* `coarse_center_offset` survives as a
-  local variable holding the now-unconditional `sampling_time/2` offset
-  (`beam_current.py` ~405), so grepping it is not a contradiction.
-  `blond/legacy/blond2/` keeps its own self-contained copies.
-  Verified 2026-08-11: `tests/.../accelerators/lhc/` holds only
-  `test_beam_feedback.py`; no `comparison_with_blond2/` directory and no
-  `*_blond2_reference.npz` exist anywhere in `tests/`.
-- ~~Feedback splits~~ **MERGED (2026-07-25, user-approved unification)**:
-  `rf_beam_current_partial` was folded into the single `rf_beam_current`
-  (keyword-only coarse args `sampling_time`/`n_points`; offset always
-  `sampling_time/2`; `external_reference`/`downsample`/`T_rev` removed).
-  Dead base members deleted (base `on_run_simulation`/`_track`/
-  `track_no_beam`/`calculate_rf_beam_current`/`set_point_from_rfstation`/
-  `update_feedback_variables`/`omega_carrier`/`residual_time_shift`/`t_rf`/
-  HasPropertyCache machinery/`n_samples_coarse`/the base-class
-  `use_lowpass_filter` attribute — **NOT** the `rf_beam_current` keyword of
-  the same name, which is live at `beam_current.py:146` and used by four mucol
-  test modules); the
-  timing override now carries its OWN `@requires` decorator (regression test
-  `test_cavity_feedback_requires.py`). `helpers.py` was DELETED —
-  `cavity_response_sparse_matrix` lives in `cavity_solvers.py`.
-- ~~`harmonic_index=1` hardcode preserved + flagged as suspicious~~
-  **SUPERSEDED**: `harmonic_index` is now a real constructor parameter
-  (default 0) with multi-harmonic support; see §2.12(a).
+- a `ProbeBeam` through a station with a cavity feedback raises `TypeError`
+  (`_refuse_probe_beam_through_cavity_feedback`);
+- two beams meeting at a station raise `NotImplementedError`
+  (`_guard_simultaneous_passage`);
+- a two-beam ring whose elements were reordered is refused;
+- a layout that is not mirror-symmetric about the ring start stops a two-beam
+  run on an empty segment, with a message naming the layout;
+- `injection_voltage` without `n_pretrack` raises `ValueError`;
+- a grid that does not sit on the RF bucket raises `ValueError`
+  (`_assert_demodulation_frame_aligned`): `harmonic` must be divisible by
+  `2 * n_sections`, and 0.5 is the only usable sub-step;
+- charge in the last coarse cell, or a profile window longer than the forward
+  segment, raises.
+
+Not a guard, but a precondition: particles outside the feedback's profile
+window get no RF voltage and fall behind the ramp. The window must cover the
+whole bunch, tails included, before an emittance from a cavity-feedback run
+is quoted.
+
+**The LHC/SPS cavity feedbacks and their blond2 comparison suite were
+removed on 2026-07-25.** The global beam feedbacks survived (`beam_feedback.py`
+and the four modules under `accelerators/`, §4), so "LHC feedback removed"
+does not mean "no LHC feedback code left". `rf_beam_current_partial` was
+folded into `rf_beam_current`, and `helpers.py` was deleted
+(`cavity_response_sparse_matrix` lives in `cavity_solvers.py`).
 
 **Environment / gotchas:**
 
-- **Repo layout this file assumes.** This `BLonD/` checkout is a git
-  **submodule** of the outer `muon-collider-blonder` repo: that repo's
-  `.gitmodules` declares `BLonD` → `https://gitlab.cern.ch/blond/BLonD` (and
-  `MuColAccelerationParameters` alongside it), and owns
-  `muon_collider_blonder/` + `test_muon_collider_blonder/`. Everywhere below,
-  "the outer repo" means that parent checkout, i.e. the directory containing
-  `BLonD/`. In a fresh clone start with
-  `git clone --recurse-submodules <outer-url>` (or
-  `git submodule update --init --recursive`), otherwise `BLonD/` is empty.
-  BLonD can also legitimately be cloned standalone — then there is no outer
-  repo at all, and the cross-repo pins below do not exist.
-- **Running the tests.** Run pytest from the `BLonD/` checkout root:
-  `python -m pytest tests/unittests/`. On the machine this file was written on
-  the interpreter is the OUTER repo's shared venv, one level up — there is no
-  `BLonD/.venv` here. **The venv's NAME is not stable and this file has been
-  wrong about it before**: it is `.venv_312` (Python 3.12.8) as of
-  2026-09-02, and every earlier revision of this bullet said `.venv`, which
-  does not exist. Resolve it, do not type it from memory —
-  `ls -d ../.venv*` from `BLonD/`:
-  - Windows: `..\.venv_312\Scripts\python.exe -m pytest tests\unittests\`
-  - Linux/macOS: `../.venv_312/bin/python -m pytest tests/unittests/`
+- **Repo layout.** This `BLonD/` checkout is a git **submodule** of the outer
+  `muon-collider-blonder` repo, which owns `muon_collider_blonder/`, the study
+  scripts and its own `tests/`. "The outer repo" below means that parent
+  checkout. In a standalone BLonD clone there is no outer repo, and the
+  cross-repo pins cannot be checked.
+- **Running the tests.** There is no venv inside `BLonD/`; use the outer
+  repo's **`.venv_312`** (Python 3.12.8), from the BLonD root:
+  - Windows: `..\.venv_312\Scripts\python.exe -m pytest tests\unittests -m "not mpi" -n 8`
+  - Linux/macOS: `../.venv_312/bin/python -m pytest tests/unittests -m "not mpi" -n 8`
 
-  Two other things depend on that same name and are therefore also wrong
-  wherever `.venv` is hardcoded: `docs/create_docs.bat`'s auto-activation
-  line (see §3.2) and the outer repo's own `CLAUDE.md` / `README.md`, which
-  document a `.venv` + `.venv314` pair that is not what is on disk. The
-  outer repo is not this file's to fix.
-
-  That shared-venv layout is this developer's choice, **not** a requirement.
-  If you cloned BLonD standalone (or your outer checkout has no venv at
-  all), create your own per `CONTRIBUTING.md` §2
-  *Create a Virtual Environment* (`python -m venv .venv` inside `BLonD/`) and
-  `pip install -e ".[dev]"` per `CLAUDE.md` *Install*. Test with
-  `ls -d ../.venv* .venv` — whichever exists is yours.
-  **The doc extras are a separate install and are NOT in `.venv_312`**
-  (verified 2026-09-02: `python -m sphinx` reports *No module named
-  sphinx*, and neither `sphinx-build` nor `sphinx-apidoc` is on PATH). So
-  `.venv_312` runs the tests but cannot run `docs/create_docs.sh`; that
-  needs `pip install -e ".[doc]"` in whichever venv you point it at. See
-  §5 for what this leaves unverified.
-  `MPLBACKEND=Agg` is no longer needed — `BLonD/conftest.py` calls
-  `matplotlib.use("Agg", force=True)` when `MPLBACKEND` is unset. (The bare
-  `VAR=value cmd` prefix older notes use is bash-only; PowerShell needs
-  `$env:MPLBACKEND = "Agg"` on its own line.)
-- **Cross-repo references.** `rcs_two_beam_example`, `RCS1`,
-  `test_feedback_is_a_no_op_without_beam` and `test_rcs_two_beam_example.py`
-  all live in the OUTER repo, at `<outer>/muon_collider_blonder/` and
-  `<outer>/test_muon_collider_blonder/` — never inside `BLonD/`. In a
-  standalone BLonD clone they are simply unavailable: treat those pins as
-  unverifiable, not as failing.
-- **`check copyright` (`custom-py-check`) — MACHINE-SPECIFIC, test before you
-  believe it.** The hook is a `language: system` hook whose entry is bare
-  `python dev_tools/precommit_check_copyright.py`
-  (`.pre-commit-config.yaml:43-46`), so it inherits whatever `python` resolves
-  to on PATH. On the original author's Windows box that is the Microsoft Store
-  App Execution Alias stub rather than the venv interpreter, so it fails on
-  *every* file regardless of content (reported variously as exit 9009
-  "Python was not found" and `WinError 3` — same root cause, different
-  surface). **This is a local PATH problem, not a broken hook**: in CI it
-  works and it blocks the MR (see `CLAUDE.md` *CI gates*).
-  **Your test:** run `pre-commit run custom-py-check --all-files`. If it
-  passes, treat it as a normal blocking gate. If it fails with a
-  `python`-not-found error, fix PATH first (activate the venv; check
-  `where python` / `which python`) — only if it still fails spuriously should
-  you judge the commit by the other hooks (ruff, isort, pyupgrade, numpydoc,
-  taplo) and re-run
-  `python dev_tools/precommit_check_copyright.py` by hand with the venv
-  interpreter. A genuine missing copyright header must never be ignored.
-
-  **Two corrections, both measured 2026-09-02.**
-
-  (a) **`sync-agent-docs` is the OTHER `language: system` hook and fails
-  identically** — `.pre-commit-config.yaml:53` is bare
-  `entry: python dev_tools/sync_agent_docs.py`, same as line 45 — so it too
-  exits 9009 here. Do not list it among the hooks you can still trust, as
-  the paragraph above used to. This one matters more than the copyright
-  hook: when it dies, `CLAUDE.md`, `AGENTS.md` and the whole
-  `.claude/skills/` mirror are **not** regenerated, and an edit to
-  `.agents/skills/` commits with its mirrors silently stale. Run it by hand
-  with the venv interpreter after touching any skill —
-  `<venv>/python.exe dev_tools/sync_agent_docs.py` — and re-stage what it
-  rewrites. Exit 1 from it means "I rewrote files", which is success.
-
-  (b) **The self-test above no longer returns a clean 0 in this working
-  tree, and the reason is not your change.** Run by hand with the venv
-  interpreter, `precommit_check_copyright.py` now exits **1** on
-  `blond/examples/notebooks/getting_started.py:1` — an *untracked* file
-  (§6) with no copyright header. The script sweeps the tree rather than the
-  staged set, so any stray `.py` anywhere under `blond/` trips it. Before
-  concluding you broke something: check whether the file it names is one of
-  yours, or one of the untracked strays.
-- True everywhere: module-docstring summaries must start on the line **after**
-  the opening `"""` (numpydoc GL01 convention in this repo).
+  The `.venv` next to it is Python 3.14 without pytest: do not use it. A
+  standalone clone needs its own venv, per `CONTRIBUTING.md`.
+- `MPLBACKEND=Agg` is not needed: `BLonD/conftest.py` selects the backend when
+  the variable is unset.
+- **Docs.** `.venv_312` has Sphinx 9.1.0, numpydoc and nbsphinx, and pandoc
+  and graphviz `dot` are on PATH. `docs/create_docs.sh` is what CI runs.
+  `docs/create_docs.bat` is the Windows port and activates the outer
+  `.venv_312`. Run one build at a time: two builds share `docs/examples/` and
+  `docs/_build/` and wipe each other's files.
+- **Pre-commit: commit only when all hooks pass** (`CLAUDE.md`, *MR / TDD
+  workflow*). Several hooks are `language: system` with a bare `python`
+  entry (`check copyright`, `sync-agent-docs`). If one fails because `python`
+  resolves to the Microsoft Store stub or to MSYS2, that is a PATH problem:
+  put a real CPython first on PATH and re-run until everything is green.
+- **Skills**: edit `.agents/skills/` only. `sync-agent-docs` regenerates
+  `CLAUDE.md`, `AGENTS.md` and `.claude/skills/` from it.
+- Module-docstring summaries start on the line **after** the opening `"""`.
 - All mucol test files gate debug plotting on `DEBUG_PLOT = False`; never
-  leave it `True` (a guarded `plt.show()` would fire). Verified 2026-08-11.
-  Out of scope but worth knowing: the non-mucol helper
-  `tests/unittests/physics/impedances/comparisons/mtw.py` hardcodes
-  `DEBUG_PLOTTING = True` inside a helper function.
-- Observation tests write `last_*.npy` / `last_*.json` into the CWD (now git-ignored at the repo root) — see the
-  open item in §3.
+  leave it `True`.
 
 ---
 
@@ -249,18 +149,19 @@ are what they are, and what was rejected.
 
 `beam.signed_charge_with_direction()` (`blond/core/beam/base.py`, returns
 `particle_type.charge * -1` for a counter-rotating beam) is used on **every
-source-current site and every kick**. Verified sites (2026-08-11):
+source-current site and every kick**. Sites (checked 2026-12-22):
 
 - source: `feedbacks/beam_current.py` (`rf_beam_current`),
   `impedances/base.py` `WakeField` deposit, and the three solver deposits in
   `impedances/solvers.py` (SingleTurnResonatorConvolution, MultiPassResonator,
   MultiPoleSparse);
-- kicks: `physics/cavities.py` — five sites: `_track_interp` and both
+- kicks: `physics/rf_station.py` — `_track_interp` and both
   `_track_no_interp` overrides, plus the two analytic
   `calc_phi_s_main_harmonic` / `calc_synchrotron_tune_main_harmonic` (the
   **tune is sign-robust** — it uses `|charge|` and `|cos φ_s|` — so only
   `phi_s` changes value for a CR µ⁻ beam); `impedances/base.py`
   `WakeField._track`; `experimental/physics/kick_pooling.py`;
+- matching: `beam_preparation/bigaussian.py` (since 2026-12-21);
 - test double: `blond/testing/mocks.py` patches it onto `beam_mock`.
 
 **Why the deposits had to change (not just the labels).** The kick side was
@@ -272,7 +173,7 @@ bit-unchanged.
 
 `blond/physics/barrier_bucket.py` still kicks with the raw
 `beam.particle_type.charge` — **user decision (2026-07-24): IGNORE.** Out of
-feedback scope; still true on 2026-08-11.
+feedback scope; still true on 2026-12-22.
 
 ### 1.2 `shunt_impedances_counter_witness` (R_CR) convention
 
@@ -339,14 +240,6 @@ Renames applied (no old name survives in `blond/` or `tests/`):
 dispatch on them, `_reference_list_for_direction` /
 `_own_index_for_direction`.
 
-**Stragglers — RESOLVED (verified by scripted scan 2026-08-12):** the two
-known stragglers are gone. `envelope_kernel.py` carries no time-sense
-"reverse" anymore (`inactive_controller_scan_state`'s docstring now says
-"no-beam **backfill** segment"), and neither RST contains any pre-rename
-production name — both use the backfill vocabulary throughout, and every
-remaining "reverse" in them is the space sense (counter-rotating element
-traversal) or a genuine `test_get_slice_..._reverse` test name.
-
 ### 1.4 One quantity, one name: `omega_times_dt`
 
 The RF phase advanced in one step [rad] is spelled `omega_times_dt`
@@ -357,6 +250,51 @@ collided with `T_s` = *synchrotron* period). Rationale is recorded in the
 *On naming* paragraph of `cavity_solvers.py`'s module docstring; do not
 reintroduce a synonym.
 
+### 1.5 Frames and formulas
+
+Canonical statement: the docstrings of `_update_frame_rotations` and
+`_write_station_readout` (`cavity_feedback.py`), and *One cavity resonance*
+on the design page.
+
+Between two passages both envelope parts advance by
+`sum_k (omega_k + delta_omega_cavity_resonance) T_k` over the ring segments.
+The envelope is written against each segment's design RF `omega_k`, so that
+part is in the grid itself; the detuning is the propagator's per-step phase.
+Nothing else is carried from passage to passage.
+
+The two parts differ only in the phase they are referred to: the beam part to
+the station phase `phi_rf`, the generator part to the design clock. The one
+phase between them is `phi_loop`, the station's phase-loop offset
+`phi_rf_loop` in force at each coarse cell. It is not a frequency slip.
+
+| what | formula |
+|---|---|
+| composed sum, the envelope of the kick | `V = V_beam + V_gen exp(-i phi_loop)` |
+| error handed to the controller | `(V_set + V_ff - V) exp(+i phi_loop)` |
+| step of the RF reference | carried `V_beam` times `exp(-i step)` at the cell where it happens |
+| demodulation | stated frame `pi`, plus `carrier_phase_offset = -phi_rf` |
+| readout | `phase_correction = angle(V) - angle(V_station)` |
+| kick | `sin(omega_rf t + phi_rf + phase_correction)` |
+
+Here `phi_rf = phi_rf_design + phi_rf_loop`; the station's third term,
+`delta_phi_rf`, only accumulates under a `delta_omega_rf`, which the feedback
+refuses. Every rotation is exactly `1 + 0j` when its phase is zero.
+
+A step is a change of `phi_loop` between two cells (the first cell steps from
+`_phi_rf_loop_seen`), or a change of `phi_rf_design` between two passages,
+which acts at the first forward cell. The generator component is anchored to
+the design clock and follows `phi_rf_design` at once. The fine solve and the
+readout run in the frame of the bunch's own cell (`_readout_frame_cell`), so
+the seed takes the product of all steps up to it
+(`_beam_step_rotation_into_readout_frame`).
+
+### 1.6 Two different "delta omega"
+
+`delta_omega_cavity_resonance` (feedback constructor argument and attribute,
+called `delta_omega` until `f9f77d4ee`) is the detuning of the cavity
+*resonance* from the RF. `delta_omega_rf` is the station's RF-*frequency*
+offset, which the feedback refuses. Do not shorten the first one again.
+
 ---
 
 ## 2. Work completed (by theme)
@@ -365,7 +303,21 @@ reintroduce a synonym.
 *what is tested*, read the test-inventory RST. These bullets exist to record
 decisions, root causes and rejected alternatives.
 
+**Reading old entries.** `cavities.py` / `test_cavities.py` are now
+`rf_station.py` / `test_rf_station.py`; the feedback's `delta_omega` is
+`delta_omega_cavity_resonance`. Everything about an RF-frequency offset
+inside the feedback (the slip gaps, `delta_phi_rf` in the frame rotations,
+the station's `delta_omega_rf` guard and its tests) was removed on 2026-12-22
+(§2.40). So were, the same day, the registration phase (Ψ, `phi_acc`, `phi_c`,
+`accumulated_phase`) and the kick-frame rotation (§2.41): the coarse sum now is
+the kick frame. §1.5 has the current formulas. Outer-repo tests have moved to
+`<outer>/tests/`. "Uncommitted" in an entry means on its
+date; all of it has been committed since.
+
 ### 2.1 Review-driven cleanup & bug fixes (earliest pass)
+
+> **Superseded:** the multi-station `delta_omega_rf` guard is gone; the
+> feedback itself refuses the offset (§2.40).
 
 `PassiveCavity` deleted after porting its pre-fill capability into
 `IQCavityFeedbackCoarseGrid`; `"yorak"` placeholders removed; `±π/2`
@@ -399,6 +351,11 @@ Public kwarg was renamed to `exponential_coarse_solver_enable` (user's second
 rename); all docs/tests aligned.
 
 ### 2.2b P6 — numba coarse-envelope kernel (performance item #1, DONE)
+
+> **Superseded:** `envelope_pi_scan` is in `control_law_kernels.py` (§2.32),
+> the per-cell multipliers come from `_segment_step_multipliers` (§2.39), and
+> the beam-kick checks went with the Euler step (§2.19). The Python fallback
+> for a coincident step still applies.
 
 The per-cell coarse recursion (~10⁵ cells/turn, ~95 % interpreter overhead)
 is compiled to a numba **host** kernel `envelope_pi_scan`
@@ -466,6 +423,9 @@ post-raise state (simulation aborts), the test-coverage observations (since
 covered).
 
 ### 2.3 P2 — PI on the forward passage only
+
+> **Superseded in part:** the frame rotations are per cell (§2.20, §2.28)
+> and only a phase-loop offset rotates anything (§2.40, §2.41).
 
 **SUPERSEDED (2026-09-02, maintainer ruling).** The controller is now
 stepped on EVERY tracked coarse cell, the `no_beam` backfill reconstruction
@@ -594,6 +554,11 @@ are therefore **MOOT** and have been dropped from §3.
 
 ### 2.11 Structural pass, 2026-08-06/07
 
+> **Superseded:** the phase list of `_track` below (current one: §4),
+> `_carrier_slip_gap` and the registration phase (§2.40, §2.41),
+> `ForwardEulerValidityGuard` (§2.19), and the place of the compiled scans
+> (§2.32).
+
 Committed: `46d9d989`, `db86a65b`, `d2ce9d19`, `9b870c1b`, `a30e8acc`.
 Behaviour-preserving except where noted.
 
@@ -712,6 +677,12 @@ Behaviour-preserving except where noted.
   and gained `inactive_controller_scan_state`.
 
 ### 2.12 Capability + hardening pass, 2026-08-08…11
+
+> **Superseded in part:** (a) `RFStationBaseClass` has a public `n_rf`;
+> (f) there is no offset frequency any more, the design clock is the only one;
+> (g) the charge guard sits on the last coarse cell, not the first (§2.22);
+> (h) the two guards do not fire for exactly the same configurations: the
+> run-start one tests only the first main cavity.
 
 Commits `51f3f604`, `6086b0d4`, `531ff49b`, `4566b5cd`, `a678e72f`,
 `d93eaf3c` (plus uncommitted working-tree changes at the time of writing —
@@ -865,7 +836,13 @@ coarse cells saturated). The klystron limit now lives in the controller only.
 
 ### 2.13 Split coarse envelope — driven readout-phase residual FIXED (2026-08-12)
 
-The residual caveat of the Ψ fix (§3.3) is CLOSED. The coarse envelope is
+> **Superseded in part:** the source split stands, and the loop still
+> regulates the applied voltage, which is now the coarse sum itself. The slip
+> gaps, the walk-off under an RF-frequency offset (§2.40), Ψ and the kick-frame
+> rotation (§2.41) are gone; in the formulas below read `phi_rf_loop` for
+> `delta_phi_rf` and drop `gap` and Ψ.
+
+The residual caveat of the Ψ fix (2026-07-24) is CLOSED. The coarse envelope is
 now TWO components propagated by the same recursion (the ODE is linear —
 superposition is exact): `antenna_voltage_gen_coarse_grid`
 (generator-sourced) and `antenna_voltage_beam_coarse_grid` (beam-sourced).
@@ -913,7 +890,7 @@ zero).
   rotation scalars — this bullet
   said two until 2026-09-02, missing `_pi_error_frame_rotation`, which
   `afd5d96a` had already added alongside `_generator_frame_rotation` and
-  `_kick_frame_rotation`; see the design RST's step-4 list).
+  `_kick_frame_rotation`; see the design RST).
 - **`initial_voltage` / the pre-fill seed the GEN component** (flagged
   corner, decided): the seed models a generator-established,
   design-anchored field, so `reset_arrays` puts it on
@@ -1016,7 +993,7 @@ keeps a beam's clock alive.
   `DriftSubstepped` / `ReferenceEnergyChange` do not flip `section_i` for a
   counter-rotating beam the way the station does. Harmless today because
   `MagneticCycleByTime.get_target_total_energy` ignores `section_i` entirely;
-  commented at both call sites. See §3.1.
+  commented at both call sites.
 
 ### 2.15 Smaller fixes shipped alongside (2026-09-01)
 
@@ -1128,6 +1105,9 @@ historical — the copy is still the right contract.
 
 ### 2.18 Registration phase stored per segment (2026-09-11)
 
+> **Superseded:** the phase and everything that carried it are gone
+> (§2.41), and the RF-frequency offset is refused on every ring (§2.40).
+
 **What.** The multi-section grid-vs-carrier phase is no longer bookkeeping
 on `IQCavityFeedbackCoarseGrid`. `RFCenterSegment` gained
 `accumulated_phase` [rad], the running phase difference up to the end of
@@ -1177,6 +1157,9 @@ segment records are the natural place for it.
 
 ### 2.19 Forward-Euler coarse step retired (2026-09-11)
 
+> **Superseded in part:** `_kernel_step_multipliers` is now
+> `_segment_step_multipliers` (§2.39).
+
 **User decision:** "Remove the Euler solver entirely, keep a note in the
 calculation of the voltage of how this is derived from the Euler and why the
 Euler is an approximation of the exact solver."
@@ -1221,6 +1204,10 @@ change, whose own share there is 4.0e-8 / 1.22e-6. **RESOLVED 2026-09-11,
 see §2.20** (the rest was the per-cell backfill frame rotation).
 
 ### 2.20 Backfill frame rotations per cell (2026-09-11)
+
+> **Superseded:** `phi_c` and the kick-frame rotation are gone (§2.41). The
+> rotations are still per cell, over the whole grid (§2.28), but carry only the
+> phase-loop offset: `_cell_generator_frame_rotations = exp(-i phi_rf_loop)`.
 
 **What.** Committed in 31ad16458, together with the forward-Euler removal
 of §2.19. `_update_frame_rotations` set one generator and one kick frame
@@ -1320,8 +1307,6 @@ fails exactly it (1 failed, 8 passed). Docstrings that still described a
 backfill "per-segment frame residual" were corrected in
 `TestPIStepsOnEveryTrackedCell`, the slow-ramp pin comment and
 `test_default_rotation_is_the_feedbacks_current_one`.
-
-Open doubt on the RF-frequency-offset part of the rotation: §3.1b.
 
 ### 2.21 Diagnostic switches moved to a test variant (2026-09-11)
 
@@ -1647,6 +1632,11 @@ half-sample lag, 6 ns against a 1 us round trip at 81 MHz.
 
 ### 2.26 Per-station beam phase loop (2026-09-12)
 
+> **Superseded in part:** the loop attaches to the feedback (§2.31) and is
+> clocked by it (§2.28); the station clock is `phi_rf_loop` alone (§2.40);
+> `_absorb_phase_loop_step` was replaced by per-cell step rotations (§2.28).
+> The outer prototype named under (d) no longer exists.
+
 The §3.3 ruling covers only the GLOBAL once-per-turn loops; the per-station
 loop it left open (scope narrowed the same day) is now in BLonD.
 
@@ -1716,6 +1706,10 @@ glance* + *Interplay with the RF station* (`phi_rf_loop` knob) +
 
 ### 2.27 Phase loop attached to the station, beam-blind (2026-09-12)
 
+> **Superseded in part:** the loop attaches to the feedback, not the station
+> (§2.31), its latency is `n_delay` controller samples, not `delay_s` (§2.28),
+> and it measures the centroid inside the profile window (§2.40).
+
 Maintainer request: a real loop cannot know which bunch just passed, so
 the per-beam ring element of §2.26 became a station attachment like the
 cavity feedback.
@@ -1765,6 +1759,9 @@ re-pinned + `test_a_latency_of_a_turn_still_damps`. Docs: overview
 module entry, test RST entries.
 
 ### 2.28 Per-cell station clock; phase loop clocked by the feedback (2026-09-12)
+
+> **Superseded in part:** the constructor takes `feedback=`, not `station=`
+> (§2.31), and `_cell_kick_frame_rotations` is gone (§2.41).
 
 Maintainer request: the phase loop must run on the cavity loop's clock.
 Two changes, the first bit-neutral on its own.
@@ -1819,7 +1816,7 @@ Two changes, the first bit-neutral on its own.
 sample/hold arithmetic, latency in samples, beam-blindness, ordering).
 Harness `phase_loop={"gain", "n_delay"}`; `TestStationPhaseLoopOnTheRing`
 (latency in cells x `harmonic // 2` samples) passes unchanged in its
-assertions. Feedback + cavities + simulation suites green (numbers in §5).
+assertions. Feedback + cavities + simulation suites green (760 passed).
 
 ### 2.29 Gain optima re-measured; outer hand-over phase (2026-09-14)
 
@@ -1897,6 +1894,9 @@ tests and the outer `CLAUDE.md`. Docs: outer README knob rows for
 `CLAUDE.md` phase-loop and hand-over bullets.
 
 ### 2.30 A loop needs a feedback: attachment guard (2026-09-14)
+
+> **Superseded:** the guard and its test were removed in §2.31; the loop now
+> attaches to the feedback.
 
 **Not my change.** A maintainer added a guard to `StationPhaseLoop.__init__`
 in the working tree; found because it turned the feedback suite red.
@@ -2168,6 +2168,9 @@ beam bit-identical to no loops.
 
 ### 2.35 Fine-grid seed follows the clocked steps up to the bunch cell (2026-09-27)
 
+> **Superseded in part:** `gap` below no longer exists (§2.40, §2.41); the
+> beam current is demodulated at `-phi_rf`.
+
 **What.** `_state_before_forward_span` counter-rotated the seed's carried
 beam-sourced envelope by the phase-loop step INTO the first forward cell
 only (`_beam_step_rotation_of_cell(forward_start)`), while the fine solve
@@ -2428,815 +2431,281 @@ would partly compress; no AM/PM conversion. The outer `ShotMetrics.
 railed_fraction` counts `|I| >= limit (1 - tol)` and reads ~0 with a pole,
 whose output only approaches the limit exponentially.
 
-## 3. Open items / flagged (NOT done — need decisions)
+### 2.39 Commits without an entry of their own, September 2026
+
+- `33a3268c9` (2026-09-14): `GainSchedule` in `station_phase_loop.py`, a
+  piecewise-constant gain table read on the feedback's cell clock.
+- `4232886bc` (2026-09-14): `cavities.py` renamed to `rf_station.py`, and its
+  test module to `test_rf_station.py`.
+- `9ff9de6cd`, `1a0d1e74c` (2026-09-25): the per-cell rotations are compiled
+  (`envelope_inputs_kernel.unit_phasors`). A segment has two steps, into its
+  first cell and one bulk step (`_segment_steps`), so the propagator is
+  evaluated twice per segment (`_segment_step_multipliers`). A feedback
+  declares `histograms_own_profile`, which exempts its profile from the
+  two-beam placement check.
+- `01d9305ff` (2026-09-25): `mucol_feedback_history.rst`.
+
+### 2.40 Review fixes and the removal of the frequency offset (2026-12-21/22)
+
+Commits `e4185cf8c` … `f9f77d4ee`; findings, tests and measurements are in the
+outer review, §10–§16. What changed in the feedback:
+
+- **`delta_omega_rf` is refused** and all code that tracked it is gone: the
+  kick-clock slip gap, the feedback's `delta_omega_rf` / `delta_phi_rf`
+  properties, the station's setter guard, and the offset tests. What was the
+  carrier slip gap became `_forward_accumulated_phase`, the accumulated phase
+  alone (superseded: removed too, §2.41). A same-day attempt to support the
+  offset with one resonance was measured and dropped.
+- A change of `phi_rf_design` between passages counter-rotates the carried
+  beam-sourced component, like a phase-loop step.
+- The phase loop measures the centroid of the particles **inside the profile
+  window**, as a pickup would, and the bunch cell is the forward cell the
+  demodulation bins that centroid into (`_forward_binning`, shared by both).
+- A measurement never acts at its own cell, also with `n_delay = 0`. Loops
+  sharing a record read only their own feedback's entries by cell; the
+  integral is still pooled.
+- Every fine bin's charge goes to the coarse cell its own time maps to. This
+  moved three trajectory pins by at most 3.4e-4.
+- Station: a local wakefield no longer switches the exact kick to the
+  interpolated one; the window check runs on passages 1, 2, 4, 8, ….
+- `BiGaussian` matches with the direction-signed charge (a counter-rotating
+  µ⁻ was placed half an RF period off).
+
+### 2.41 One cavity resonance (2026-12-22)
+
+**What.** The beam-driven part used to ring at the design RF of the station's
+last passage, frozen until the next one, the generator-driven part at the
+design RF of every segment. Decided 2026-12-22: one resonance, at the
+per-segment design RF plus `delta_omega_cavity_resonance`. Removed with the
+second history: the accumulated (registration) phase on the segments and the
+feedback, the functions that computed and carried it, and the kick-frame
+rotation with its kernel argument, which had become exactly one.
+`_write_station_readout` takes no phase; `_frame_rotations_of_cell(s)` is now
+`_generator_frame_rotation_of_cell` / `_generator_frame_rotations_of_cells`.
+
+`MultiPassResonatorSolver(retune_to_rf=True)` moved to the same history, in
+phase and damping: `_walk_design_rf` rebuilds the segments since the last
+passage from the ring's elements and the energy programme. Before, both
+models froze the frequency, so their agreement could not show the error.
+
+**Evidence.**
+
+| check | before | after |
+|---|---|---|
+| generator energy balance per passage, 2 and 4 sections on a ramp | 0.10–0.21 J of 9.9 J missing | closes to 2.5e-5 J |
+| beam-induced voltage against a lab-frame sum over all deposits | about 2 % | 4e-6 |
+
+Size of the old error on the shipped rings with 32 sections, over the ramp:
+
+| ring | share of the generator energy |
+|---|---|
+| RCS1 | 1.2 % (phase up to 0.107 rad; beam-induced voltage off by 1.4 % median, 3.9 % worst) |
+| RCS2 | 0.07 % |
+| RCS3, RCS4 | below 0.01 % |
+
+The effect on emittance growth is far below the seed spread on all four.
+
+**Tests.** `TestGeneratorEnergyBalanceOnAMultiSectionRamp`,
+`TestBeamVoltageMatchesLabFrameSum`,
+`TestRetunedResonanceFollowsEverySection` (`test_solvers.py`),
+`TestNoPhaseBetweenBeamAndGeneratorHistories`.
+
+## 3. Open items / flagged
 
 ### 3.1 Counter-rotating / two-beam
 
-- ~~**Two-beam offset passages at `N >= 4` are not accuracy-validated.**~~
-  **CLOSED (2026-08-31).** All three two-beam comparisons ran at
-  `n_sections = 2` only, which is special twice over: every station sees the
-  beams exactly `T_rev / 2` apart, AND the backfill interval is empty at
-  every station so the backfill reference walk is never entered — while the
-  shipped `rcs_two_beam_example` runs 16 sections and enters it at 14 of
-  them every turn. `TestTwoBeamOffsetPassagesManySections` now repeats the
-  comparison at four and six sections (static) and four (fast ramp,
-  `delta_omega_rf`), against the two-section class's **pre-registered** 0.5 %
-  gate rather than a fitted one. Result: 0.128 % on turn 0 falling to
-  0.039 %, within 0.001 pp of the two-section numbers — more sections cost
-  essentially nothing. Teeth verified by mutation: dropping the last
-  backfilled element in `rf_center_grid.py` leaves the ENTIRE two-section
-  two-beam class green and fails the new four-section accelerating test.
-  (A direction-flip mutation is inert by construction — the symmetric
-  half-drift/station/half-drift ring makes element order unobservable in the
-  output, as `TestBackfillWalkDirectionConsistency` already documents.)
 - **CR-3 equal-time patch path** (deferred by user, 2026-07-08 — "guard
-  suffices"; real RCS layouts keep stations off the meeting azimuths, so
-  revisit only if a layout needs a meeting-point station): integrating two
-  coincident beam currents in the feedback (deposit-sum into the same forward
-  segment + envelope rewind/re-advance from a snapshot;
-  `calculate_rf_centers_for_backfill` already returns zero cells on exact time
-  equality). The design options used to live *only* in an out-of-repo agent
-  memory note, which does not travel with a clone — inlined here so they
-  survive. **Kick-ordering fork:**
+  suffices"; revisit only if a layout needs a station at a meeting azimuth).
+  It would deposit both coincident beam currents into the same forward segment
+  and re-advance the envelope from a snapshot. **Kick-ordering fork:**
   - *(b1) symmetric one-passage-delayed corrections* — both beams' kicks lag
     by one passage. Preserves the µ⁺/µ⁻ symmetry exactly; was the review
     agent's recommendation.
   - *(b2) pooled kick* via the `PooledInterpolationKick` pattern — exact, but
-    structurally riskier: it breaks `element.track` atomicity.
+    it breaks `element.track` atomicity.
   - *(b3) asymmetric lag* — cheapest, but the first-tracked beam misses the
-    other's fresh deposit, ≈ `(R/Q)·ω·q_bunch` ≈ 4.7 % of `V_design` per
-    passage.
+    other's fresh deposit, about 4.7 % of `V_design` per passage.
 
-  Estimated 250–400 LOC in `cavity_feedback.py`, medium risk; single-beam
-  bit-identity is preservable because the patch would be gated on a
-  second passage at the frontier.
-- **Coincident-kick asymmetry in `MultiPassResonatorSolver`.** With
-  `allow_delta_t_zero=True` each beam is kicked inside its own track call, so
-  the first-tracked beam sees `W(0)/2` where the second sees `W(0)`, and
-  swapping the track order swaps which beam is under-kicked. For equal
-  coincident charges the kicks are `0.5` and `1.5` times the correct
-  `W(0)·Q` — the sum survives, the split does not — so it shows up as a
-  spurious beam-to-beam differential.
-  **DECIDED (2026-08-31): no fix.** The maintainer ruled that the case is
-  unreachable without explicitly choosing `allow_delta_t_zero=True`, so
-  symmetrising it (deposit both coincident profiles, then kick) is a
-  **non-goal**. Instead the wrongness is stated where it happens: the
-  parameter docstring, the construction warning and the feedback's
-  `NotImplementedError` all now say the results are *wrong* rather than
-  merely order-dependent (the error message no longer offers the solver as
-  a substitute), and a genuinely coincident deposit emits a runtime
-  `UserWarning` — one-shot per solver, guarded on `delta_t <= 0` *and* a
-  stored profile, so a first deposit and ordinary passages stay silent.
-  Pinned by four tests in `TestMultiPassResonatorSolver`
-  (`test_coincident_passage_warns_that_the_result_is_wrong` and the three
-  negatives/one-shot). Verified on a real meeting-azimuth two-beam run:
-  exactly one warning, at the first coincident deposit.
-- **Per-beam live profiles** under two-beam tracking clobber each other
-  (tests use frozen profiles) — core gap.
-  **CORRECTION (2026-07-23):** the earlier belief that a
-  *(profile, consumer, profile)* sandwich is sufficient is WRONG. The
-  exact-interleave replay proves even the minimal sandwich `[P, C, P]` is
-  corrupt (the *forward* beam reads the counter's histogram), and
-  `[P,C,P,Drift]` corrupts the counter beam. A padded layout (e.g. `PCPDD`,
-  `DPCPDDD`) can be safe, but no simple positional rule characterises it. The
-  guard was therefore REPLACED:
-  `MainloopCounterRotatingBeams._check_two_beam_profile_placement`
-  (`blond/core/simulation/execution_models/conterrotating_beams.py`) now
-  **replays the exact mainloop interleave** (forward tracks `elements[k]`,
-  then counter `elements[N-1-k]`; two turns for steady state) and raises if
-  any consumer reads the other beam's histogram — 0 too-lax / 0 too-strict
-  over 1792 layouts **under the pure-reader model** the replay assumes.
-  **CAVEAT (review 2026-07-24):** the real mucol consumers (`WakeField` with
-  `track_profile=True`, and the feedback's
-  `calculate_rf_beam_current_partial`) SELF-histogram their profile in place
-  before consuming it, so the write+read is atomic per beam and no interleave
-  corrupts it. The replay models consumers as pure readers and does not see
-  those self-writes, so it is *conservative*: it rejects the natural
-  attached-live-profile layout. No supported config is wrong (the shipped
-  two-beam path uses frozen profiles), but the "provably correct" framing
-  overstates. Frozen (`active=False`) profiles are exempt. Tests in
-  `test_simulation.py::TestTwoBeamProfilePlacementCheck` (the old
-  `test_sandwiched_live_profile_passes` became
-  `test_minimal_sandwich_rejected`). The real long-term fix remains per-beam
-  profile instances; this guard turns silent corruption into a loud error.
+  Estimated 250–400 lines in `cavity_feedback.py`, medium risk; the
+  single-beam path stays bit-identical if gated on a second passage at the
+  frontier.
+- **Per-beam live profiles.** Two beams sharing a live profile overwrite each
+  other's histogram. `_check_two_beam_profile_placement`
+  (`conterrotating_beams.py`) replays the exact interleave and rejects a
+  layout in which a consumer would read the other beam's line density; no
+  simple placement rule is sufficient, not even *(profile, consumer,
+  profile)*. Frozen profiles and feedbacks with `histograms_own_profile = True`
+  (the mucol feedback) are exempt. The check treats a `WakeField` with
+  `track_profile=True` as a pure reader, so it is conservative there. The
+  long-term fix is one profile instance per beam.
+- **Untested:** the phase loop with two counter-rotating beams in a tracked
+  ring.
 
-### 3.1b Numerics
+### 3.1b Physics and numerics
 
-- ~~**Bounded secular drift, ~0.03 pp/turn.**~~ **FIXED (2026-09-01) — it was
-  a sign-and-reference error in the registration phase, not a tolerance.**
-  `_accumulate_registration_phase` computed the increment as
-  `sum_k (w_k - w_0^(N)) * T_k`, referencing the carrier of the passage that
-  ENDS the interval, with the wrong sign. The carried envelope it must
-  correct was demodulated against the carrier of the passage that STARTED
-  it, so the exact increment is `sum_k (w_prev - w_k) * T_k`. The fix holds
-  the previous passage's `_forward_segment_omega_design` in
-  `_previous_forward_segment_omega_design` (snapshotted UNCONDITIONALLY,
-  outside the gate — inside it, the held carrier goes stale on any passage
-  with no backfill centres).
-  **Why it hid for weeks:** the old and correct forms differ by a *second
-  difference* of the design-frequency programme, which vanishes identically
-  for a linear ramp. Only the curvature term survived, so the first-order
-  compensation looked right and the residual scaled as `Psi^2.2` — it read
-  as an inherent second-order artefact rather than a bug. The derivation
-  predicted the residual as `3*(dE_kick/E)*|dPsi|` and matched the running
-  code to 1 % (7.437e-3 measured vs 7.5e-3 predicted).
-  **Measured (fast ramp, 20 turns, feedback beam-induced vs the multi-pass
-  convolution):**
-
-  | n | slope before | slope after | endpoint before | endpoint after |
-  |---|---|---|---|---|
-  | 2 | +0.03184 | **-0.00255** | 0.668 % | **0.021 %** |
-  | 4 | +0.04275 | **-0.00219** | 0.869 % | **0.028 %** |
-  | 8 | +0.04690 | **-0.00175** | 0.933 % | **0.036 %** |
-  | 16 | +0.04853 | **-0.00145** | 0.951 % | **0.042 %** |
-
-  Before, the slope saturated UPWARD with section count; after, it is
-  negative at every `n` and its magnitude SHRINKS with `n`. The n=2
-  residual (0.0215 %) now sits BELOW the single-section control (0.0262 %),
-  which is the clean statement that no registration artefact is left.
-  **Invariants bit-identical**, verified at full float64 repr: n=1 fast
-  ramp and n=2 static reproduce their pre-fix values character-for-
-  character, because Psi is exactly 0.0 in both.
-  **Exactly one pin moved** in the whole feedbacks+impedances suite:
-  `TestPIFullTrackingMultiSectionFastRamp::test_pinned_trajectories`
-  (driven, two-section, accelerating — the path the fix acts on), by
-  4913 V on ~2.98e7 V = 1.65e-4 relative. Regenerated, with the magnitude
-  and cause in the test docstring; the reviewer independently re-ran the
-  pin generator and confirmed the committed arrays match digit-for-digit.
-  **Regression guard:** `test_multiturn_secular_drift_long_horizon` gates
-  tightened from `slope < 0.05` / `endpoint < 1 %` to `slope < 0.005` /
-  `endpoint < 0.05 %`, plus a non-degeneracy guard (both gates are
-  one-sided, so a collapsed comparison would otherwise pass
-  spectacularly). Proven to fire: re-introducing the old expression makes
-  it fail at 0.03184 against the 0.005 gate.
-  **Still open (small):** the counter-rotating two-beam path shares one
-  feedback instance between two beams, so the previous passage's carrier
-  is written by one beam's passage and read by the other's. (CORRECTED
-  2026-09-11: since §2.18 that carrier is the carried forward segment,
-  `_forward_segment_carried_into_turn`; `_previous_forward_segment_omega_
-  design` no longer exists.) That is believed correct — the cavity does
-  not care which beam last passed it — and the two-beam accelerating
-  comparison passes unchanged, but the semantics are untested and
-  undocumented.
-- **UNVERIFIED (flagged 2026-09-11, §2.20): the RF-frequency-offset part of
-  the backfill rotations is still per passage.** The per-cell rotation
-  covers only the accumulated design-frequency phase `phi_c`; the
-  kick-clock slip gap `_kick_clock_slip_gap` (and `delta_phi_rf` in the
-  generator rotation) enters every backfill centre with its value at this
-  passage. Not measured whether that matters for a constant offset on a
-  multi-section ring; mid-run offset changes are refused there (§2.18).
+- **Limitation of the one-resonance model:** an element that changes the
+  energy along its length (`DriftSubstepped`) counts as one segment at the
+  frequency it ends on, in the feedback's backfill walk and in
+  `MultiPassResonatorSolver` alike. The design page ("One cavity
+  resonance") and the solver docstring say so.
+- **Accepted, no action:** a grid with `n_rf_periods_per_coarse_grid = 0.5`
+  can bin the charge half an RF period late, about 1e-6 of the beam-induced
+  voltage.
+- **Untested:** a feedback on only some harmonics of a station under a ramp;
+  pre-fill with `injection_voltage`, the klystron pole and the feedforward
+  tables inside a full run; anything on CUDA or MPI at the current tip.
 
 ### 3.2 Housekeeping
 
-- ~~Observation tests write `last_*.npy` / `last_*.json` into the CWD~~
-  **RESOLVED (2026-08-13)**: the `.gitignore` already ignored
-  `tests/last_*`, but observables default to `folder=""` and therefore
-  write relative to the CWD -- and the documented workflow runs pytest
-  from the repo *root*, so the pattern never matched. Repo-root
-  `last_*.json` / `last_*.npy` rules added alongside the `tests/` ones
-  (with the reason recorded in `.gitignore`), and the ten stray files
-  removed. Verified: a full suite run regenerates them and `git status`
-  stays clean. The deeper fix (a `tmp_path` fixture per emitting test)
-  is still open but no longer leaks into the working tree.
-- ~~`_phase_offset_frwrd` / `_phase_offset_frwrd_next` are vestigial~~
-  **RESOLVED (2026-09-01) — and the previous entry here was FALSE.**
-  Both were always exactly `0.0` (declared in `__init__`, re-zeroed in
-  `on_run_simulation`, never read anywhere). This bullet previously read
-  "RESOLVED (2026-08-13) ... Deleted ... Grep now returns no occurrence
-  anywhere in `blond/` or `tests/`". **That claim was untrue when it was
-  written.** Git history (`git log -S"_phase_offset_frwrd" --all`) shows
-  the occurrence count in `cavity_feedback.py` was 4 at *every* commit
-  from `d3beab88` (2026-07-16, which introduced them) through `ed2cddbe`
-  — the source lines were never removed. What actually happened on
-  2026-08-13 was that the entry was written; the only real deletion was
-  the single test term (`np.sin` argument), and that landed on
-  2026-08-31 in `afd5d96a`. The four source lines were deleted for real
-  on 2026-09-01, verified by a zero-reader sweep over `blond/`,
-  `tests/`, both muon-collider packages and `docs/`.
-  A **merge was NOT the vector** — an explicit audit cleared `e8d978ce`
-  (does not touch the file at all) and `e411428b` (its only change under
-  `blond/physics/feedbacks/` is a `cupy` → `cupy_` import rename), and
-  neither appears in `git log -G"_phase_offset_frwrd"`.
-  **The failure mode to learn from:** a resolution was recorded in this
-  file without the deletion having been executed, and nothing detected
-  it for three weeks. The deletion is therefore now pinned by
-  `TestVestigialPhaseOffsetsStayDeleted` in `test_cavity_feedback.py`
-  (two `hasattr` assertions plus a scan of the module source), so a
-  re-introduction fails loudly instead of quietly landing. **When you
-  record something here as deleted, verify it with a grep in the same
-  breath — this entry is the proof that the note alone is not evidence.**
-  The same audit checked the other 55 absence claims in this file
-  against the tree: all of them hold.
-  **Read the grep output before you panic (2026-09-02):**
-  `grep -rn _phase_offset_frwrd --include=*.py .` returns **six** hits, and
-  all six are `TestVestigialPhaseOffsetsStayDeleted` itself in
-  `tests/unittests/physics/feedbacks/test_cavity_feedback.py` — the two
-  `hasattr` assertions, the source scan, and their names. Production
-  `blond/` is clean. An absence pinned by a test necessarily names the
-  thing it forbids; that is the guard working, not a regression.
-- **`_reference_turn_offset` was write-only — DELETED (2026-09-01).**
-  Set to `-1` / `0` in `RFCenterGridMixin.get_passed_time_forward_direction`
-  and defaulted in `__init__`, read nowhere. The backfill walk that would
-  logically consume it instead computes a *local* variable of the same
-  name (`rf_center_grid.py`, `get_time_omega_array_backfill`) and reads
-  only that — the local is live and was deliberately left untouched, so
-  do not "restore" the attribute if you meet the local. Removed from the
-  module docstring's state list too.
-- **`MultiPassResonatorSolver._simulation` was unused — DELETED
-  (2026-09-01).** Assigned in `__init__` and in the wakefield-init hook,
-  never read by that class. NOTE the trap: `_simulation` is genuinely
-  live on the *sibling* solver classes in the same file
-  (`InductiveImpedanceSolver`, `PeriodicFreqSolver`,
-  `TimeDomainFftSolver`, `ContinuousMultiTurnTimeDomainSolver`), so any
-  future sweep must attribute hits by receiver before concluding
-  anything. ~~**Still open:** the same audit found
-  `SingleTurnResonatorConvolutionSolver._simulation` is dead in the same
-  way (assigned, never read); it was out of scope and is untouched.~~
-  **CLOSED (`cdca671b`, 2026-09-01):** that second dead attribute was
-  deleted too — both its `__init__` declaration and the assignment in
-  `on_wakefield_init_simulation`. Verified 2026-09-02 by scanning the
-  class body: no `_simulation` in
-  `SingleTurnResonatorConvolutionSolver`. The receiver trap above still
-  stands, and a bare `grep self._simulation solvers.py` still returns ten
-  live hits on the four sibling classes.
-- ~~**The extracted mixins** are still pure moves; promoting them to
-  composed collaborators is the natural follow-up.~~
-  **DECIDED (2026-08-31): stay mixins, state the host instead.** Composition
-  was investigated and rejected on measurement, not taste:
-  `RFCenterGridMixin` touches 25+ distinct host attributes (14x
-  `_reference_state_until_tracked`, 11x `_parent_rf_station`, 10x
-  `_segments`) and *mutates* host state (`_segments`, `_rf_centers`,
-  `_last_tracked_*`), so a collaborator needs either a back-reference (the
-  same coupling with an extra hop) or a 25-argument call — it would
-  relocate the coupling, not remove it. That is the same argument
-  `generator_regulation.py`'s module docstring already makes for the kernel
-  marshalling. What WAS wrong was an inconsistency: the self-typing design
-  (`docs/superpowers/specs/2026-07-23-rf-center-grid-mixin-self-typing-design.md`
-  — **UNTRACKED**: `git ls-files docs/superpowers` returns nothing and it is
-  not gitignored either, so this path exists only in the original working
-  tree and is absent from any fresh clone. The decision is fully restated in
-  this bullet, so nothing is lost if you do not have the file; see §6)
-  was applied to `RFCenterGridMixin` (16 annotations) and never to
-  `GeneratorRegulationMixin` (0), and nothing pinned it. Both mixins now
-  annotate every method's `self` as `IQCavityFeedbackCoarseGrid`, with the
-  host imported only under `TYPE_CHECKING` (the host inherits from the
-  mixins, so a runtime import is a cycle), pinned by
-  `TestMixinsDeclareTheirHost` in `test_cavity_feedback.py` — parametrised
-  over both mixins so they cannot drift apart again.
-- **P6** (RF-parameter view mixin) skipped per user.
-- ~~Full Sphinx doc build not yet run~~ **RESOLVED (first green 2026-08-13;
-  re-run green 2026-09-01)**: built green (`build succeeded`, exit 0, zero
-  warnings) under `-W` + `nitpicky = True`. The 2026-09-01 re-run covers all
-  the §2.14–§2.16 work, so the RSTs and docstrings as they stand today are
-  green — see §5. One `-W` failure was found and fixed en route on
-  2026-08-13: a `:meth:` role on the private `_compose_coarse_sum` in
-  `cavity_response`'s docstring (a role on an underscore-leading member never
-  resolves -- use ``literal`` markup).
-  **How to run it.** The canonical command (`CLAUDE.md` *CI gates*,
-  `CONTRIBUTING.md` *Documentation*) is `cd docs && bash create_docs.sh`;
-  that is what CI uses, and `docs/create_docs.sh` is the tracked POSIX entry
-  point.
-  Requires graphviz `dot` on PATH. Run it **ONCE, sequentially, never looped
-  or concurrently** — a second build racing the first wipes the shared
-  `docs/examples/` and `docs/_build/` dirs mid-flight and produces spurious
-  warnings. That rule is OS-independent and is the real lesson here.
-  If your tool's shell cwd does not persist between calls, invoke it as one
-  command: `bash -c 'cd docs && bash create_docs.sh'`.
-  *Windows note:* `docs/create_docs.bat` is a convenience port of the same
-  script (it `cd`s to its own directory, so any absolute invocation works,
-  e.g. `cmd //c "<abs-path-to>\BLonD\docs\create_docs.bat"` from Git Bash). It
-  additionally auto-activates a venv in the OUTER repo — one developer's
-  layout, not a requirement.
-  **CORRECTED 2026-09-02:** earlier revisions of this bullet and of §6 said
-  the working-tree copy was locally edited to point at `.venv314` and must
-  not be committed. That edit is **gone** — `git status docs/create_docs.bat`
-  is clean and its line 23 activates `..\..\.venv\Scripts\activate.bat`,
-  literally, with no glob. Which now means the guard simply no-ops: the
-  outer venv is `.venv_312` (§0), so nothing matches and the script falls
-  through to whatever `python` PATH resolves to — harmless if you activated
-  the venv yourself, a Microsoft Store stub if you did not (the same trap as
-  `check copyright`, above).
-  No new top-level exports were added, so `ASSIGNED_CATEGORIES` needs no
-  update.
-- ~~RST/source name drift~~ **RESOLVED (2026-08-12)**: both RSTs now use
-  the backfill vocabulary throughout and `envelope_kernel.py` carries no
-  time-sense "reverse" — see the resolved-stragglers note in §1.3.
+- **Full Sphinx build with `-W`**: not run since the December edits, and it
+  blocks the pipeline. A role on an underscore-leading member never resolves;
+  use ``literal`` markup.
+- **The mucol suite on CI's GPU runners**: at `f9f77d4ee` it never runs there
+  (it is marked `backend_mutation`, which those jobs exclude), so neither does
+  `test_backend_equivalence_numba_vs_cuda.py`. An uncommitted `.gitlab-ci.yml`
+  change adds a session for it; not yet seen running.
+- Observation tests write `last_*.npy` / `last_*.json` into the working
+  directory. They are git-ignored; a temporary directory per test is still the
+  better fix.
+- **Record a deletion only after a grep.** `_phase_offset_frwrd` was noted
+  here as deleted three weeks before it was.
+  `TestVestigialPhaseOffsetsStayDeleted` now pins the absence, and is the only
+  place the name still occurs.
 
-### 3.3 Resolved / decided (kept as records, not as open work)
+### 3.3 Decided (do not reopen without the maintainer)
 
-- **`MultiPassResonatorSolver` fixed-frequency (`retune_to_rf=False`)
-  precision — NOT a solver defect (2026-08-31).** With no retuning the carried-wake phase is just
-  `omega_0 x (arrival gap)` and the phase-clock rotation is identically
-  zero, so the accuracy is set entirely by how precisely the *reference
-  clock* reports arrival times. `DriftSimple.track_reference` advances it
-  with a single `beta` across the whole arc (`beta` steps only at the
-  cavity): ~0.22 `t_rf` off over five turns at 4 GeV single-section, i.e.
-  radians of wake phase. The lever already ships — `DriftSubstepped`
-  (`blond/physics/drifts.py`, committed with `TestDriftSubstepped` and
-  `TestFixedFrequencyWakeWithSubsteppedFrame`; an out-of-repo agent memory
-  note — not part of this checkout, so you cannot open it — said "staged, not
-  committed", which was stale) — and matches the analytic fixed-frequency
-  reference to machine precision. The gap was **discoverability**: nothing
-  in `solvers.py` mentioned it. The `delta_f` parameter doc and a
-  *Frame-time fidelity* note in the class docstring now do, including why
-  the fundamental mode needs the opposite treatment (`retune_to_rf=True`
-  plus the phase clock, not a finer frame).
-  **API note (2026-09-01, re-checked against the code 2026-09-02):**
-  retuning is now stated by the explicit
-  `retune_to_rf` boolean, defaulting to `False`; `delta_f` is a pure
-  frequency offset in [Hz] that applies in BOTH modes (on the design
-  frequency of every pass when retuning, on the constructed centre
-  frequency once when not, via `_apply_fixed_frequency_offset`, which
-  snapshots `_constructed_center_frequency` so re-running late init cannot
-  stack the offset twice). Neither is inferred from the other, and the old
-  `delta_f=None` / `delta_f=0.0` mode encoding is gone with no
-  compatibility path.
-  **Two corrections to how that landed.** (a) `cdca671b` shipped an
-  intermediate API — `retune_to_rf=None` inferring the mode from `delta_f`,
-  plus a `ValueError` on `retune_to_rf=False` with a nonzero `delta_f`.
-  `ec159a87` deleted both: there is now **no validation at all** on this
-  pair, and a fixed-frequency resonator carrying a `delta_f` is an ordinary
-  supported configuration, not an error. Any note promising that
-  `ValueError` describes a tree that existed for one commit.
-  (b) "`None` is not accepted for either" overstates it, and in the
-  direction that matters: `delta_f=None` does fail, but only incidentally,
-  as a `TypeError` out of `float(None)`; `retune_to_rf=None` is **silently
-  coerced to `False`** by `bool(None)` and runs a fixed-frequency
-  resonator. So the dangerous migration case — a ported call whose mode
-  used to be inferred — fails quietly, not loudly. Verified by
-  construction, 2026-09-02.
-
-- ~~Beam phase loop ↔ cavity feedback coupling~~ **DECIDED (2026-08-12,
-  maintainer ruling): deliberate NON-GOAL for the GLOBAL, once-per-turn
-  loops — `BeamFeedbackBase` and its LHC/PS/PSB/SPS subclasses must not
-  couple to the cavity feedback at all.** The `NotImplementedError` that
-  `cavity_sum_phase` raises whenever a station carries ANY cavity feedback
-  (§2.12(h)) is the intended *permanent contract* for those loops, not a
-  stub awaiting an implementation. **Scope narrowed 2026-09-12 (maintainer):
-  the ruling does not cover a PER-STATION phase loop.** On the RCS a
-  once-per-turn loop is aliased (`Q_s = 1.25` per turn on RCS1) and a
-  turn late by 1.25 synchrotron periods, so a future loop has to sample
-  and act at the station, and reading the cavity feedback's demodulated
-  beam current there is the intended sensor — that coupling is allowed.
-  Design notes and the validation battery live in the outer repository
-  (`muon_collider_blonder/rcs_two_beam_example/phase_loop_analysis.py`,
-  `cr_impedance_studies/test_rcs_phase_loop.py` — moved there from
-  `test_muon_collider_blonder/` by the maintainer on 2026-09-12); the BLonD
-  implementation landed later the same day (§2.26:
-  `station_phase_loop.StationPhaseLoop`, station knob `phi_rf_loop`,
-  step absorption in the cavity feedback). Background (still accurate): the original body read the
-  deleted blond2 coarse-array API (`I_BEAM_COARSE`, `V_ANT_COARSE`, a
-  fixed `n_coarse` per turn), which exists nowhere in the live tree; with
-  no such feedback the method stays a silent no-op — a normal, supported
-  configuration the beam controls exercise unconditionally every turn.
-  Known wording drift (code frozen during the 2026-08-12 docs sweep): the
-  method's two `TODO`s (`beam_feedback.py` ~334/337) and its message's
-  "open design task" phrasing predate the ruling, so message and tests
-  must move together in the next code pass. **Re-checked 2026-09-02: that
-  phrase is pinned verbatim in TWO places, not the one named here** —
-  `TestCavitySumPhaseGuard` in
-  `tests/unittests/physics/feedbacks/test_beam_feedback.py` *and* an
-  `assertIn("open design task", message)` in
-  `tests/unittests/physics/feedbacks/accelerators/lhc/test_beam_feedback.py`.
-  Rewording the message breaks both.
-  Related: `get_main_harmonic_voltage` warns that it returns the
-  UNPERTURBED voltage while local feedbacks are active (triggered from
-  `BeamFeedbackBase.beam_phase()` when it forms the main-harmonic vector
-  sum); with the coupling ruled out, that warning documents the permanent
-  state, not an interim one.
-- ~~`harmonic_index` API questions~~ **RESOLVED (2026-08-12, maintainer
-  ruling)**, in three parts:
-  - **SET, not validate**: `attach_cavity_feedback` now SETS the feedback's
-    `harmonic_index` from the slot (single-feedback path: the
-    `harmonic_index` argument; list path: each non-None entry's position),
-    via `RFStationBaseClass._set_feedback_harmonic_index_from_slot`
-    (`hasattr` guard, so duck-typed feedbacks without the attribute attach
-    untouched). The slot is authoritative; the constructor value is only
-    the unattached default. Set silently, documented loudly. This
-    supersedes the attach-time mismatch `ValueError`
-    (`_check_feedback_harmonic_index_matches_slot`) described in §2.12(a);
-    the run-start guard `_validate_multi_harmonic_slot` is unchanged and
-    still catches direct `cavity_feedback_list` mutation.
-  - **Fractional `harmonic_index` hard-rejects** (`ValueError`) at both
-    entry points (`IQCavityFeedbackBase.__init__` and
-    `attach_cavity_feedback`), shared via
-    `blond.physics.cavities._coerce_harmonic_index`. A harmonic index is a
-    list slot, not a physical quantity, so the lenient
-    `int_from_float_with_warning` idiom (untouched — other quantities keep
-    it) no longer applies here. `int`, `np.integer` and integral `float`
-    are accepted silently.
-  - **`IQCavityFeedbackBase(harmonic_index=np.int64(1))` FIXED**: the
-    shared strict coercion accepts `np.integer` at both entry points, so
-    the constructor no longer raises on `np.int64`.
-- ~~`delta_omega_rf` lab-frame demod slip~~ **RESOLVED (2026-07-22)**. The
-  coarse-grid geometry went fully onto the design clock; the offset enters
-  only as explicit phases (demod `carrier_phase_offset = −(delta_phi_rf +
-  live gap)`, readout `phi_rf` + `phase_correction`). The live gap
-  `δω·(t_now − station._last_reference_time_phase_slip)` compensates the kick
-  clock's end-of-track lag (blond2 convention, untouchable). Measured net
-  carrier-phase error vs the retuning convolution **≤ 2e-5 rad/turn** at 8e2
-  and 2e3 rad/s (was ~2 %/turn per 1e3 rad/s). Diagnosis was empirical: a
-  per-turn linear-response solve over free demod phases proved the residual
-  was a whole-envelope *readout frame* drift from the slipping grid, not a
-  per-deposit demod error — hence a geometry redesign rather than a phase
-  patch. Also deleted in that pass: the `phi_rf` parameter of
-  `_generate_rf_centers`, the `_get_time_to_next_rising_edge_zero` helper,
-  and (in the follow-up) the dead `_forward_carrier_omega_rf` attribute.
-- ~~Driven multi-section fast-ramp frame slip~~ **FIXED (2026-07-24)**. Root
-  cause was *not* the assumed geometry bug (seed mis-registration is 1e-6
-  t_rf/seam, four orders too small) but a carrier-phase bookkeeping mismatch
-  `Ψ = Σ_k (ω_k − ω_0)·T_k`, identically 0 for one section. The old code
-  applied Ψ as a **rotation of the antenna-voltage state**, which also hit
-  the generator-driven field — a field that carries no registration error at
-  all (re-injected on the current grid every cell) — so the constant drive
-  fought the rotating state and a *phase* error became an *amplitude* drift.
-  Fix: Ψ accumulates into `_grid_carrier_phase`, folds into
-  `_carrier_slip_gap`, is subtracted at demodulation and added back at
-  readout; the state rotation is DELETED. Proof it is a real fix and not a
-  compensation: the 5 mtw tests that failed when the rotation was merely
-  removed now pass **without** it. **Residual caveat — RESOLVED
-  (2026-08-12, split envelope, §2.13)**: a driven multi-section fast ramp
-  used to keep a readout-**phase** offset, because the beam-induced part
-  needs Ψ at readout and the driven part does not, and ONE readout phase
-  could not separate them (amplitude was already exact). The source-split
-  envelope separates them per component, so the former design-RST *Known
-  limitations* bullet for it is retired; the RCS1-example measurements of
-  the old residual are kept in §2.13 as record.
-- ~~Forward-Euler hard cap~~ **DECIDED + SHIPPED**: tightened from `2.0` to
-  `1.0` (`ForwardEulerValidityGuard.max_step_angle_hard`), so the
-  sign-flipping `1 < d < 2` band is forbidden too, not just the divergent
-  `d > 2`. Pinned by `test_decay_hard_cap_forbids_sign_flip`.
-  **NOTE (2026-08-31):** an out-of-repo agent memory note (per-machine, not
-  part of this checkout — you will not be able to open it) still described
-  this as an open judgment call long after it shipped, and it was re-reported
-  as open on that basis. That memory was corrected; THIS file was right all
-  along — check it before trusting any memory note about open work.
-- ~~`phase_correction` vs `pi_setpoint` frame~~ **RESOLVED (user decision:
-  error)** — the constructor rejects a non-real / non-positive explicit
-  `voltage_setpoint` with `ValueError` (rotate `phi_rf` on the station
-  instead).
-- ~~MultiPole vs MultiPass on missing R_CR~~ **RESOLVED** via
-  `origin/blonder` (`2235e519`, merged in `b047e972`). That merge produced
-  one **semantic conflict** in `test_sources.py::test_get_impedance`
-  (origin's `−R` construction × our negating `get_impedance`); fixed by
-  restoring the `+R` construction matching the surviving convention.
-- ~~`print_one_turn_execution_order` crash on empty `rf_centers`~~
-  **RESOLVED** (`0936668f`; regression tests in
-  `tests/unittests/core/ring/test_beam_physics_relevant_elements.py`).
-- ~~`experimental/physics/feedbacks/helpers.py` still uses raw charge~~
-  **MOOT** — `blond/experimental/physics/` now holds only `kick_pooling.py`
-  (re-verified 2026-08-11), so there is no experimental `rf_beam_current`
-  copy left.
-- ~~LHC-suite npz vs the large-files hook / LHC suite CI visibility /
-  pytest-xdist for the comparison directory~~ **MOOT** — the suite no longer
-  exists (§2.10).
+- **No RF-frequency offset** in the feedback (2026-12-22), see §0. Phase
+  regulation goes through the per-station `phi_rf_loop`.
+- **Global beam feedbacks do not couple to the cavity feedback** (2026-08-12):
+  `BeamFeedbackBase` and its LHC/PS/PSB/SPS subclasses. The
+  `NotImplementedError` of `cavity_sum_phase` is the permanent contract; its
+  message says "not supported" and names `StationPhaseLoop`. The ruling does
+  not cover a **per-station** loop (2026-09-12): on RCS1 a once-per-turn loop
+  is aliased (`Q_s` = 1.25 per turn) and more than a period late, so
+  `StationPhaseLoop` samples and acts at the station.
+- **`harmonic_index`** (2026-08-12): attaching a feedback SETS it from the
+  slot (`_set_feedback_harmonic_index_from_slot`); a fractional value is
+  rejected at both entry points (`_coerce_harmonic_index` in `rf_station.py`);
+  `np.integer` is accepted.
+- **Explicit `voltage_setpoint`** must be real and positive, else
+  `ValueError`; rotate the station phase instead.
+- **The mixins stay mixins** (2026-08-31). `RFCenterGridMixin` and
+  `GeneratorRegulationMixin` are file-level partitions of one class, not
+  reusable parts: they read and mutate host state throughout. Every method
+  annotates `self` as `IQCavityFeedbackCoarseGrid`, pinned by
+  `TestMixinsDeclareTheirHost`. An RF-parameter view mixin was skipped per
+  user.
+- **Coincident passages in `MultiPassResonatorSolver`** (2026-08-31): with
+  `allow_delta_t_zero=True` the first-tracked beam sees half the wake it
+  should and the second one and a half times as much. No fix, because the case
+  has to be chosen explicitly; the docstring, a construction warning and a
+  one-shot runtime warning say the result is wrong.
+- **Fixed-frequency precision of `MultiPassResonatorSolver`** (2026-08-31) is
+  set by the reference clock, not the solver. `DriftSimple` advances it with
+  one `beta` over the whole arc; use `DriftSubstepped`. For the fundamental
+  mode use `retune_to_rf=True` instead. `retune_to_rf` and `delta_f` [Hz] are
+  independent, neither is inferred from the other. Trap:
+  `retune_to_rf=None` is silently `False`. A first source holding several
+  resonances is refused when retuning, so fixed modes go into further sources.
+- **One cavity resonance** (2026-12-22, §2.41): both envelope parts and the
+  retuned `MultiPassResonatorSolver` follow the design RF of every ring
+  segment plus the detuning. This replaces the 2026-09-01 decision on which
+  carrier the accumulated phase refers to. Lesson kept from that one: check a
+  phase on a curved ramp, because a wrong reference can look right on a
+  linear one. `test_multiturn_secular_drift_long_horizon` still guards the
+  long-term drift between feedback and solver (slope < 0.005 pp/turn,
+  endpoint < 0.05 %).
+- **MultiPole raises on a missing `R_CR`**, like MultiPass. The guard was
+  added on this feature branch in `2235e519c` (2026-07-10), not taken over
+  from `origin/blonder`; mechanism in
+  `CONTEXT_counter_rotating_rcr_guard.md`.
 
 ---
 
 ## 4. Module layout
 
-`blond/physics/feedbacks/` (plus `__init__.py` and the `accelerators/`
-subpackage, both listed below). Line counts used to be quoted here and rotted
-within weeks; run `wc -l blond/physics/feedbacks/*.py` if you want current
-sizes.
+`blond/physics/feedbacks/`:
 
 | module | holds |
 |---|---|
-| `cavity_feedback.py` | `IQCavityFeedbackBase` + `IQCavityFeedbackCoarseGrid(IQCavityFeedbackBase, RFCenterGridMixin, GeneratorRegulationMixin)`. Per-turn orchestration: `_track` + its **ten** phase methods (§2.11, incl. `_clock_phase_loop` and `_update_frame_rotations`, which builds the four per-cell rotation arrays with the station clock `delta_phi_rf + phi_rf_loop` per cell and the beam step rotations, §2.26–2.28; `_absorb_phase_loop_step` came and went the same day), `circuit_track` → `_circuit_track_cells{,_python,_kernel}` + `_resolve_fine_grid_voltage`, the kernel glue (`_coarse_step_sizes`, `_kernel_step_multipliers`, `_kernel_beam_current`), `cavity_response` (advances the two source-split envelope components, §2.13), `_compose_coarse_sum`, `_frame_rotations_of_cell{,s}` (§2.20), `_advance_coarse_voltage`, `cavity_response_fine`, `calculate_rf_beam_current_partial` (states the demodulation frame as `demodulation_phase=np.pi` after `_assert_demodulation_frame_aligned` has checked the grid against it, §2.23), `reset_arrays` (incl. the gen-component seeding; its `_generator_active` refresh went 2026-09-12, §2.24), `on_run_simulation`, `_validate_multi_harmonic_slot`, `_state_before_forward_span` and `_step_into_first_cell` (§2.22, which also deleted `_check_fine_grid_initial_condition_is_causal`), the pre-fill call. The `_check_step_sizes` / `_check_beam_kick_magnitude` / `_check_beam_kicks` wrappers and `self._euler_guard` were removed 2026-09-11 (§2.19); `_seed_initial_demodulation_frame` went 2026-09-12 (§2.23), its rule folded into `_close_previous_turn_grid` |
-| `rf_center_grid.py` | `RFCenterGridMixin` — coarse `rf_centers` construction: the forward and **backfill** reference walks, `_generate_rf_centers`, segment generation (`_append_segment` / `_clear_segments` / `_rebuild_grid_arrays` / `_close_previous_turn_grid`, which since §2.23 also continues the tiling backwards to produce the FIRST passage's tail when the station opens the ring), `_preceding_segment_residual`, `_backfill_accumulated_phases` / `_backfill_center_phases` (§2.18, §2.20), `_validate_grid`, and the two direction selectors (`_reference_list_for_direction`, `_own_index_for_direction` — the *space*-sense reverse, §1.3). `_segments` is the single source of truth; the flat arrays are derived. Its module docstring is the canonical statement of the backfill-vs-reverse rule and of the design-clock-only geometry |
-| `rf_center_segment.py` | The two value classes and two pure helpers: `RFCenterSegment` (the four original fields load-bearing — see the correction in §2.11 — plus `accumulated_phase` since §2.18, with the ≥ 2-centres, `residual ∈ [0, duration]` and finite-phase validation), `PerTurnGridSpan` (`n_backfill_centers`, `n_forward_centers`, `residual_from_backfill_span`), `accumulated_phases` (§2.18) and `accumulated_phases_at_centers` (§2.20). Imported by `cavity_feedback.py` and `rf_center_grid.py` |
-| `cavity_solvers.py` | **mucol-only.** Fine-grid solvers `cavity_response_sparse_matrix` (forward-Euler) and `..._second_order` (Crank-Nicolson); the exact coarse-step arithmetic `coarse_step_exponent`, `exponential_voltage_multiplier`, `exponential_drive_weight` (spelled once for both the reference and the kernel path); `pretrack_fill_voltage`. (`euler_voltage_multiplier` and `ForwardEulerValidityGuard` were removed 2026-09-11, §2.19.) Its module docstring owns the `omega_times_dt` naming rule (§1.4) |
-| `envelope_kernel.py` | numba host kernel `envelope_pi_scan` + `inactive_controller_scan_state` — the sequential coarse-envelope + PI recursion; solver-agnostic and byte-identical to the Python reference. Since §2.13 it advances the two source-split components, composes the demod-frame sum per cell and forms the PI error in the kick frame; the signature carries the component in/out arrays, the generator and kick frame rotations as per-cell complex128 arrays and the per-passage `_pi_error_frame_rotation` scalar (three per-passage scalars until 2026-09-11, §2.20; this row said two until 2026-09-02). Reached through the **controller's** `supports_envelope_scan` capability, not called by the feedback directly |
-| `generator_regulation.py` | `GeneratorRegulationMixin` — `_controller_active`, `pi_setpoint`, `_validate_voltage_setpoint`, `generator_power`, `reflected_current` / `reflected_power` (default rotation per cell for the coarse-grid antenna voltage, §2.20), `_update_generator_current` (forms the PI error in the KICK frame with the cell's kick rotation, §2.13, §2.20). **What it does NOT own** (and its module docstring says so): the compiled envelope scan and the per-cell stepping decision stay on the timing class, because they need **every** coarse grid (the summed, generator- and beam-sourced antenna voltages plus the generator current) and **all four** values carried across the turn boundary (`_last_val_ant_voltage`, `_last_val_ant_voltage_gen`, `_last_val_ant_voltage_beam`, `_last_val_generator_current`; `_last_val_beam_current` was a fifth until §2.22 removed the carry — this row said "both coarse grids and the three values" until 2026-09-02, a pre-envelope-split count the module docstring had already outgrown), and because the scan depends on `pi_setpoint` staying *unevaluated* on a span with no controller attached (that property may reach through to the parent station). Since 2026-09-02 the controller runs on every tracked span, the no-beam backfill segments included (§2.3) |
-| `generator_current_controller.py` | `GeneratorCurrentController` ABC + `GeneratorCurrentPIController`; the envelope-scan capability hooks (`supports_envelope_scan`, `envelope_scan_kernel`, `envelope_scan_state`, `absorb_envelope_scan_state`); `current_limit_from_power`, `clamp_magnitude` |
-| `beam_current.py` | `low_pass_filter`, `rf_beam_current` (unified; keyword-only coarse args; no wrap-around; `check_fits_in_span` + `hist_step`/`sampling_time` + `_check_coarse_index_bounds` guards, `forbid_charge_in_last_coarse_cell` since §2.22 and `demodulation_phase` since §2.23 — given, it replaces the `dT`-derived carrier rotation, leaving `dT` as the binning shift only) |
-| `beam_feedback.py` | the surviving phase loop (`BeamFeedbackBase`), incl. `cavity_sum_phase`, whose `NotImplementedError` guard is the permanent contract — coupling is a deliberate non-goal (§3.3) |
-| `station_phase_loop.py` | `StationPhaseLoop` (beam phase loop attached to a station through `RFStationBaseClass.phase_loop`, beam-blind, run by the station's cavity feedback on its controller clock with latency `n_delay` samples, `measure` / `offsets_for_n_coarse_cells`; §2.26–2.28), `StationPhaseLoopRecord` (times, cells, errors, corrections), `wrap_phase`. The per-station complement of `beam_feedback.py`, and the one loop that IS allowed to couple to the cavity feedback |
+| `cavity_feedback.py` | `IQCavityFeedbackBase` and `IQCavityFeedbackCoarseGrid(IQCavityFeedbackBase, RFCenterGridMixin, GeneratorRegulationMixin)`. `_track` names the phases of one passage in order: `_refuse_rf_frequency_offset`, `_guard_simultaneous_passage`, `_rebuild_per_turn_grid`, `_clock_phase_loop`, `_update_frame_rotations`, `_replay_backfill_span`, `_track_forward_span`, `_write_station_readout`. `circuit_track` advances the coarse cells (`_circuit_track_cells`, compiled or Python) and, with beam, solves the fine grid (`_resolve_fine_grid_voltage`, seeded from `_state_before_forward_span`). `calculate_rf_beam_current_partial` demodulates. The `phase_loop` attribute holds at most one `StationPhaseLoop` |
+| `rf_center_grid.py` | `RFCenterGridMixin`: the forward and backfill reference walks, segment generation and residuals. Its module docstring is the canonical statement of backfill vs reverse (§1.3) |
+| `rf_center_segment.py` | `RFCenterSegment`, `PerTurnGridSpan` |
+| `cavity_solvers.py` | fine-grid solvers `cavity_response_sparse_matrix` and `cavity_response_sparse_matrix_second_order`; `propagate_beam_free_voltage`; `pretrack_fill_voltage`; the exact coarse step (`coarse_step_exponent`, `exponential_voltage_multiplier`, `exponential_drive_weight`) |
+| `envelope_kernel.py` | the compiled cavity alone: `propagate_envelope_cell`, `envelope_open_loop_scan`. No control law |
+| `control_law_kernels.py` | the compiled laws: `regulation_error`, `delay_line_push`, `klystron_cell`, `pi_law_step`, `p_law_step`, and the closed-loop scans `envelope_pi_scan`, `envelope_p_scan` |
+| `envelope_inputs_kernel.py` | `unit_phasors`, the compiled per-cell frame rotations |
+| `generator_current_controller.py` | `GeneratorCurrentController` (ABC with the opt-in compiled-scan hooks), `GeneratorCurrentPIController`, `GeneratorCurrentPController`, `current_limit_from_power`, `klystron_time_constant_from_bandwidth`, `clamp_magnitude`, `ANTI_WINDUP_SCHEMES` |
+| `generator_regulation.py` | `GeneratorRegulationMixin`: `pi_setpoint`, `generator_power`, `reflected_current`, `reflected_power`, `_update_generator_current` |
+| `feedforward_table.py` | `FeedforwardTable`, used for `setpoint_feedforward`, `generator_current_feedforward` and the phase loop's `offset_programme`; the programmes are computed outside BLonD |
+| `station_phase_loop.py` | `StationPhaseLoop(feedback=...)`, `StationPhaseLoopRecord`, `GainSchedule`, `wrap_phase`. **The loop attaches to the cavity feedback, not to the station**: the feedback clocks it and writes its output into the station's `phi_rf_loop` |
+| `beam_current.py` | `rf_beam_current`, `low_pass_filter` |
+| `beam_feedback.py` | `BeamFeedbackBase`, the global once-per-turn loops (§3.3) |
+| `accelerators/{lhc,ps,psb,sps}/beam_feedback.py` | its machine-specific subclasses |
+| `base.py` | `FeedbackBaseClass`, `LocalFeedback` (single- and multi-harmonic stations only), `GlobalFeedback` |
 | `iq.py` | `cartesian_to_polar`, `polar_to_cartesian` |
-| `base.py` | `FeedbackBaseClass` / `LocalFeedback` / `GlobalFeedback` (unchanged) |
-| `accelerators/{lhc,ps,psb,sps}/beam_feedback.py` | the machine-specific `BeamFeedbackBase` subclasses (four modules + `accelerators/__init__.py`), each with a matching test module. `lhc` and `sps` call `cavity_sum_phase`, i.e. they hit the §3.3 `NotImplementedError` contract when the station carries a cavity feedback. **This subpackage survived the 2026-07-25 LHC/SPS purge** — that purge removed the LHC/SPS *cavity* feedbacks, not the phase loops |
-| `__init__.py` | package init (9 lines) |
-| ~~`helpers.py`~~ | DELETED (2026-07-25); its contents moved into `cavity_solvers.py`, re-export shims gone |
 
-**Re-exports**: none. The only other `rf_beam_current` in the tree is
-`blond/legacy/blond2/llrf/signal_processing.py`, which is self-contained and
-out of scope. Mucol production + tests import from the canonical modules
-above.
+Outside the package: `blond/physics/rf_station.py` (the stations,
+`attach_cavity_feedback`, `phi_rf_loop`) and
+`blond/testing/cavity_feedback.py`
+(`DiagnosticIQCavityFeedbackCoarseGrid`, §2.21).
 
-**Tests** — inventory lives in the test RST (*Test modules*). Layout only:
+**Tests** (inventory: the test RST):
 
-- `tests/unittests/physics/feedbacks/` — `test_base.py`,
-  `test_beam_feedback.py`, `test_cavity_feedback.py`,
-  `test_cavity_feedback_requires.py`, `test_helpers.py`,
-  `test_rf_center_grid.py`, `test_rf_center_segment.py`,
-  `test_station_phase_loop.py` (§2.26).
-- `tests/unittests/physics/feedbacks/accelerators/mucol/` — the mucol test
-  modules (17 as of 2026-09-01; `ls .../mucol/test_*.py` is authoritative,
-  and the maintained inventory is the test RST's *Test modules* section)
-  plus the shared harness (`mucol_cav_fdbk.py`, `support.py`,
-  `stubs.py`, `conftest.py`, `plotting.py`, `fdbk_testing/`). The unused
-  debug method `plot_antenna_voltage` lives in `plotting.py` as a function.
+- `tests/unittests/physics/feedbacks/` — shared machinery, the phase loop, the
+  beam feedback base, `test_envelope_inputs_kernel.py` and
+  `test_fine_grid_initialization.py`.
+- `tests/unittests/physics/feedbacks/accelerators/mucol/` — 23 test modules
+  and the harness (`mucol_cav_fdbk.py`, `ramped_ring.py`, `support.py`,
+  `stubs.py`, `plotting.py`, `conftest.py`).
 - `tests/unittests/physics/feedbacks/accelerators/{lhc,ps,psb,sps}/` — one
-  `test_beam_feedback.py` each, mirroring the four phase-loop modules above.
-- **CORRECTED 2026-08-11:** `test_cavity_feedback.py` is no longer "reduced
-  to the empty `TestIQCavityFeedbackObservationClass` stub". It now carries
-  the diagnostic-flag-split tests, the multi-harmonic resolution /
-  degenerate-multi-harmonic / non-main-harmonic-attachment /
-  slot-agreement suites and the coarse-cell step-sizing suite.
-- Guards owned elsewhere: `TestTwoBeamProfilePlacementCheck` in
-  `tests/unittests/core/simulation/test_simulation.py`; the counter-rotating
-  2×2 shunt matrix in `tests/unittests/physics/impedances/test_solvers.py`;
-  the span guard's own unit tests in `tests/unittests/physics/test_profiles.py`.
+  `test_beam_feedback.py` each.
+- Elsewhere: `tests/unittests/testing/test_cavity_feedback.py` (diagnostic
+  variant), `tests/unittests/physics/test_rf_station.py`,
+  `tests/unittests/physics/test_profiles.py` (span guard),
+  `tests/unittests/physics/impedances/test_solvers.py` (counter-rotating
+  matrix, retuned resonance on a ramp),
+  `TestTwoBeamProfilePlacementCheck` in
+  `tests/unittests/core/simulation/test_simulation.py`.
 
 ---
 
 ## 5. Verification status
 
-- **2026-09-27, fine-grid seed follows the clocked steps (§2.35)**,
-  `.venv_312`, numba, no GPU. `tests/unittests/physics/feedbacks`: **728
-  passed / 8 skipped / 430 subtests / 0 failed**, 117 s (725 passed before,
-  +3 new; every pin unchanged). Outer repo: a 3-turn RCS1
-  `run_two_beam_simulation` with a clocked loop (gain 0.2, 2 deg launch,
-  default window) is bit-identical with the pre-fix seed rotation
-  monkeypatched back -- both beams' coordinates, all 96 recorded
-  corrections and every station's last coarse voltage -- and the readout
-  cell is the first forward cell on every station;
-  `feedback_studies/tests/test_rcs_phase_loop.py` 61 passed / 7 failed, the
-  7 failing with the same assertion values under the pre-fix rotation
-  (slew 0.0, rate ratio inf): they are the working tree's uncommitted
-  `LLRF_POWER_HEADROOM = 1.0` in the outer `simulation.py`, not this
-  change. Pre-commit on both files passes except `check copyright` (bare
-  `python`, §0); the venv copyright check exits 0.
-- **2026-09-12, per-cell station clock + clocked phase loop (§2.28)**,
-  `.venv_312`, numba, no GPU. `tests/unittests/physics/feedbacks` +
-  `physics/test_cavities.py` + `core/simulation/test_simulation.py`:
-  **760 passed / 12 skipped / 347 subtests / 0 failed** (step A alone,
-  before the loop was clocked: 759 passed, every pin unchanged). Outer
-  `cr_impedance_studies/test_rcs_phase_loop.py` 37 passed; chain 19
-  passed + the documented optimised-offsets failure (21 + the same
-  failure after §2.29 added the two carry-over tests). Pre-commit on every
-  touched file passes except `check copyright` (bare-`python` 9009, §0);
-  the venv copyright check exits 0.
-- **2026-09-12, per-station phase loop (§2.26)**, `.venv_312`, numba, no
-  GPU. `tests/unittests/physics/feedbacks` + `physics/test_cavities.py` +
-  `core/simulation/test_simulation.py`: **759 passed / 12 skipped / 347
-  subtests / 0 failed**, 69 s — after removing the stray `core.beam.beams`
-  import that had aborted collection, and after patching `phi_rf_loop`
-  in the station-less `TestPIErrorFrame` fixture (the only test the new
-  accessor broke). Every pre-existing pin unchanged (the step and clock
-  branches are exact no-ops at zero offset). Pre-commit on all touched
-  files passes except `check copyright` (bare-`python` 9009, §0);
-  `precommit_check_copyright.py` via the venv exits 0 on the new module
-  and test.
-- **2026-09-11, diagnostic switches moved to the test variant (§2.21)**,
-  `.venv_312`, numba, no GPU. Full `tests/unittests/`: **1791 passed / 89
-  skipped / 364 subtests / 1 failed**, 332 s. The one failure,
-  `TestFineGridInitialConditionCausality::test_charge_before_first_coarse_centre_raises`,
-  is another session's deliberate RED for the causal-check message (its
-  test expected the corrected remedy text before the message in
-  `_check_fine_grid_initial_condition_is_causal` was changed); §2.21
-  touches neither. Once that message landed, the class passed (3 passed,
-  re-run together with the §2.21 module: 15 passed, 13 subtests), and a
-  clean full re-run on 2026-09-12 over the combined working tree (§2.21,
-  the causal-check message and the carried-beam-current removal) gives
-  **1794 passed / 89 skipped / 364 subtests / 0 failed**, 324 s. Against
-  the §2.20 run the counts move by exactly the
-  moved tests: +12 in `tests/unittests/testing/test_cavity_feedback.py`,
-  -5 from `physics/feedbacks/test_cavity_feedback.py`, +1 unit test added
-  after that run; +13 subtests. Pre-commit on every §2.21 file passes
-  except `check copyright` (the bare-`python` 9009 of §0);
-  `precommit_check_copyright.py` with the venv interpreter exits 0,
-  including on the new `blond/testing/cavity_feedback.py`.
-- **2026-09-11, per-cell backfill rotations (§2.20)**, `.venv_312`, numba,
-  no GPU.
-  - Committed `31ad16458` plus the then-uncommitted fast-ramp repin, over
-    `physics/feedbacks`, `core/simulation/test_simulation.py` and
-    `physics/test_cavities.py`: 719 passed / 12 skipped / 289 subtests /
-    **1 failed** -- the fast-ramp pin, on its array shape alone
-    (`(1, 6, 2)` against `(6, 2)`; the values matched the tree), fixed in
-    `359cc3f4d`.
-  - With the reflected-current default and its tracked and kernel tests
-    in the working tree: full `tests/unittests/` **1784 passed / 89
-    skipped / 351 subtests / 0 failed**, 224 s. Added afterwards (a unit
-    test and docstring-only edits): `TestReflectedPower` plus
-    `TestPIStepsOnEveryTrackedCell`, 13 passed. `test_envelope_kernel.py`:
-    24 passed.
-  - Outer repo, RCS1 example. 5-turn wall-clock 0.99 / 1.06 / 1.12 s
-    (`realistic`) and 0.91 / 1.11 s (`idealised`), against 0.84 / 0.91 s
-    measured before `80be766bf` and `31ad16458`. cProfile puts ~0.18 s of
-    the 5 turns in `_update_frame_rotations` (160 passages, `np.exp` and
-    `np.where` over ~24 000 backfill centres each) and ~0.04 s in
-    `_frame_rotations_of_cells` -- the whole increase. Default 17-turn
-    run: 2.72 s (2.31 s before). Its report moved, for both commits
-    together and not separated: deepest / average sag 8.43 / 7.49 % ->
-    8.46 / 7.56 %, turn-0 `|V_ant|` by +13 .. +18 kV (not the rotation,
-    which has no phase on a first passage), `phi_corr` at the start
-    +0.319 -> +0.342 deg, centroid range 143.20 .. 145.00 -> 145.02 deg,
-    final emittance 0.2839 -> 0.2840 eVs. The example README was
-    re-measured accordingly.
-  - Outer pytest (baseline 95): 91 passed / 4 failed, none from BLonD --
-    three are `test_rcs_chain.py` / `test_transfer_optimisation.py` still
-    using the names from before the outer repo's `recentre` -> `recenter`
-    rename, one reads a `results/chain/transfer_offsets.json` fitted for a
-    different machine set.
-  - Pre-commit on the changed Python files: every hook passes except
-    `check copyright` (the bare-`python` 9009 of §0);
-    `precommit_check_copyright.py` run with the venv interpreter exits 0.
-- **Post-change, 2026-09-02, AFTER the PI-on-every-cell change (§2.3),
-  working tree on top of `142b8e0c`**, `.venv_312`, numba, no GPU. Two
-  independent full runs agree: `tests/unittests/` **1621 passed / 86
-  skipped / 176 subtests / 4 failed** (223.9 s and 213.8 s). The four are
-  exactly the two moved multi-section pins and the two Robinson-premise
-  tests named in §2.3 -- nothing else moved. After the pins were
-  regenerated the residue was **2 failed** (the Robinson pair only),
-  confirmed on 7 further random-order seeds (2 through 8), each showing
-  those two and nothing else. With the Robinson class then re-scoped
-  (§2.3) `physics/feedbacks` is **573 passed / 8 skipped / 142 subtests /
-  0 failed**. The `-2` on the skip count
-  against the pre-change row below is two previously-skipped tests now
-  running and passing. `physics/feedbacks` alone: 570 passed / 4 failed /
-  8 skipped / 142 subtests. Kernel-vs-reference bit-identity
-  (`test_envelope_kernel.py`): 22 passed. Outer
-  `test_rcs_two_beam_example.py`: **19 passed before and after** (the
-  outer suite has grown since the "14 passed" in the table below; that
-  row is stale). Hooks on every edited Python file: ruff-format,
-  ruff-check, isort, numpydoc-validation all pass; `check copyright`
-  fails with the bare-`python` 9009 but `precommit_check_copyright.py`
-  run with the venv interpreter exits 0 on all of them.
-- **Re-measured 2026-09-02 at tip `ec159a87`**, `.venv_312` (Python
-  3.12.8), numba backend, no GPU present. Every number below was run for
-  this entry, not carried over:
+Full runs of 2026-12-22 on the current tree, uncommitted changes of §6 and the
+one-resonance model included:
 
-  | scope | result | previously recorded |
-  |---|---|---|
-  | `tests/unittests/` (full) | **1621 passed / 88 skipped / 176 subtests / 0 failed**, 206.8 s | 1612 / 63 / 175 (2026-09-01) |
-  | `physics/feedbacks/accelerators/mucol` | 261 passed / 6 skipped / 137 subtests, 41.8 s | 259 / 5 / 136 |
-  | `physics/feedbacks` | 572 passed / 8 skipped / 142 subtests, 38.7 s | 550 collected (2026-08-31) |
-  | `physics/{feedbacks,impedances}` | 737 passed / 15 skipped / 159 subtests, 71.1 s | 692 / 16 / 147 |
-  | outer `test_rcs_two_beam_example.py` | 14 passed, 38.2 s | 14 passed |
+| scope | result |
+|---|---|
+| `tests/unittests`, `-n 8 -m "not mpi"` | 1875 passed, 81 skipped, 1 xfailed, 0 failed |
+| `tests/integration`, `-n 6 -m "not mpi"` | 45 passed, 35 skipped, 1 xfailed, 0 failed |
+| outer `tests/` | 973 passed, 14 failed, 2 skipped; eight are environment and calibration failures, six (`test_frequency_response.py`) called a kernel with the removed argument and pass since the script was adapted |
+| Sphinx build with `-W` | clean |
+| CUDA, MPI | not run |
 
-  The `+25` on the full run's skip count is **environment, not
-  regression**: this machine has no CuPy, so every `cupy`/`cuda`-marked
-  test skips. Read the skip counts as a property of the box, not of the
-  tree. The outer-repo row is the cross-repo pin of §0 and is unavailable
-  in a standalone BLonD clone; it was run from the outer root with
-  `MPLBACKEND=Agg` and left that working tree byte-identical
-  (`git status --porcelain` diffed before and after).
-- **Pre-commit was NOT re-run over `--all-files` for this entry, on
-  purpose.** Four of the hooks (`ruff-format`, `ruff-check --fix`, isort,
-  `trailing-whitespace`) rewrite what they touch, and this checkout carries
-  untracked work — `blond/examples/notebooks/getting_started.py`, two
-  `blond/legacy/blond2/beam/*_old.py`, and a stray untracked `unittests/`
-  tree at the repo root — that an `--all-files` sweep would silently
-  reformat. Run it on your own changed files
-  (`pre-commit run --files <paths>`) instead.
-
-  Run that way over the nine files this 2026-09-02 pass changed, every
-  content hook passed (`trim trailing whitespace`, `fix end of files`,
-  `check for merge conflicts`, `check for added large files`,
-  `don't commit to branch`; the python-only hooks had no files to check).
-  The two `language: system` hooks both failed with the bare-`python` 9009
-  — `check copyright` **and `sync-agent-docs`**, which §0 previously listed
-  as still trustworthy. And re-running `precommit_check_copyright.py` by
-  hand with the venv interpreter no longer exits 0 as §0 promised: it exits
-  1 on the untracked `blond/examples/notebooks/getting_started.py`. Both
-  corrections, with what to do about them, are in §0.
-- HISTORY: full run 1612 / 63 / 175 on 2026-09-01, up from 1590 at the
-  start of that session (+22). `tests/unittests/physics/feedbacks`
-  collected 550 tests on 2026-08-31 (was 525 on 2026-08-12, 513 on
-  2026-08-11).
-- **HISTORY**: the last full battery run recorded here (mucol + LHC
-  comparisons + impedances) was **492 passed**, the only failures being the
-  pre-existing SPS `TestTravelingWaveCavity` ones (`test_vind`,
-  `test_beam_fine_coarse`), since fixed SPS-locally (90° IQ rotation) and
-  unrelated to mucol. That number predates the LHC-suite removal (§2.10) and
-  the 2026-08-08…11 pass; treat it as a historical marker, not a target.
-- Every production sign/gate change is **mutation-verified** (see §2.4–2.7).
-- The P1–P5 partition was **byte-identical** (pure moves), verified by the
-  full battery + per-step ruff/numpydoc/import/MRO checks.
-- Docs: both RSTs are maintained, and the full `-W` + nitpicky Sphinx build
-  is **green (last run 2026-09-01, `build succeeded`, no warnings)**. That
-  run came AFTER all the 2026-09-01 work — §2.14–§2.16, the new public
-  `RFStationBaseClass.design_energy_gain` property, the
-  `WakeField.headless(t_rev=)` kwarg, the `DriftSubstepped.headless` override
-  and the docstring rewrites in `cavities.py` / `drifts.py` / `solvers.py` /
-  `reference_clock.py` — so it covers the tree as it stands at the
-  `064305e3` tip. Anything committed after that needs a re-run before
-  the MR: under `-W` + nitpicky a single new unresolved cross-reference fails
-  the whole build. Run it ONCE, sequentially — `cd docs && bash
-  create_docs.sh`; see §3.2 for why and for the Windows variant.
-- **The doc build is therefore STALE as of 2026-09-02, and could not be
-  re-run here.** Four commits have landed since `064305e3` — `534eb7c2`,
-  `550df2f8`, `cdca671b`, `ec159a87` — and between them they rewrote
-  `docs/feedbacks/mucol_cavity_feedback.rst` (+447) and
-  `docs/tests/mucol_cavity_feedback_tests.rst` (+1786) wholesale and
-  rewrote docstrings across `cavity_feedback.py`, `generator_regulation.py`,
-  `observables.py` and `solvers.py`. None of that has been through `-W` +
-  nitpicky. **CORRECTED later on 2026-09-02:** `.venv_312` DOES have
-  sphinx and numpydoc -- `sphinx-build` and the `numpydoc-validation`
-  hook both ran from it for the §2.3 pass -- so the previous sentence's
-  "no sphinx and no numpydoc … cannot run in it at all" was a stale
-  absence claim (§0's own warning applies). What actually blocks a
-  `-W` pass on this box is ENVIRONMENT, twice over: `nbsphinx` needs
-  pandoc to convert the four tracked `blond/examples/notebooks/*.ipynb`
-  (`PandocMissing`, before any RST is reached), and in-process
-  intersphinx reports "failed to reach any of the inventories" so 30
-  `scipy.interpolate` cross-refs in `magnetic_cycle.py` stay
-  unresolved -- even though the inventory URL answers HTTP 200 to curl.
-  Proven not to be the RST edits: a scratch build with the notebooks
-  removed yields an IDENTICAL 35-warning set (30 scipy + 1 inventory + 4
-  notebook-toctree, 0 from the mucol RSTs) whether the two mucol RSTs
-  are at `142b8e0c` or carry the §2.3 edits. `graphviz`/`dot` is on
-  PATH. **Do not treat the 2026-09-01 green as covering the current
-  tip.** Run the build once on a machine with pandoc and working
-  intersphinx before the MR.
+Counts of earlier states are in the §2 entries.
 
 ---
 
 ## 6. Commit status
 
-**HISTORY — superseded 2026-08-07.** This section used to read "Nothing is
-committed" and proposed a four-way commit grouping. That grouping was never
-used: the work was checkpoint-committed incrementally on
-`blonder_feature/mucol_feedbacks`, and `blonder` has since been merged in
-(`52a03664`). Check `git log` rather than this section for the current state;
-as of 2026-08-11 the tip was `d93eaf3c`. Re-run the full battery
-before/after any reshuffle.
+As of 2026-12-22:
 
-**As of 2026-09-02** the tip of `blonder_feature/mucol_feedbacks` is
-**`ec159a87`**, four commits past the `064305e3` this section used to name:
+- The tip is `f9f77d4ee`, 13 commits ahead of
+  `origin/blonder_feature/mucol_feedbacks` (`e4185cf8c`). **Not pushed**,
+  while the outer repo already pins it.
+- Against `origin/blonder` (`9ea44c92a`): 356 commits behind.
+  `git merge-tree` reports 28 conflicted files. The merge and merge-request
+  plan is in the outer open-work document.
+- **Uncommitted:** the one-resonance model (§2.41) in the feedback package and
+  `solvers.py`, with its tests; `TestRfFrequencyOffsetRefusalIsPerHarmonic` in
+  `test_cavity_feedback.py`; the removal of this branch's fused
+  beam-statistics kernel from all backends, with `BunchObservationMetaParams`
+  reading `beam._dt.mean()` / `.std()`, the same for `beam._dE`, and
+  `beam.rms_emittance`; further test and documentation clean-up. Check
+  `git status`.
 
-| commit | what it is |
-|---|---|
-| `534eb7c2` | *context update* — this file only (+445) |
-| `550df2f8` | *docm* — both mucol RSTs rewritten (+447 / +1786) and `blond-migration`'s `api_mapping.md`; no production code |
-| `cdca671b` | **code.** The registration-phase sign-and-reference fix (§3.1b) *and* the first `retune_to_rf` API (§3.3). Touched no doc file at all |
-| `ec159a87` | **code.** Simplified that API to two independent kwargs, deleting the inference path and the `ValueError` `cdca671b` had just added (§3.3) |
-
-Note the ordering trap for anyone reading the history: the two doc commits
-land BEFORE the code they describe, so `534eb7c2`/`550df2f8` document a tree
-that did not exist yet. §3.1b and the RSTs are nevertheless current, because
-the code landed as written. What was NOT updated in the same breath is
-everything `cdca671b` invalidated elsewhere in this file — corrected
-2026-09-02 in §2.13, §3.2, §3.3, §4 and §5.
-
-**As of 2026-09-01** the tip was
-`064305e3`, and the §2.14/§2.15 work is IN it — verified by reading the blobs
-at that commit, not by assuming: `take_pending_rf_energy_gain` present in
-`reference_clock.py`, `_last_design_energy_gain_reference` present 5x in
-`cavities.py`, and all three named ledger regression tests present in
-`test_drifts.py`. `test_station_readout_edge_cases.py` is tracked.
-
-**Important for anyone bisecting:** `15315271` committed the FIRST version of
-the design-gain ledger — the one carrying all three defects described in
-§2.14. Only `064305e3` carries the fixes. Do not ship or benchmark anything in
-the range `15315271..ed2cddbe`; phi_s and the symbolic Hamiltonian are wrong
-there in the reframing-element layouts.
-
-**Working tree, re-checked 2026-09-02.** The old list here (this file
-uncommitted, plus a machine-local `docs/create_docs.bat` edit, plus
-`docs/superpowers/`) is **entirely superseded** — this file and
-`create_docs.bat` are both committed and clean, and `docs/superpowers/`
-does not exist in this checkout at all. What `git status --short` actually
-shows is four untracked entries, none of them mucol work:
-`blond/examples/notebooks/getting_started.py`,
-`blond/legacy/blond2/beam/beam_old.py`,
-`blond/legacy/blond2/beam/distributions_old.py`, and a stray `unittests/`
-directory at the repo root — a duplicate test tree, untracked and *not*
-gitignored, most likely dropped there by a pytest run from the wrong cwd.
-Worth deleting after you have confirmed it holds nothing of yours; it is
-the kind of thing that quietly gets committed. The outer repo carries its
-own unrelated in-flight edits.
-
-**Portability note:** almost everything an agent needs is in-repo (this file,
-`CLAUDE.md` / `AGENTS.md`, and `.agents/skills/` + `.claude/skills/`, still
-14 tracked files — re-counted 2026-09-02 with `git ls-files .agents .claude`,
-now covering **three** skills: `blond-dev`, `blond-assistant` and
-`blond-migration`). `CLAUDE.md` and `AGENTS.md` are byte-identical **to each
-other** (md5 `ca6e4125…`, 20207 bytes) and identical to the **body** of their
-source `.agents/skills/blond-dev/SKILL.md` (md5 `a6299993…`, 20591 bytes):
-the `sync-agent-docs` generator replaces SKILL.md's 4-line YAML frontmatter
-with a 6-line AUTO-GENERATED banner. Edit the skill, never the copies.
-
-**Do not verify that with a plain `diff` on Windows.** The generator writes
-its targets with `newline="\n"`, while `.agents/skills/blond-dev/SKILL.md`
-comes out of a `core.autocrlf` checkout as CRLF (measured: 315 CR bytes in
-SKILL.md, **0** in `CLAUDE.md`). Every line therefore differs and
-`diff SKILL.md CLAUDE.md` reports one whole-file hunk — `1,315c1,317` here —
-not the single header hunk earlier revisions of this note promised. Use
-`diff --strip-trailing-cr`, or `diff <(tr -d '\r' < SKILL.md) CLAUDE.md`,
-which does show exactly the frontmatter-for-banner hunk and nothing else
-(verified 2026-09-02). The same asymmetry makes the byte counts above
-platform-dependent: trust the CR-stripped diff, not the sizes.
-
-Two things do **not** travel and are named here so you do not go hunting:
-per-machine assistant memory under `~/.claude/projects/.../memory/` (outside
-the repo by design — hence this file is the handoff surface), and the
-untracked `docs/superpowers/` planning docs cited in §3.2 — **absent from
-this checkout too** (`ls docs/superpowers` → no such directory, 2026-09-02),
-so treat every reference to them as unresolvable rather than as something you
-have failed to find. The outer repo has a `docs/superpowers/specs/` of its
-own holding three *different* specs; the mixin self-typing design cited in
-§3.2 is in neither. Cross-repo pins (`rcs_two_beam_example`,
-`test_rcs_two_beam_example.py`) live in the OUTER repo, not in `BLonD/` —
-see §0 *Environment*.
+**For anyone bisecting:** `15315271` holds the first, defective version of the
+design-gain ledger (§2.14) and `064305e3` the fixed one. In
+`15315271..ed2cddbe`, `phi_s` and the symbolic Hamiltonian are wrong in
+layouts with a reframing element.

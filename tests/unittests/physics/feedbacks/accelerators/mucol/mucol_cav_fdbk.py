@@ -57,6 +57,12 @@ except ImportError:
 
 n_slices = 2**10
 
+#: Matched-beam cache, beside this file so that the working directory a run
+#: starts from does not matter; ignored by git.
+CACHE_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "fdbk_testing"
+)
+
 
 def match_beam(simulation, t_rf, beam):
     """
@@ -426,8 +432,8 @@ def setup_and_run(  # noqa: PLR0915
 
     sim = Simulation(ring=ring, magnetic_cycle=magnetic_cycle)
 
-    cache_path = (
-        f"./fdbk_testing/init_distr_convol_{rcs}_n_stations_{n_stations}.npz"
+    cache_path = os.path.join(
+        CACHE_DIR, f"init_distr_convol_{rcs}_n_stations_{n_stations}.npz"
     )
     # Regenerate the matched-beam cache when explicitly forced OR when it is
     # missing. The ``fdbk_testing/`` directory is gitignored, so a fresh
@@ -440,7 +446,7 @@ def setup_and_run(  # noqa: PLR0915
             t_rf,
             beam,
         )
-        os.makedirs("./fdbk_testing", exist_ok=True)
+        os.makedirs(CACHE_DIR, exist_ok=True)
         np.savez(
             cache_path,
             dE=copy_to_cpu(beam.dE.array_local),

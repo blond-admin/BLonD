@@ -3,15 +3,16 @@
 ## Table of Contents
 1. [Ring](#ring)
 2. [RF Stations](#rf-stations)
-3. [Drift](#drift)
-4. [Magnetic Cycles](#magnetic-cycles)
-5. [Beam & Particles](#beam--particles)
-6. [Simulation](#simulation)
-7. [Beam Preparation](#beam-preparation)
-8. [Observations](#observations)
-9. [Intensity Effects](#intensity-effects)
-10. [Backends](#backends)
-11. [Utility helpers](#utility-helpers)
+3. [Cavity Feedbacks](#cavity-feedbacks)
+4. [Drift](#drift)
+5. [Magnetic Cycles](#magnetic-cycles)
+6. [Beam & Particles](#beam--particles)
+7. [Simulation](#simulation)
+8. [Beam Preparation](#beam-preparation)
+9. [Observations](#observations)
+10. [Intensity Effects](#intensity-effects)
+11. [Backends](#backends)
+12. [Utility helpers](#utility-helpers)
 
 ---
 
@@ -66,6 +67,168 @@ rf = MultiHarmonicRFStation(
     main_harmonic_idx=0,                    # index of the fundamental harmonic
     section_index=0,
 )
+```
+
+---
+
+## Cavity Feedbacks
+
+Beam loading and generator regulation of one RF station, on the complex (IQ)
+antenna-voltage envelope. It already contains the fundamental mode's beam
+loading: do not add a `WakeField` for the same mode. Physics and validation:
+`docs/feedbacks/mucol_cavity_feedback.rst`; recording:
+[Cavity-feedback observations](#cavity-feedback-observations). Not exported from
+`blond`; import from the submodules.
+
+### IQCavityFeedbackCoarseGrid
+
+```python
+from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
+feedback = IQCavityFeedbackCoarseGrid(
+    profile,                          # StaticProfile, one per station
+    R_over_Q: float,                  # R/Q of one whole cavity [Ω], circuit convention
+    Q_L: float,                       # loaded quality factor
+    generator_current_bias: complex,  # generator current per cavity [A]
+    n_cavities,                       # cavities in the station (may be fractional)
+    initial_voltage=30.0e6,           # antenna voltage per cavity at the start [V]
+    n_rf_periods_per_coarse_grid=1,   # coarse step [RF periods]: whole number or 0.5
+    delta_omega_cavity_resonance=0.0, # detuning ω_res - ω_rf [rad/s]
+    second_order_fine_grid_solver_enable=False,  # more accurate on coarse bins
+    controller=None,                  # None: constant generator_current_bias
+    voltage_setpoint=None,            # per cavity [V], real > 0; None: station voltage / n_cavities
+    controller_update_interval=1,     # coarse cells per controller sample
+    n_pretrack=None,                  # turns of constant-current fill replacing initial_voltage
+    injection_voltage=None,           # start where that fill reaches this |V| [V]
+    harmonic_index=0,                 # overwritten by the slot it is attached at
+    setpoint_feedforward=None,           # FeedforwardTable [V], added to the setpoint
+    generator_current_feedforward=None,  # FeedforwardTable [A], added to the bias; needs a controller
+)
+feedback.generator_power()            # klystron power per cavity [W], last passage
+```
+
+- `R_over_Q` is `V²/(2ωU)` as in `Resonators`: half the linac value, and for the
+  whole multi-cell cavity, not per cell (nine-cell TESLA: 518 Ω).
+- Currents, setpoint and coarse grids are per cavity; the station's `voltage` and
+  `antenna_voltage_fine_grid` are the station total.
+- Bias that holds `V` per cavity without beam:
+  `V / R_over_Q * (1 / (2 * Q_L) - 1j * delta_omega_cavity_resonance / omega_rf)`.
+- The detuning is relative to the moving RF: on a ramp the resonance follows it.
+
+### Generator controllers
+
+```python
+from blond.physics.feedbacks.generator_current_controller import (
+    GeneratorCurrentPIController,
+    GeneratorCurrentPController,            # the same without gain_integral, anti_windup
+    current_limit_from_power,               # (power [W], R_over_Q, Q_L) -> max_output [A]
+    klystron_time_constant_from_bandwidth,  # (bandwidth [Hz], attenuation_db=1.0) -> [s]
+)
+controller = GeneratorCurrentPIController(
+    gain_proportional: float,         # K_p [A/V]
+    gain_integral: float,             # K_i [A/(V s)]
+    generator_current_bias: complex,  # [A]; the same value as the feedback's
+    n_delay=0,                        # loop delay [controller samples]
+    max_output=None,                  # klystron limit on |I_gen| [A]; None: no limit
+    anti_windup="conditional",        # clamped: freeze the integral; "directional":
+                                      # drop only the increment's outward part
+    klystron_time_constant=0.0,       # one-pole klystron after the clamp [s]; 0: none
+)
+```
+
+- `n_delay` counts controller samples: the delay is `n_delay *
+  controller_update_interval * n_rf_periods_per_coarse_grid * t_rf`. Rescale it
+  when changing the update interval.
+- Controllers hold state (delay line, integral): one instance per station.
+- `FeedforwardTable(values, cells_per_entry, first_cell=0)` from
+  `blond.physics.feedbacks.feedforward_table` is a complex programme on the
+  feedback's running count of coarse cells, zero outside its range. BLonD applies
+  such tables, it does not compute them.
+
+### StationPhaseLoop
+
+Beam phase loop of one station, run on its feedback's controller samples.
+
+```python
+from blond.physics.feedbacks.station_phase_loop import GainSchedule, StationPhaseLoop
+loop = StationPhaseLoop(              # keyword-only; attaches itself to the feedback
+    feedback=feedback,                # carries at most one loop
+    reference_phase: float,           # target of ω_rf * mean(dt) [rad]
+    gain: float,                      # RF phase per phase error [1]; 0 only records
+    gain_schedule=None,               # GainSchedule, replaces gain
+    n_delay=1,                        # latency [controller samples]
+    offset_programme=None,            # real FeedforwardTable [rad], added to the output
+    integral_gain=0.0,                # per radian of error and passage [1]
+    integral_gain_schedule=None,      # GainSchedule, replaces integral_gain
+    record=None,                      # StationPhaseLoopRecord; None: its own
+    name=None,
+)
+schedule = GainSchedule(gains=(0.1, 0.2), cells_per_entry=1000, first_cell=0)
+times, errors, corrections = loop.record.as_arrays()   # [s], [rad], [rad] per passage
+```
+
+A `GainSchedule` runs on the same cell count but holds its end values outside its
+range. The loop acts on every passing bunch, of either beam, and writes
+`station.phi_rf_loop`.
+
+### Attaching and layout rules
+
+Pass `cavity_feedback=feedback` to the station constructor, or call
+`station.attach_cavity_feedback(feedback)` before the run. A
+`MultiHarmonicRFStation` takes a list with one feedback or `None` per harmonic;
+its `attach_cavity_feedback` also takes one feedback with `harmonic_index=`.
+
+- **Frequency**: a nonzero station `delta_omega_rf` raises `NotImplementedError`
+  (no global frequency loop); use `StationPhaseLoop`.
+- **Profile**: must be a `StaticProfile`, with bins no wider than a coarse step.
+  The feedback fills it at every passage, so it need not be a ring element.
+  Particles outside its window get no RF voltage (warned once per station).
+- **Harmonic**: whole RF periods between stations; for half-drift / station /
+  half-drift sections, `harmonic % (2 * n_sections) == 0`. Anything else raises.
+- **Counter-rotating beams**: mirror-symmetric half-drift / station / half-drift
+  sections, an even number of them, added with `reorder=False`. A station where
+  the beams meet raises `NotImplementedError`.
+
+```python
+# Two counter-rotating beams, two stations, one turn
+import numpy as np
+from blond import (Beam, ConstantMagneticCycle, DriftSimple, Ring, Simulation,
+                   SingleHarmonicRFStation, StaticProfile, mu_minus, mu_plus)
+from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
+from blond.physics.feedbacks.generator_current_controller import (
+    GeneratorCurrentPIController)
+
+circumference, energy, n_sections, harmonic = 5990.0, 63e9, 2, 25900
+n_cavities, v_cavity, r_over_q, q_l = 2, 0.5e6, 518.0, 1.29e6
+cycle = ConstantMagneticCycle(
+    value=energy, reference_particle=mu_plus, in_unit="total energy")
+t_rf = cycle.get_t_rev_init(circumference, particle_type=mu_plus) / harmonic
+bias = v_cavity / (2 * r_over_q * q_l) + 0j   # on resonance, no beam
+k_p = 0.1 / (r_over_q * 2 * np.pi)            # demonstration gain
+ring = Ring(circumference, check_section_indices=False)
+for i in range(n_sections):
+    feedback = IQCavityFeedbackCoarseGrid(
+        profile=StaticProfile(t_rf, 2 * t_rf, n_bins=256, section_index=i),
+        R_over_Q=r_over_q, Q_L=q_l, n_cavities=n_cavities,
+        generator_current_bias=bias, initial_voltage=v_cavity,
+        controller=GeneratorCurrentPIController(
+            k_p, k_p / (30 * t_rf), bias, n_delay=2),
+    )
+    station = SingleHarmonicRFStation(
+        voltage=n_cavities * v_cavity, phi_rf=0.0, harmonic=harmonic,
+        cavity_feedback=feedback, section_index=i)
+    before, after = (DriftSimple(
+        circumference / n_sections / 2, section_index=i,
+        momentum_compaction_factor=1.04e-3) for _ in range(2))
+    ring.add_elements([before, station, after], reorder=False)
+beams = []
+for particle, counter_rotating in ((mu_plus, False), (mu_minus, True)):
+    beam = Beam(1e10, particle, is_counter_rotating=counter_rotating)
+    beam.reference.total_energy = energy
+    beam.setup_beam(dt=np.random.normal(1.5 * t_rf, 0.06 * t_rf, 1000),
+                    dE=np.random.normal(0.0, 10e6, 1000))
+    beams.append(beam)
+Simulation(ring=ring, magnetic_cycle=cycle).run_simulation(beams, n_turns=1)
+print(np.abs(feedback.antenna_voltage_fine_grid).min())  # just below 1e6 V: beam loading
 ```
 
 ---
@@ -463,7 +626,7 @@ profile = StaticProfile(
     section_index=0,
 )
 # Convenience: from_rad() creates profile in rad units
-profile = StaticProfile.from_rad(phi_left, phi_right, n_bins, t_rev)
+profile = StaticProfile.from_rad(phi_left, phi_right, n_bins, t_period)  # t_period: 2 pi, e.g. t_rf
 ```
 
 ```python

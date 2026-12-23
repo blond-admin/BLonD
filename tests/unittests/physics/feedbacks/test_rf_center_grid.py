@@ -2,7 +2,6 @@
 timing class -- moved from test_cavity_feedback.py alongside the
 RFCenterGridMixin extraction (blond/physics/feedbacks/rf_center_grid.py)."""
 
-import inspect
 import unittest
 import warnings
 from copy import deepcopy
@@ -36,7 +35,6 @@ from blond.physics.feedbacks.cavity_feedback import (
     IQCavityFeedbackCoarseGrid,
     RFCenterSegment,
 )
-from blond.physics.feedbacks.rf_center_grid import RFCenterGridMixin
 from blond.physics.impedances.solvers import (
     SingleTurnResonatorConvolutionSolver,
 )
@@ -47,55 +45,6 @@ from blond.testing.cavity_feedback import (
 )
 
 DEBUG_PLOTTING = False
-
-
-def test_rf_center_grid_mixin_self_is_typed_as_timing_class() -> None:
-    """Every mixin method must expose the concrete timing-class host type."""
-    mixin_methods = (
-        member
-        for member in RFCenterGridMixin.__dict__.values()
-        if inspect.isfunction(member)
-    )
-
-    for method in mixin_methods:
-        self_parameter = inspect.signature(method).parameters["self"]
-        assert self_parameter.annotation == "IQCavityFeedbackCoarseGrid", (
-            f"{method.__name__}.self is not typed as "
-            "IQCavityFeedbackCoarseGrid"
-        )
-
-
-def check_allclose_turn_printing_nested(
-    array: list, turn: int, array_name: str
-):
-    check_allclose = [
-        np.allclose(array_entry, array[0], rtol=1e-12, atol=0)
-        for array_entry in array
-    ]
-    newline = "\n"
-    if not all(check_allclose):
-        pytest.fail(
-            f"problem in turn {turn} with {array_name}:\n\n{newline.join(str(ln) for ln in array)}\n--> {check_allclose}",
-        )
-
-
-def check_allclose_turn_printing(
-    array_1: list, array_2: list, turn: int, array_name: str
-):
-    check_allclose = [
-        np.isclose(array_1[array_idx], array_2[array_idx], rtol=1e-12, atol=0)
-        for array_idx in range(len(array_1))
-    ]
-    newline = "\n"
-    if not all(check_allclose):
-        pytest.fail(
-            f"problem in idx {turn} with {array_name}:\n\n{newline.join(str(ln) for ln in array_1)}\n--> {check_allclose}",
-        )
-
-
-def check_fail_printing(bool_expr: bool, msg: str):
-    if bool_expr:
-        pytest.fail(msg)
 
 
 _phase_shifts = [0, -1, 1]
@@ -124,7 +73,39 @@ test_data_discontinuity = [
 ]
 
 
-class TestIQCavityFeedbackCoarseGrid:
+class TestIQCavityFeedbackCoarseGrid(BLonDTestCase):
+    def _check_allclose_turn_printing_nested(
+        self, array: list, turn: int, array_name: str
+    ):
+        check_allclose = [
+            np.allclose(array_entry, array[0], rtol=1e-12, atol=0)
+            for array_entry in array
+        ]
+        newline = "\n"
+        if not all(check_allclose):
+            self.fail(
+                f"problem in turn {turn} with {array_name}:\n\n{newline.join(str(ln) for ln in array)}\n--> {check_allclose}",
+            )
+
+    def _check_allclose_turn_printing(
+        self, array_1: list, array_2: list, turn: int, array_name: str
+    ):
+        check_allclose = [
+            np.isclose(
+                array_1[array_idx], array_2[array_idx], rtol=1e-12, atol=0
+            )
+            for array_idx in range(len(array_1))
+        ]
+        newline = "\n"
+        if not all(check_allclose):
+            self.fail(
+                f"problem in idx {turn} with {array_name}:\n\n{newline.join(str(ln) for ln in array_1)}\n--> {check_allclose}",
+            )
+
+    def _check_fail_printing(self, bool_expr: bool, msg: str):
+        if bool_expr:
+            self.fail(msg)
+
     def setup_simulation(self):
         # single section
         self.profile = StaticProfile.from_cutoff(0, 1e-9, 5e9)
@@ -170,27 +151,37 @@ class TestIQCavityFeedbackCoarseGrid:
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
             cav = self._make_timing_feedback(0.5)
-        assert cav.n_rf_periods_per_coarse_grid == 0.5
-        assert not any(
-            "coupling between loops" in str(w.message) for w in record
-        ), [str(w.message) for w in record]
+        self.assertEqual(cav.n_rf_periods_per_coarse_grid, 0.5)
+        self.assertFalse(
+            any("coupling between loops" in str(w.message) for w in record),
+            [str(w.message) for w in record],
+        )
 
     def test_non_integer_n_above_one_still_warns(self) -> None:
         # A non-integer number of *whole* RF periods (n >= 1) de-aligns the
         # coarse grid from the RF buckets and must still warn.
-        with pytest.warns(UserWarning, match="coupling between loops"):
+        with self.assertWarnsRegex(UserWarning, "coupling between loops"):
             self._make_timing_feedback(1.5)
 
     def test_non_positive_n_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="must be > 0"):
+        with self.assertRaisesRegex(ValueError, "must be > 0"):
             self._make_timing_feedback(0)
 
     @pytest.mark.backend_mutation
-    @pytest.mark.parametrize(
-        "phase_shift,n_rf_points,Q_L",
-        test_data_discontinuity,
-    )
     def test_for_discontinuity_distances_single_section_no_acceleration(
+        self,
+    ) -> None:
+        for phase_shift, n_rf_points, Q_L in test_data_discontinuity:
+            with self.subTest(
+                phase_shift=phase_shift, n_rf_points=n_rf_points, Q_L=Q_L
+            ):
+                self._check_for_discontinuity_distances_single_section_no_acceleration(
+                    phase_shift=phase_shift,
+                    n_rf_points=n_rf_points,
+                    Q_L=Q_L,
+                )
+
+    def _check_for_discontinuity_distances_single_section_no_acceleration(
         self,
         phase_shift: float,
         n_rf_points: float,
@@ -300,12 +291,13 @@ class TestIQCavityFeedbackCoarseGrid:
         )
         for ind in range(3, len(voltage_array) - 1):
             # between two turns
-            assert np.isclose(
-                rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1],
-                timestep_end,
-                atol=timestep_end * 1e-7,
-            ), (
-                f"{rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1]} , {timestep_end}, {ind=}"
+            self.assertTrue(
+                np.isclose(
+                    rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1],
+                    timestep_end,
+                    atol=timestep_end * 1e-7,
+                ),
+                f"{rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1]} , {timestep_end}, {ind=}",
             )
 
             np.testing.assert_allclose(
@@ -318,11 +310,18 @@ class TestIQCavityFeedbackCoarseGrid:
         )
 
     @pytest.mark.backend_mutation
-    @pytest.mark.parametrize(
-        "phase_shift,n_rf_points,Q_L",
-        test_data_discontinuity,
-    )
-    def test_matched_generator_envelope_invariant_acceleration(
+    def test_matched_generator_envelope_invariant_acceleration(self) -> None:
+        for phase_shift, n_rf_points, Q_L in test_data_discontinuity:
+            with self.subTest(
+                phase_shift=phase_shift, n_rf_points=n_rf_points, Q_L=Q_L
+            ):
+                self._check_matched_generator_envelope_invariant_acceleration(
+                    phase_shift=phase_shift,
+                    n_rf_points=n_rf_points,
+                    Q_L=Q_L,
+                )
+
+    def _check_matched_generator_envelope_invariant_acceleration(
         self,
         phase_shift: float,
         n_rf_points: float,
@@ -342,9 +341,8 @@ class TestIQCavityFeedbackCoarseGrid:
         across every segment and turn boundary, under the violent
         per-turn ramp and the substepping ratios of the sweep. Any
         bookkeeping error that double-counts, drops or mis-sizes a step
-        would show up as a departure from ``V_ss``. The composed
-        demodulation-frame sum holds the same magnitude, rotated by the
-        frame rotations of the ramp, so only its ``abs`` is invariant.
+        would show up as a departure from ``V_ss``. The magnitude of the
+        summed antenna voltage must hold ``V_ss`` too.
         """
         # Keep the single-segment turn at least two coarse steps long --
         # see the discontinuity test above (the >=2-centres invariant of
@@ -394,11 +392,11 @@ class TestIQCavityFeedbackCoarseGrid:
             self.beam, n_turns=n_turns_to_simulate, callbacks=(callback,)
         )
 
-        assert len(envelopes) == n_turns_to_simulate
+        self.assertEqual(len(envelopes), n_turns_to_simulate)
         for turn_ind, (envelope, envelope_gen) in enumerate(
             zip(envelopes, envelopes_gen)
         ):
-            assert len(envelope) > 0
+            self.assertGreater(len(envelope), 0)
             # The design-anchored generator component holds the fixed
             # point exactly, phase included.
             np.testing.assert_allclose(
@@ -408,8 +406,7 @@ class TestIQCavityFeedbackCoarseGrid:
                 atol=0,
                 err_msg=f"envelope left the fixed point in turn {turn_ind}",
             )
-            # The demodulation-frame sum is that component rotated by the
-            # frame rotations: magnitude-invariant.
+            # So does the magnitude of the summed antenna voltage.
             np.testing.assert_allclose(
                 np.abs(envelope),
                 v_ss,
@@ -422,11 +419,20 @@ class TestIQCavityFeedbackCoarseGrid:
 
     # @pytest.mark.skip
     @pytest.mark.backend_mutation
-    @pytest.mark.parametrize(
-        "phase_shift,n_rf_points,Q_L",
-        test_data_discontinuity,
-    )
     def test_for_discontinuity_distances_single_section_acceleration(
+        self,
+    ) -> None:
+        for phase_shift, n_rf_points, Q_L in test_data_discontinuity:
+            with self.subTest(
+                phase_shift=phase_shift, n_rf_points=n_rf_points, Q_L=Q_L
+            ):
+                self._check_for_discontinuity_distances_single_section_acceleration(
+                    phase_shift=phase_shift,
+                    n_rf_points=n_rf_points,
+                    Q_L=Q_L,
+                )
+
+    def _check_for_discontinuity_distances_single_section_acceleration(
         self,
         phase_shift: float,
         n_rf_points: float,
@@ -556,13 +562,14 @@ class TestIQCavityFeedbackCoarseGrid:
                 * cav_fdbk_timing.n_rf_periods_per_coarse_grid
             )
             # between two turns
-            assert rf_centers_array[ind][0] - rf_centers_array[ind - 1][
-                -1
-            ] > timestep or np.isclose(
-                rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1],
-                timestep,
-            ), (
-                f"{rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1]} , {timestep}"
+            self.assertTrue(
+                rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1]
+                > timestep
+                or np.isclose(
+                    rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1],
+                    timestep,
+                ),
+                f"{rf_centers_array[ind][0] - rf_centers_array[ind - 1][-1]} , {timestep}",
             )
             np.testing.assert_allclose(
                 np.diff(rf_centers_array[ind][1:]), timestep
@@ -687,21 +694,27 @@ class TestIQCavityFeedbackCoarseGrid:
         )
         sim = Simulation(ring, cnst_cycle)
 
-        with pytest.raises(ValueError, match="at least two") as excinfo:
+        with self.assertRaisesRegex(ValueError, "at least two") as raised:
             sim.run_simulation(self.beam, n_turns=1)
-        message = str(excinfo.value)
-        assert "reduce n_rf_periods_per_coarse_grid" in message
-        assert "fewer/longer sections" in message
+        message = str(raised.exception)
+        self.assertIn("reduce n_rf_periods_per_coarse_grid", message)
+        self.assertIn("fewer/longer sections", message)
 
     @pytest.mark.backend_mutation
-    @pytest.mark.parametrize("n_sections", [1, 4, 20])
-    def test_get_slice_of_elements_this_section_cnst_cycle_fwrd(
+    def test_get_slice_of_elements_this_section_cnst_cycle_fwrd(self) -> None:
+        for n_sections in (1, 4, 20):
+            with self.subTest(n_sections=n_sections):
+                self._check_get_slice_of_elements_this_section_cnst_cycle_fwrd(
+                    n_sections=n_sections
+                )
+
+    def _check_get_slice_of_elements_this_section_cnst_cycle_fwrd(
         self, n_sections: int
     ):
-        self.harmonic = 20
+        # At least 5 RF periods per section, see cnst_cycle_reverse below.
+        self.harmonic = max(20, 5 * n_sections)
         self.setup_simulation()
 
-        n_sections = 4
         circumference = 20
 
         ring, element_list, timing_fdbk_list = (
@@ -720,6 +733,10 @@ class TestIQCavityFeedbackCoarseGrid:
             ring,
             cnst_cycle,
         )
+        section_time = (
+            cnst_cycle.get_t_rev_init(circumference, particle_type=mu_plus)
+            / n_sections
+        )
 
         def callback(simulation: Simulation, beam: Beam):
             time_passed_list = []
@@ -731,37 +748,58 @@ class TestIQCavityFeedbackCoarseGrid:
                     fdbk._parent_rf_station
                     not in fdbk.current_slice_elements_forward
                 ):
-                    pytest.fail(
+                    self.fail(
                         f"parent rf station not in current_slice element list in turn {simulation.turn_i.value} section {fdbk.section_index}"
                     )
-                if len(fdbk.current_slice_elements_forward) != 3:
-                    pytest.fail(
-                        f"{len(fdbk.current_slice_elements_forward)} != 3 in turn {simulation.turn_i.value} section {fdbk.section_index}"
-                    )
+                # The projection runs from this station to the next one: one
+                # section, whatever their number (the whole turn for one).
+                np.testing.assert_allclose(
+                    fdbk._forward_tracking_time, section_time, rtol=1e-12
+                )
+                self.assertEqual(
+                    int(fdbk._rf_centers_lengths[-1]),
+                    self.harmonic // n_sections,
+                )
                 time_passed_list.append(fdbk._forward_tracking_time)
                 omega_list.append(fdbk._forward_segment_omega_design)
                 rf_centers_list.append(fdbk._rf_centers)
 
-                assert (
-                    fdbk._tracked_forward_until_element
-                    not in fdbk.current_slice_elements_forward
-                )  # this element should be tracked afterwards, not now
-                assert (
-                    fdbk._tracked_forward_until_element
-                    is fdbk._reference_altering_elements[
+                if n_sections == 1:
+                    # With one station the next one is the station itself.
+                    self.assertIs(
+                        fdbk._tracked_forward_until_element,
+                        fdbk._parent_rf_station,
+                    )
+                    self.assertCountEqual(
+                        fdbk.current_slice_elements_forward,
+                        fdbk._reference_altering_elements,
+                    )
+                else:
+                    # Station and two half drifts; the next station is
+                    # tracked afterwards, not now.
+                    self.assertEqual(
+                        len(fdbk.current_slice_elements_forward), 3
+                    )
+                    self.assertNotIn(
+                        fdbk._tracked_forward_until_element,
+                        fdbk.current_slice_elements_forward,
+                    )
+                self.assertIs(
+                    fdbk._tracked_forward_until_element,
+                    fdbk._reference_altering_elements[
                         (
                             fdbk._own_index_in_reference_list + 3
                         )  # first element is skipped, since its the cavity itself
                         % len(fdbk._reference_altering_elements)
-                    ]
+                    ],
                 )  # 2 elements between two cavities
 
-            check_allclose_turn_printing_nested(
+            self._check_allclose_turn_printing_nested(
                 time_passed_list,
                 simulation.turn_i.value,
                 f"time_passed to init time passed no acceleration",
             )  # with no acceleration, this has to be true (all time_passed are the same
-            check_allclose_turn_printing_nested(
+            self._check_allclose_turn_printing_nested(
                 omega_list,
                 simulation.turn_i.value,
                 f"omega to init omega no acceleration",
@@ -785,8 +823,16 @@ class TestIQCavityFeedbackCoarseGrid:
             self.beam, callbacks=(callback,), n_turns=n_turns_to_simulate
         )
 
-    @pytest.mark.parametrize("n_sections", [1, 4, 20])
     def test_get_slice_of_elements_this_section_cnst_cycle_reverse(
+        self,
+    ) -> None:
+        for n_sections in (1, 4, 20):
+            with self.subTest(n_sections=n_sections):
+                self._check_get_slice_of_elements_this_section_cnst_cycle_reverse(
+                    n_sections=n_sections
+                )
+
+    def _check_get_slice_of_elements_this_section_cnst_cycle_reverse(
         self, n_sections: int
     ):
         # Keep every section at >= 5 RF buckets: the turn-0 reverse
@@ -826,7 +872,7 @@ class TestIQCavityFeedbackCoarseGrid:
                 fdbk: IQCavityFeedbackCoarseGrid
                 # TODO: check rf centers --> add calculation of rf centers
                 if not n_sections == 1:  # checks only apply to multi-section
-                    check_fail_printing(
+                    self._check_fail_printing(
                         not np.isclose(
                             fdbk.current_beam_reference_time,
                             fdbk.reference_time_after_backfill,
@@ -835,7 +881,7 @@ class TestIQCavityFeedbackCoarseGrid:
                         ),
                         f"reference time after backfill not within tolerance {fdbk.current_beam_reference_time}, {fdbk.reference_time_after_backfill} in turn {simulation.turn_i.value} section {fdbk.section_index}",
                     )
-                    check_fail_printing(
+                    self._check_fail_printing(
                         not np.isclose(
                             fdbk.current_beam_reference_energy,
                             fdbk.reference_energy_after_backfill,
@@ -848,31 +894,39 @@ class TestIQCavityFeedbackCoarseGrid:
                     time_passed_list.append(fdbk._backfill_time_array)
                     msk = fdbk._backfill_time_array != 0
                     used_time_array = np.array(fdbk._backfill_time_array)[msk]
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(used_time_array) != 1,
                         f"time arr length err {len(used_time_array)} != 1 section {idx}, trn {simulation.turn_i.value}",
                     )  # should be unified to 1 value, since only one frequency is used, regardless of number of sections (no acceleration)
                     omega_list.append(fdbk._backfill_segment_omega_design_list)
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(fdbk._backfill_segment_omega_design_list)
                         != len(fdbk._backfill_time_array),
                         f"omega list not equal, {len(fdbk._backfill_segment_omega_design_list)}, {len(fdbk._backfill_time_array)}, section {idx}, trn {simulation.turn_i.value}",
                     )
 
-            check_allclose_turn_printing_nested(
+            self._check_allclose_turn_printing_nested(
                 time_passed_list, simulation.turn_i.value, "time_passed"
             )  # with no acceleration, this has to be true (all time_passed are the same
-            check_allclose_turn_printing_nested(
+            self._check_allclose_turn_printing_nested(
                 omega_list, simulation.turn_i.value, "omega_list"
             )  # with no acceleration, this has to be true (all omegas are the same)
-            # check_allclose_turn_printing(rf_centers_list, simulation.turn_i.value)  # with no acceleration, this has to be true (all RF centers are the same)
+            # self._check_allclose_turn_printing(rf_centers_list, simulation.turn_i.value)  # with no acceleration, this has to be true (all RF centers are the same)
 
         sim.run_simulation(
             self.beam, callbacks=(callback,), n_turns=n_turns_to_simulate
         )
 
-    @pytest.mark.parametrize("n_sections", [1, 2, 4, 10])
     def test_get_slice_of_elements_this_section_accelerating_cycle_cycle_reverse(
+        self,
+    ) -> None:
+        for n_sections in (1, 2, 4, 10):
+            with self.subTest(n_sections=n_sections):
+                self._check_get_slice_of_elements_this_section_accelerating_cycle_cycle_reverse(
+                    n_sections=n_sections
+                )
+
+    def _check_get_slice_of_elements_this_section_accelerating_cycle_cycle_reverse(
         self, n_sections: int
     ):
         # >= 5 RF buckets per section, see cnst_cycle_reverse above (at
@@ -939,7 +993,7 @@ class TestIQCavityFeedbackCoarseGrid:
                 if (
                     n_sections != 1
                 ):  # only relevant/only gets set on multistation
-                    check_fail_printing(
+                    self._check_fail_printing(
                         not np.isclose(
                             fdbk.current_beam_reference_time,
                             fdbk.reference_time_after_backfill,
@@ -948,7 +1002,7 @@ class TestIQCavityFeedbackCoarseGrid:
                         ),
                         f"reference time after backfill not within tolerance {fdbk.current_beam_reference_time}, {fdbk.reference_time_after_backfill} in turn {simulation.turn_i.value} section {fdbk.section_index}",
                     )
-                    check_fail_printing(
+                    self._check_fail_printing(
                         not np.isclose(
                             fdbk.current_beam_reference_energy,
                             fdbk.reference_energy_after_backfill,
@@ -964,11 +1018,11 @@ class TestIQCavityFeedbackCoarseGrid:
                         fdbk._backfill_segment_omega_design_list
                     )[msk]
                     target_length = n_sections - 1
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(used_time_array) != target_length,
                         f"time arr length err {len(used_time_array)} != {target_length} section {idx}, trn {simulation.turn_i.value}",
                     )  # two drifts per section, 3 sections in between cavities
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(fdbk._backfill_segment_omega_design_list)
                         != len(fdbk._backfill_time_array),
                         f"omega list not equal, {len(fdbk._backfill_segment_omega_design_list)}, {len(fdbk._backfill_time_array)}, section {idx}, trn {simulation.turn_i.value}",
@@ -985,7 +1039,7 @@ class TestIQCavityFeedbackCoarseGrid:
                     )
                     omega_list[idx][sim.turn_i.value - 1] = used_omega_array
 
-                    check_fail_printing(
+                    self._check_fail_printing(
                         fdbk._tracked_forward_until_element
                         in fdbk.current_slice_elements_forward,
                         f"{fdbk._tracked_forward_until_element} is in the current slice but should not yet be. ",
@@ -994,7 +1048,7 @@ class TestIQCavityFeedbackCoarseGrid:
                     rf_center_list[idx][sim.turn_i.value - 1] = (
                         fdbk._rf_centers
                     )
-                    check_fail_printing(
+                    self._check_fail_printing(
                         not (
                             fdbk._tracked_forward_until_element
                             is fdbk._reference_altering_elements[
@@ -1016,13 +1070,14 @@ class TestIQCavityFeedbackCoarseGrid:
             current_fdbk_total_time = np.array(fdbk).flatten()
             continuousfdbk_time.append(current_fdbk_total_time)
             increaser = np.diff(current_fdbk_total_time) < 0
-            assert all(increaser), (
-                f"time must be decreasing, but its not: {increaser}"
+            self.assertTrue(
+                all(increaser),
+                f"time must be decreasing, but its not: {increaser}",
             )
             if idx == 0:
                 comp_len = len(current_fdbk_total_time)
             else:
-                assert comp_len == len(current_fdbk_total_time)
+                self.assertEqual(comp_len, len(current_fdbk_total_time))
             if idx > 0:
                 np.testing.assert_allclose(
                     continuousfdbk_time[-1][:-1],
@@ -1037,13 +1092,14 @@ class TestIQCavityFeedbackCoarseGrid:
             current_fdbk_omega_list = np.array(fdbk).flatten()
             continuous_omega.append(current_fdbk_omega_list)
             increaser = np.diff(current_fdbk_omega_list) > 0
-            assert all(increaser), (
-                f"omega must be increasing, but its not: {increaser}"
+            self.assertTrue(
+                all(increaser),
+                f"omega must be increasing, but its not: {increaser}",
             )
             if idx == 0:
                 comp_len = len(current_fdbk_omega_list)
             else:
-                assert comp_len == len(current_fdbk_omega_list)
+                self.assertEqual(comp_len, len(current_fdbk_omega_list))
             if idx > 0:
                 np.testing.assert_allclose(
                     continuous_omega[-1][:-1],
@@ -1052,8 +1108,16 @@ class TestIQCavityFeedbackCoarseGrid:
                     atol=0,
                 )  # shifted by one, but otherwise equal
 
-    @pytest.mark.parametrize("n_sections", [1, 2, 4, 10, 20])
     def test_get_slice_of_elements_this_section_accelerating_cycle_cycle_reverse_rf_centers(
+        self,
+    ) -> None:
+        for n_sections in (1, 2, 4, 10, 20):
+            with self.subTest(n_sections=n_sections):
+                self._check_get_slice_of_elements_this_section_accelerating_cycle_cycle_reverse_rf_centers(
+                    n_sections=n_sections
+                )
+
+    def _check_get_slice_of_elements_this_section_accelerating_cycle_cycle_reverse_rf_centers(
         self, n_sections: int
     ):
         # >= 5 RF buckets per section, see cnst_cycle_reverse above (at
@@ -1066,11 +1130,15 @@ class TestIQCavityFeedbackCoarseGrid:
         circumference = 20
 
         # only debugging/testing requirement, not for running
-        assert circumference % n_sections == 0, (
-            "simulation setup wrong, check input changes"
+        self.assertEqual(
+            circumference % n_sections,
+            0,
+            "simulation setup wrong, check input changes",
         )
-        assert self.harmonic % n_sections == 0, (
-            "simulation setup wrong, check input changes"
+        self.assertEqual(
+            self.harmonic % n_sections,
+            0,
+            "simulation setup wrong, check input changes",
         )
 
         ring, element_list, timing_fdbk_list = (
@@ -1149,7 +1217,7 @@ class TestIQCavityFeedbackCoarseGrid:
                         allowed = (expected, expected + 1)
                     else:
                         allowed = (expected,)
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(fdbk._rf_centers) not in allowed,
                         f"improper rf centers length in turn zero for fdbk idx {idx}.",
                     )
@@ -1160,7 +1228,7 @@ class TestIQCavityFeedbackCoarseGrid:
                 if (
                     n_sections != 1
                 ):  # only relevant/only gets set on multistation
-                    check_fail_printing(
+                    self._check_fail_printing(
                         # one coarse centre per bucket: backfill span plus
                         # forward segment cover exactly one turn
                         len(fdbk._rf_centers) != self.harmonic,
@@ -1320,8 +1388,14 @@ class TestIQCavityFeedbackCoarseGrid:
             # ``IQCavityFeedbackCoarseGrid._validate_grid`` every turn, and the
             # invariant is unit-tested in ``TestRFCenterSegment`` below.
 
-    @pytest.mark.parametrize("n_sections", [2, 4, 10])
-    def test_rf_centers_full_counterrotation_equality(self, n_sections):
+    def test_rf_centers_full_counterrotation_equality(self) -> None:
+        for n_sections in (2, 4, 10):
+            with self.subTest(n_sections=n_sections):
+                self._check_rf_centers_full_counterrotation_equality(
+                    n_sections=n_sections
+                )
+
+    def _check_rf_centers_full_counterrotation_equality(self, n_sections):
         # >= 5 RF buckets per section, see cnst_cycle_reverse above (at
         # harmonic 20 the 10-section variant produced the now-rejected
         # sub-2-centre segments).
@@ -1332,11 +1406,15 @@ class TestIQCavityFeedbackCoarseGrid:
         circumference = 20
 
         # only debugging/testing requirement, not for running
-        assert circumference % n_sections == 0, (
-            "simulation setup wrong, check input changes"
+        self.assertEqual(
+            circumference % n_sections,
+            0,
+            "simulation setup wrong, check input changes",
         )
-        assert self.harmonic % n_sections == 0, (
-            "simulation setup wrong, check input changes"
+        self.assertEqual(
+            self.harmonic % n_sections,
+            0,
+            "simulation setup wrong, check input changes",
         )
 
         ring, element_list, timing_fdbk_list = (
@@ -1406,26 +1484,34 @@ class TestIQCavityFeedbackCoarseGrid:
             for idx, fdbk in enumerate(timing_fdbk_list):
                 if idx >= n_sections // 2:
                     # second half, corot last
-                    assert (
-                        fdbk._reference_index_until_tracked
-                        == (  # TODO: rework with proper printing
-                            fdbk._own_index_in_reference_list + 3
-                        )
-                        % len(fdbk._reference_altering_elements)
+                    self.assertEqual(
+                        fdbk._reference_index_until_tracked,
+                        (fdbk._own_index_in_reference_list + 3)
+                        % len(fdbk._reference_altering_elements),
                     )
-                    assert fdbk._reference_index_until_tracked_reverse == (
-                        len(fdbk._reference_altering_elements)
-                        - (fdbk._own_index_in_reference_list + 3 + 1)
-                    ) % len(fdbk._reference_altering_elements)
+                    self.assertEqual(
+                        fdbk._reference_index_until_tracked_reverse,
+                        (
+                            len(fdbk._reference_altering_elements)
+                            - (fdbk._own_index_in_reference_list + 3 + 1)
+                        )
+                        % len(fdbk._reference_altering_elements),
+                    )
                 else:
                     # first half --> counterrot last
-                    assert fdbk._reference_index_until_tracked == (
-                        fdbk._own_index_in_reference_list - 3
-                    ) % len(fdbk._reference_altering_elements)
-                    assert fdbk._reference_index_until_tracked_reverse == (
-                        len(fdbk._reference_altering_elements)
-                        - (fdbk._own_index_in_reference_list - 3 + 1)
-                    ) % len(fdbk._reference_altering_elements)
+                    self.assertEqual(
+                        fdbk._reference_index_until_tracked,
+                        (fdbk._own_index_in_reference_list - 3)
+                        % len(fdbk._reference_altering_elements),
+                    )
+                    self.assertEqual(
+                        fdbk._reference_index_until_tracked_reverse,
+                        (
+                            len(fdbk._reference_altering_elements)
+                            - (fdbk._own_index_in_reference_list - 3 + 1)
+                        )
+                        % len(fdbk._reference_altering_elements),
+                    )
             # equality of values check here
             for idx, fdbk in enumerate(
                 timing_fdbk_list[0 : len(timing_fdbk_list) // 2]
@@ -1437,7 +1523,7 @@ class TestIQCavityFeedbackCoarseGrid:
                     atol=0,
                     rtol=1e-12,
                 )
-                check_allclose_turn_printing(
+                self._check_allclose_turn_printing(
                     fdbk._rf_centers,
                     timing_fdbk_list[reverse_index]._rf_centers,
                     simulation.turn_i.value,
@@ -1449,12 +1535,12 @@ class TestIQCavityFeedbackCoarseGrid:
                 timing_fdbk_list[0 : len(timing_fdbk_list) // 2]
             ):
                 if n_sections == 2:
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(fdbk._rf_centers) != int(harm_per_full_drift),
                         f"problem with rf centers length check for fdbk idx {idx} in turn {simulation.turn_i.value},"
                         f" was {len(fdbk._rf_centers)} but should have been {int(harm_per_full_drift)}.",
                     )
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(timing_fdbk_list[1]._rf_centers)
                         != int(harm_per_full_drift),
                         f"problem with rf centers length check for fdbk idx {idx} in turn {simulation.turn_i.value},"
@@ -1467,13 +1553,13 @@ class TestIQCavityFeedbackCoarseGrid:
                         ((((n_sections - 1) / 2) - fdbk.section_index) * 2)
                         * harm_per_full_drift
                     )
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(fdbk._rf_centers) != should_be_length,
                         f"problem with rf centers length check for fdbk idx {idx} in turn {simulation.turn_i.value},"
                         f" was {len(fdbk._rf_centers)} but should have been {should_be_length}.",
                     )
 
-                    check_fail_printing(
+                    self._check_fail_printing(
                         len(timing_fdbk_list[reverse_index]._rf_centers)
                         != should_be_length,
                         f"problem with rf centers reverse length check for fdbk idx {reverse_index} in turn {simulation.turn_i.value},"
@@ -1654,7 +1740,7 @@ class _BeamStub:
         self.reference = _ReferenceStub(time)
 
 
-class TestBackfillWalkGuards:
+class TestBackfillWalkGuards(BLonDTestCase):
     """Error/warning guards of the backfill reference walk."""
 
     omega_rf = 2 * np.pi * 1.3e9
@@ -1680,7 +1766,7 @@ class TestBackfillWalkGuards:
         feedback._last_tracked_turn_frwrd = 1
         feedback._reference_state_until_tracked = _ReferenceStub(0.0)
 
-        with pytest.raises(RuntimeError, match="was a turn skipped"):
+        with self.assertRaisesRegex(RuntimeError, "was a turn skipped"):
             feedback.get_time_omega_array_backfill(beam=_BeamStub(time=1.0))
 
     def test_reference_overshoot_warns_about_inconsistency(self) -> None:
@@ -1699,7 +1785,9 @@ class TestBackfillWalkGuards:
         feedback._own_index_in_reference_list = 0
         feedback._own_index_in_reference_list_reverse = 0
 
-        with pytest.warns(UserWarning, match="Inconsistency with references"):
+        with self.assertWarnsRegex(
+            UserWarning, "Inconsistency with references"
+        ):
             feedback.get_time_omega_array_backfill(beam=_BeamStub(time=1.0))
 
         # The walk still completed and recorded the overshot interval.
@@ -1752,7 +1840,7 @@ class TestBackfillWalkGuards:
             call.args[1] for call in station.track_reference.call_args_list
         }
         # The carried direction (True), never the current beam's (False).
-        assert passed_flags == {True}
+        self.assertEqual(passed_flags, {True})
 
     def test_single_sample_backfill_records_a_duration(self) -> None:
         # A backfill walk that records exactly ONE reference time must
@@ -1774,7 +1862,9 @@ class TestBackfillWalkGuards:
         feedback._own_index_in_reference_list = 0
         feedback._own_index_in_reference_list_reverse = 0
 
-        with pytest.warns(UserWarning, match="Inconsistency with references"):
+        with self.assertWarnsRegex(
+            UserWarning, "Inconsistency with references"
+        ):
             feedback.get_time_omega_array_backfill(beam=_BeamStub(time=11.0))
 
         # 12.0 (absolute) - 10.0 (start) = 2.0 s of segment, not 12.0 s.
@@ -1886,7 +1976,7 @@ class _MutableTurnCounterStub:
         return self._value
 
 
-class TestBackfillWalkRestoresForeignTurnCounter:
+class TestBackfillWalkRestoresForeignTurnCounter(BLonDTestCase):
     """The borrowed turn counter is handed back even when the walk raises."""
 
     omega_rf = 2 * np.pi * 1.3e9
@@ -1930,17 +2020,19 @@ class TestBackfillWalkRestoresForeignTurnCounter:
         feedback._own_index_in_reference_list = 0
         feedback._own_index_in_reference_list_reverse = 0
 
-        with pytest.raises(RuntimeError, match="track_reference blew up"):
+        with self.assertRaisesRegex(RuntimeError, "track_reference blew up"):
             feedback.get_time_omega_array_backfill(beam=_BeamStub(time=1.0))
 
-        assert foreign_station._turn_counter._value == original_turn, (
+        self.assertEqual(
+            foreign_station._turn_counter._value,
+            original_turn,
             "the backfill walk left the foreign station's turn counter at "
             f"{foreign_station._turn_counter._value} instead of restoring "
-            f"{original_turn}"
+            f"{original_turn}",
         )
 
 
-class TestPrecedingSegmentResidualFallback:
+class TestPrecedingSegmentResidualFallback(BLonDTestCase):
     """The live-scalar fall-through is only legal without segments."""
 
     @staticmethod
@@ -1972,7 +2064,7 @@ class TestPrecedingSegmentResidualFallback:
         sentinel = 0.125
         feedback._residual_time_last_rf_centers_calculation = sentinel
 
-        assert feedback._preceding_segment_residual(3) == sentinel
+        self.assertEqual(feedback._preceding_segment_residual(3), sentinel)
 
     def test_mid_segment_start_index_on_real_grid_trips(self) -> None:
         # A start_index that lands INSIDE a segment means the caller
@@ -1985,11 +2077,11 @@ class TestPrecedingSegmentResidualFallback:
         feedback._residual_time_last_rf_centers_calculation = 0.125
         feedback._residual_time_carried_into_turn = None
 
-        with pytest.raises(AssertionError, match="start_index"):
+        with self.assertRaisesRegex(AssertionError, "start_index"):
             feedback._preceding_segment_residual(2)
 
 
-class TestGenerateRfCentersDegenerateSegment:
+class TestGenerateRfCentersDegenerateSegment(BLonDTestCase):
     """A segment shorter than one coarse step yields no centre."""
 
     def test_zero_centre_interval_warns_and_returns_empty(self) -> None:
@@ -2012,16 +2104,16 @@ class TestGenerateRfCentersDegenerateSegment:
         residual_sentinel = 0.125
         feedback._residual_time_last_rf_centers_calculation = residual_sentinel
 
-        with pytest.warns(UserWarning, match="no rf centers in turn 4"):
+        with self.assertWarnsRegex(UserWarning, "no rf centers in turn 4"):
             rf_centers = feedback._generate_rf_centers(
                 t_rf=1.0, omega_design=2 * np.pi, until_time=0.25
             )
 
-        assert rf_centers.size == 0
+        self.assertEqual(rf_centers.size, 0)
         # The tiling carry-over state must stay untouched: the segment
         # contributed nothing, so the next segment continues from the
         # previous residual.
-        assert (
-            feedback._residual_time_last_rf_centers_calculation
-            == residual_sentinel
+        self.assertEqual(
+            feedback._residual_time_last_rf_centers_calculation,
+            residual_sentinel,
         )

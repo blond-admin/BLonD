@@ -1043,14 +1043,11 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         Multi-section carried wake holds under the fast ramp.
 
         On the transition-adjacent fast ramp the coarse grid is rebuilt each
-        turn from reverse segments across the *other* stations, each re-seeded
-        at its own past-station frequency. The multi-section frame correction
-        (``_track``) removes the resulting carried-envelope phase error
-        ``sum_k (omega_k - omega_0) T_seg,k`` before it seeds the forward
-        segment, so the carried wake matches the retuning convolution on every
-        turn for 2 and 4 sections. Without the correction the arrival time
-        drifted ~0.023 t_rf per turn (turn 4 reached ~29 % / ~57 % rel. error
-        for 2 / 4 sections); with it the error stays ~0.2 %.
+        turn from backfill segments across the *other* stations, each at the
+        design RF of its own ring segment. The convolution retunes its
+        resonance at the same segments, so the carried wakes match on every
+        turn for 2 and 4 sections, without a correction of the carried
+        envelope. The error stays below 0.006 % over the five turns.
         """
         for n_sections in (2, 4):
             with self.subTest(n_sections=n_sections):
@@ -1065,17 +1062,11 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         Sub-stepped carried wake holds under the fast ramp.
 
         A sub-stepped grid (n = 0.5) on the fast (transition-adjacent) ramp,
-        single section. Two former defects are fixed: (1) the stale
-        reverse-segment re-pass (the turn-0 reverse omega list was never
-        refreshed for a single section, so every turn re-ran the forward
-        grid at the frozen injection frequency, corrupting the demodulation
-        frame by -(turn+1) * 2 pi S per turn and stepping any attached
-        controller on garbage); (2) the sub-stepped demodulation frame is
-        now the tiling boundary gap (first-centre offset + carried
-        residual, a pure time immune to the float-bistable residual landing
-        flip) instead of the mod-2*pi grid-phase reconstruction. Carried
-        turns agree with the retuning convolution to ~0.1 % (previously
-        ~40 % with a per-kick-turn constant phase error).
+        single section. A single section replays no backfill segment on its
+        carried turns, and the frame of the sub-stepped grid is the gap
+        between two segments of the tiling (first-centre offset plus carried
+        residual), a pure time. The error against the retuning convolution
+        stays below 0.005 % over the five turns.
         """
         self._assert_multiturn_consistency(
             n_sections=1,
@@ -1089,13 +1080,10 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         The full combination holds: multi-section, fast ramp, sub-stepping.
 
         Two RF stations, the transition-adjacent fast ramp and a sub-stepped
-        grid (n = 0.5). Combines the multi-section frame correction
-        (``test_multiturn_fast_ramp_multisection``) with the sub-stepped
-        demodulation-frame fix (``test_multiturn_fast_ramp_substepped``,
-        whose tiling-gap formula also covers the multi-section
-        reverse-to-forward handover -- the former turn-0 section-1 sign
-        flip was the same demodulation-frame defect). Exercises the
-        backfill residual carry-over across segments of different
+        grid (n = 0.5). Combines the backfill segments of
+        ``test_multiturn_fast_ramp_multisection`` with the sub-stepped grid
+        of ``test_multiturn_fast_ramp_substepped``. Exercises the
+        backfill-to-forward handover and the backfill residual carry-over across segments of different
         frequency with actual beam-loading physics against the retuning
         convolution.
         """
@@ -1116,39 +1104,14 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         turns and fits the per-turn relative error against the turn number,
         skipping the turn 0/1 transient before the carried wake settles.
 
-        This is the regression guard for the registration-phase reference
-        fix (the phase is now ``RFCenterSegment.accumulated_phase``). While
-        that phase was
-        referenced to the CURRENT passage's carrier instead of the previous
-        one, a real secular drift existed here: the error rose essentially
-        linearly from ~0.14 % at turn 2 to 0.66788 % at turn 19, a slope of
-        +0.03184 pp/turn, and it saturated with section count (+0.04275 at
-        4 sections, +0.04690 at 8, +0.04853 at 16). Referencing the
-        increment to the previous passage's carrier removes it: the drift is
-        now NEGATIVE and the endpoint error is 30x smaller.
+        A phase error between the frequency the carried voltage rings at
+        and the one the convolution uses adds up over the passages: about
+        0.03 pp/turn for one second difference of the design-RF programme.
+        What remains is the discretisation, the same on one section
+        (0.00102 pp/turn, 0.0184 % at turn 19) as on two (0.00103 pp/turn,
+        0.0198 %).
 
-        Measured after the fix (deterministic, both sections agree):
-
-        ==========  ================  ==================
-        config      slope [pp/turn]   turn-19 error [%]
-        ==========  ================  ==================
-        2 sections  -0.00255          0.02149
-        1 section   -0.00225          0.02618
-        ==========  ================  ==================
-
-        The two-section number now sits at the single-section level, i.e.
-        what is left is the generic multi-turn residual and not a
-        registration artefact at all.
-
-        The gates are therefore tightened from the values the old drift
-        forced (slope < 0.05, endpoint < 1 %) to slope < 0.005 pp/turn and
-        endpoint < 0.05 %. Both are chosen to fail the old bug loudly --
-        by 6.4x on the slope and 13x on the endpoint -- while leaving
-        ordinary headroom above the measured behaviour: the slope gate
-        still admits a mildly positive drift (the measurement is negative,
-        so the useful bound is "not growing"), and the endpoint gate sits
-        2.3x above the measured 0.02149 % and comfortably above the
-        single-section 0.02618 % that bounds the residual from below.
+        The gates are slope < 0.005 pp/turn and endpoint < 0.05 %.
 
         Runtime note: this is the most expensive test in the module (three
         20-turn simulations, ~20 s total here); it uses a unique turn count and

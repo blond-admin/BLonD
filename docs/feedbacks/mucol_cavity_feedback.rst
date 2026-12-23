@@ -250,13 +250,11 @@ appear:
    * - segment frame
      - The phase reference of one reconstructed coarse-grid segment (below).
    * - kick frame
-     - The frame the station's applied kick lives in: the demodulation
-       frame rotated by ``exp(+i phi_acc)`` (the accumulated phase: the
-       forward segment's on the forward span, the phase accumulated up to
-       the cell on a backfill cell). The PI error is formed here, so the
-       loop regulates the applied voltage rather than a bookkeeping frame.
-       Exactly the demodulation frame without multi-section
-       acceleration.
+     - The frame the station's applied kick lives in: the design RF of
+       each ring segment plus the station phase ``phi_rf``. The beam
+       current is demodulated in the same frame, so it is also called
+       the *demodulation frame*. The PI error is formed here: the loop
+       regulates the applied voltage.
    * - actuator frame
      - The frame the commanded generator current acts in: the kick frame
        rotated by ``exp(+i phi_rf_loop)``. The PI error is taken here
@@ -391,12 +389,7 @@ Classes at a glance
     *following* segment's first cell, and is the tail the forward
     segment's beam current is binned against (and whose product with the
     carrier the frame guard checks); the ``omega`` and ``duration`` are
-    what the backfill-span replay walks, and ``accumulated_phase`` is the
-    grid-vs-carrier phase accumulated up to the segment's end (see
-    *Multi-section registration phase*). Two pure helpers compute that
-    phase: ``accumulated_phases`` at each backfill segment's end (what the
-    records store) and ``accumulated_phases_at_centers`` at each backfill
-    centre (from the records).
+    what the backfill-span replay walks.
     ``PerTurnGridSpan`` (below) is the per-turn span built out of those
     segments.
 
@@ -416,7 +409,7 @@ Classes at a glance
     only the controller and the setpoint -- the setpoint policy
     (constructor validation and the per-cavity IQ ``pi_setpoint``), the
     klystron power and the reflected current and power readouts (see
-    *Multi-section registration phase* for their frame), the per-step
+    *One cavity resonance* for their frame), the per-step
     generator-current update. (The fine-grid actuator clamp is the
     controller's ``limit``, called from ``_resolve_fine_grid_voltage``.) The
     compiled envelope scan and the per-cell stepping decision stay on the
@@ -572,19 +565,16 @@ Each turn the timing class runs:
    (``rf_centers``), sizes the coarse state and returns a frozen
    :class:`~blond.physics.feedbacks.rf_center_segment.PerTurnGridSpan`. It
    first calls ``_close_previous_turn_grid``, which captures the previous
-   turn's last centre, its end-of-turn residual
-   (``_residual_time_carried_into_turn``) and its forward segment
-   (``_forward_segment_carried_into_turn``) *before* clearing the segment
+   turn's last centre and its end-of-turn residual
+   (``_residual_time_carried_into_turn``) *before* clearing the segment
    list, and then generates this passage's segments: the feedback tracks a
    copy of the beam reference forward to the next RF station and, on later
    turns, re-derives the segments that elapsed since its last update
    (the backfill). Each segment carries the *design* RF frequency it
    was tracked with (at the local reference energy), so the coarse-step
    spacing follows the design RF period even under acceleration and with
-   several stations per ring, and stores the grid-vs-carrier phase
-   accumulated up to its end (``accumulated_phase``, continued from the
-   carried forward segment; the forward segment inherits the last
-   backfill value). ``reset_arrays`` is the last statement of this phase
+   several stations per ring. ``reset_arrays`` is the last statement of
+   this phase
    -- it can neither precede the grid generation it takes its size from,
    nor follow any ``circuit_track``.
 
@@ -622,54 +612,37 @@ Each turn the timing class runs:
    unchanged. A hand-built grid with no parent station (tests, direct
    ``circuit_track`` callers) keeps the ``__init__`` placeholder.
 
-4. ``_forward_accumulated_phase`` is set to the forward segment's
-   ``accumulated_phase`` ``phi_acc`` (``_segments[-1].accumulated_phase``)
-   -- the multi-section grid-vs-carrier phase the segment records of step
-   3 carry. Why that phase is referred to this station's *previous*
-   passage's forward-segment design frequency, and why it is exactly
-   ``+0.0`` for a single section, for an unaccelerated ring and on a
-   station's very first passage, is under *Multi-section registration
-   phase* below. ``_clock_phase_loop`` then runs the station's phase
-   loop, if there is one: it measures the centroid of the particles in
-   the profile window, stamps it with the forward cell the demodulation
-   bins the bunch into (``_readout_frame_cell``), samples the loop's
-   output over every controller sample of the grid and writes the offset
-   at the bunch's cell into the station's ``phi_rf_loop``. Without a loop
-   it only sets the readout cell to the first forward cell.
-   ``_update_frame_rotations`` then derives the three frame rotations
+4. ``_clock_phase_loop`` runs the station's phase loop, if there is one:
+   it measures the centroid of the particles in the profile window,
+   stamps it with the forward cell the demodulation bins the bunch into
+   (``_readout_frame_cell``; the first forward cell when no particle is
+   inside the window), samples the loop's output over every controller
+   sample of the grid and writes the offset at the bunch's cell into the
+   station's ``phi_rf_loop``. Without a loop it only sets the readout
+   cell to the first forward cell.
+   ``_update_frame_rotations`` then derives the two frame rotations
    every later cell update reads:
 
-   * the *generator* frame rotation ``exp(-i (phi_rf_loop + phi_acc))``,
-     which rotates the design-anchored generator component into the
-     demodulation frame when the sum is composed;
-   * the *kick* frame rotation ``exp(+i phi_acc)``, in which the PI error
-     is formed;
-   * the *actuator* (PI-error) rotation ``exp(+i phi_rf_loop)`` -- the
-     station clock -- which takes that error into the frame the commanded
-     generator current acts in. ``phi_acc`` cancels between the first two
-     rotations, which is why this third one carries the station clock
-     alone.
+   * the *generator* frame rotation ``exp(-i phi_rf_loop)``, which
+     rotates the design-anchored generator component into the kick frame
+     when the sum is composed;
+   * the *actuator* (PI-error) rotation ``exp(+i phi_rf_loop)``, which
+     takes the PI error into the frame the commanded generator current
+     acts in.
 
-   All three exist twice: as passage scalars with the forward segment's
-   ``phi_acc`` and the station's ``phi_rf_loop``, which the forward span
-   and the fine grid use, and as one value per cell
-   (``_cell_generator_frame_rotations``, ``_cell_kick_frame_rotations``,
-   ``_cell_pi_error_frame_rotations``) with the phase accumulated up to
-   that cell in place of ``phi_acc`` and the phase-loop offset in force at
-   that cell (see *Multi-section registration phase*);
-   ``_frame_rotations_of_cell`` / ``_frame_rotations_of_cells`` hand each
-   cell its own. The first two are exactly ``1 + 0j`` without a
-   phase-loop offset and without multi-section acceleration, on every
-   cell; the third is exactly ``1 + 0j`` whenever ``phi_rf_loop`` is
-   zero, independently of ``phi_acc``. Those paths therefore stay
-   bit-identical.
+   Both exist twice: as passage scalars with the station's
+   ``phi_rf_loop``, which the fine grid uses, and as one value per cell
+   (``_cell_generator_frame_rotations``,
+   ``_cell_pi_error_frame_rotations``) with the phase-loop offset in
+   force at that cell. Both are exactly ``1 + 0j`` without a phase-loop
+   offset, with or without a ramp.
 
 5. ``_replay_backfill_span`` -- re-walks this passage's backfill segments
    with ``no_beam=True``, one ``circuit_track`` per backfill segment at
    that segment's own ``omega``, so that the envelope carries the
    already-elapsed interval forward. A passage that generated no backfill
    segments skips the replay entirely. It runs after step 4 because its
-   cell updates compose the sum, and form the PI error, with the
+   cell updates compose the sum, and rotate the PI error, with the
    per-cell backfill rotations of step 4.
 
 6. *Test variant only.* The production class goes straight on to step 7.
@@ -694,13 +667,13 @@ Each turn the timing class runs:
    convert the beam profile into the complex IQ beam-current envelope at
    the *design* carrier (factor-2 single-sideband demodulation), rotate it
    by the demodulation frame and by the constant
-   ``carrier_phase_offset = -(phi_rf + _forward_accumulated_phase)``, and
+   ``carrier_phase_offset = -phi_rf``, and
    re-bin the fine-grid charge onto the coarse cells charge-conservingly.
    That constant is the *full* station phase ``phi_rf = phi_rf_design +
-   phi_rf_loop`` plus the accumulated phase, not the latter alone:
-   dropping ``phi_rf_design`` would rotate the beam-induced voltage by
-   ``-phi_rf_design``, and at the ordinary above-transition
-   ``phi_rf_design = pi`` that inverts the beam loading outright. The
+   phi_rf_loop``: dropping ``phi_rf_design`` would rotate the
+   beam-induced voltage by ``-phi_rf_design``, and at the ordinary
+   above-transition ``phi_rf_design = pi`` that inverts the beam loading
+   outright. The
    frame itself is *stated*: the call passes
    ``demodulation_phase=pi``, the one value the convention admits, and
    hands the span's ``residual_from_backfill_span`` (step 3) over as
@@ -747,18 +720,15 @@ Each turn the timing class runs:
    ``_resolve_fine_grid_voltage`` (initial condition, generator-current
    interpolation and the fine solve described below).
 
-8. ``_write_station_readout(accumulated_phase=...)`` -- converts the
+8. ``_write_station_readout()`` -- converts the
    fine-grid antenna voltage into ``relative_voltage_correction`` (divided
    by the station voltage) and ``phase_correction`` (``alpha_sum -
-   angle(station voltage) + accumulated_phase``: the fine-grid phase
-   referenced to the station setpoint's phase, not to a mean over the
-   coarse grid, plus the very same ``_forward_accumulated_phase`` the
-   demodulation subtracted). Per component
-   that closes two different chains: the beam component gets back
-   exactly the total its demodulation subtracted (the
-   demodulation/readout closure, byte-for-byte as before the envelope
-   split), while the generator component -- composed into the sum with
-   ``exp(-i (phi_rf_loop + phi_acc))`` -- nets to its design-clock
+   angle(station voltage)``: the fine-grid phase referenced to the
+   station setpoint's phase, not to a mean over the coarse grid). The
+   station adds ``phi_rf`` back to this phase, which is what the
+   demodulation subtracted from the beam component; the generator
+   component -- composed into the sum with ``exp(-i phi_rf_loop)`` --
+   nets to its design-clock
    phase. A driven, beam-free cavity on its setpoint therefore reads
    out ``phase_correction == 0`` exactly: at zero intensity the
    feedback is *guaranteed* phase-neutral, whatever the ramp and the
@@ -787,17 +757,15 @@ component ``antenna_voltage_gen_coarse_grid`` is driven by ``I_gen``
 alone and is natively anchored to the piecewise *design* clock: the
 klystron drive follows the design frequency, whose per-segment values
 the coarse grid already samples, so injecting a constant current per
-segment is exactly right and the component carries neither the
-station clock nor the accumulated phase (``initial_voltage`` and the
+segment is exactly right and the component does not carry the station
+clock (``initial_voltage`` and the
 pre-fill seed this component -- they model a generator-established
 field). The public ``antenna_voltage_coarse_grid`` remains the
 DEMODULATION-FRAME SUM, composed per cell as
-``V_beam + V_gen * exp(-i (phi_rf_loop + phi_acc))``, with ``phi_acc``
-the forward segment's on the forward span and the phase accumulated up to
-the cell on a backfill cell, and ``phi_rf_loop`` the phase-loop offset in
+``V_beam + V_gen * exp(-i phi_rf_loop)``, with the phase-loop offset in
 force at the cell (step 4 of *Signal path of one turn*) -- a rotation
-that is exactly ``1 + 0j`` without a phase-loop offset and without
-multi-section acceleration.
+that is exactly ``1 + 0j`` without a phase-loop offset, with or without
+a ramp.
 
 With nothing driving the generator -- no controller, zero
 ``generator_current_bias`` and neither a carried generator current nor a
@@ -892,16 +860,16 @@ Optional generator-current control
 
 With a ``controller`` attached, each coarse step forms the error in the
 KICK frame,
-``V_set - V_ant[n] * exp(+i phi_acc[n])`` -- the envelope of the kick
-the station actually applies against ``phi_rf``, so the loop regulates
-the applied voltage rather than a bookkeeping frame -- and then rotates
+``V_set - V_ant[n]`` -- ``V_ant`` is the envelope of the kick the station
+applies against ``phi_rf``, so the loop regulates the applied voltage --
+and then rotates
 that error into the ACTUATOR frame by ``exp(+i phi_rf_loop)`` before
 handing it to the controller: the controller drives the design-anchored
 generator component, so ``d(V_kick)/d(I_gen)`` carries
 ``exp(-i phi_rf_loop)``, and rotating the error back cancels it and
 keeps the open-loop gain real instead of turning it with the station
-clock. All three rotations are exactly unity without a phase-loop
-offset and without multi-section acceleration, and the pure-Python path
+clock. Both rotations are exactly unity without a phase-loop
+offset, and the pure-Python path
 and the numba kernel form them identically. The controller then produces
 ``I_gen[n]``, which drives the next step; without one, the generator
 current stays at the constant feedforward value
@@ -911,14 +879,10 @@ continuously, and a loop confined to the forward passage would be
 open-loop for ``(N - 1) / N`` of every turn on an ``N``-section ring,
 merely holding the current the forward pass last commanded (a 6 % duty
 cycle on 16-section RCS1). The error on a backfill cell is formed with that
-cell's own rotations, set before the backfill replay: ``phi_acc[n]`` is the
-phase accumulated up to the cell (step 4 of *Signal path of one turn*), not
-the passage's final phase. With the final phase there, as until 2026-09-11,
-the beam-induced part of the carried voltage is rotated by the phase still
-to accumulate, and the regulated kick-frame voltage jumps by one passage's
-increment where the previous passage's forward span hands over to this
-backfill span (0.14 and 0.21 rad at two and four sections on the fast test
-ramp, a one-off measurement; the continuity is pinned by
+cell's own rotations, set before the backfill replay (step 4 of *Signal
+path of one turn*). The regulated voltage is continuous from one
+passage's forward span into the next passage's backfill span and across
+every segment boundary, up to the cavity decay (pinned by
 ``TestKickFrameVoltageIsContinuousAcrossBackfill``). ``reset_arrays``
 seeds the backfill span of the generator grid with the *last commanded*
 current
@@ -1087,7 +1051,7 @@ them is supported here -- and a third knob is a phase, not a frequency:
       absolute readout phase of a beam-loaded, undriven cavity is
       continuous across a step
       (``TestPhaseStepKeepsTheBeamInducedFieldInPlace``);
-    * the offset is the *station clock* the three frame rotations
+    * the offset is the *station clock* the two frame rotations
       compose with -- per cell, the PI-error rotation included -- so the
       design-anchored generator field walks off the actual RF by MINUS
       the step: a beam-free, matched-bias cavity reads out
@@ -1122,81 +1086,49 @@ step from the bucket, ``omega_c * dT = 2 pi n``, which is an odd multiple
 of ``pi`` only there, so ``n = 0.25`` or ``0.9`` is rejected by
 ``_assert_demodulation_frame_aligned`` (see *Known limitations*).
 
-Multi-section registration phase
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+One cavity resonance
+~~~~~~~~~~~~~~~~~~~~
 
-A ring with several RF stations builds each passage's grid piecewise:
-the backfill segments reconstruct the interval since *this station's
-previous passage*, every segment ``k``
-spanning ``T_seg,k`` at the past station's design frequency ``omega_k``,
-while the envelope carried across that interval was demodulated against
-a single carrier -- the one in force when the interval STARTED, i.e. the
-forward-segment design frequency ``omega_prev`` of the previous passage.
-The grid therefore accumulates ``sum_k omega_k T_seg,k`` where the
-carried envelope's frame accumulated ``omega_prev T_total``, and over
-backfill segment ``k`` the two part by
+A cavity has one resonance, so the beam- and the generator-driven part of
+its voltage ring at the same frequency: the design RF ``omega_k`` of the
+ring segment ``k`` the beam is in, plus the constant detuning
+``delta_omega_cavity_resonance``. The backfill segments of a passage
+reconstruct the interval since the station's previous passage, each with
+its own ``omega_k`` and duration ``T_k``, so over that interval both
+components advance by the phase
 
-   ``(omega_prev - omega_k) T_seg,k``.
+   ``sum_k (omega_k + delta_omega_cavity_resonance) T_k``.
 
-Every segment record stores the running sum of those differences up to
-its end, continued from the forward segment the previous passage ended
-on, as ``RFCenterSegment.accumulated_phase`` (``phi_acc``); the forward
-segment of a passage inherits the value of its last backfill segment.
-That forward value is the phase of the demodulation, the readout, the
-forward span and the fine grid. The backfill span replays an interval
-over which the phase is still accumulating, so a backfill cell takes the
-phase accumulated up to its own centre instead: a centre at
-segment-local time ``c`` of backfill segment ``k`` gets
-``phi_start,k + (omega_prev - omega_k) c``, with ``phi_start,0`` the
-carried forward segment's phase and ``phi_start,k`` the stored phase of
-segment ``k - 1`` (``accumulated_phases_at_centers`` in
-``rf_center_segment.py``, read off the grid by
-``RFCenterGridMixin._backfill_center_phases``). The phase is a pure
-bookkeeping mismatch -- identically zero for a single section, which is why
-single-section rings need no correction at all, and zero on a station's
-first passage, which has no previous carrier. The reference is the
-previous passage's carrier and not the current one because the quantity
-being corrected is an envelope that already exists: it was demodulated
-before the interval, and nothing that happened during the interval can
-retroactively change the frame it was written in. It is
-*separate* from the cavity resonance detuning ``delta_omega_cavity_resonance``, whose
-physical precession the coarse recursion already applies on every step.
-The phase is carried as an explicit *carrier* phase
-(``_forward_accumulated_phase``): subtracted at demodulation
-(``carrier_phase_offset``) and added back at readout
-(``phase_correction``). It is deliberately *not* applied as a rotation of
-the antenna-voltage state -- that would also rotate the generator-driven
-field, which carries no registration error, turning a phase error into an
-amplitude drift. See ``accumulated_phases`` in ``rf_center_segment.py``
-and ``RFCenterGridMixin._backfill_accumulated_phases`` for the
-implementation. Until 2026-09-11 the feedback kept this phase as a
-separate running total with its own copy of the previous carrier;
-storing it on the segment records removed that parallel bookkeeping
-without changing any result. The per-centre phases of the backfill cells
-date from the same day and did change results: before, every backfill
-cell was composed and regulated with the forward segment's phase (see
-*Optional generator-current control*).
+The coarse envelope is written against the design RF of each segment.
+The ``omega_k`` part of that phase is therefore in the grid itself, the
+detuning part is the per-step phase of the cavity propagator, and no
+further phase is needed between two passages: the beam current is
+demodulated at ``-phi_rf`` and the readout hands the envelope's own phase
+to the station.
 
-The reference-choice regression uses a curved frequency programme; see
-``test_phase_refers_to_the_previous_carrier``. The historical diagnostics
-and retired approaches are recorded in :doc:`mucol_feedback_history`.
+A segment has one frequency. An element that changes the design energy
+along its length, :class:`~blond.physics.drifts.DriftSubstepped`, counts
+as one segment at the frequency it ends on, so within it the design RF is
+not resolved. ``MultiPassResonatorSolver(retune_to_rf=True)`` follows the
+same segments with the same rule.
 
-The source-split coarse state lets the accumulated phase affect only the
-beam-sourced
-component. The generator component remains design-anchored, and the PI
-regulates their kick-frame sum. The equilibrium checks are
-``TestDrivenSteadyStateFastRamp`` and
-``TestDrivenFeedbackIsPhaseNeutralWithoutBeam``.
+Two tests check this on a ramp, for two sections with one beam and four
+sections with two counter-rotating beams. ``TestBeamVoltageMatchesLabFrameSum``
+compares the applied beam-induced voltage with a sum over all deposits
+whose phase ``sum_k omega_k T_k`` is computed from the energy programme
+alone, on a curved ramp and with detuning.
+``TestGeneratorEnergyBalanceOnAMultiSectionRamp`` closes the generator
+energy balance ``int (P_for - P_refl) dt = dU + E_beam`` of every
+passage. The equilibrium checks are ``TestDrivenSteadyStateFastRamp`` and
+``TestDrivenFeedbackIsPhaseNeutralWithoutBeam``. The development of this
+model is recorded in :doc:`mucol_feedback_history`.
 
 One reading rule follows for driven runs: ``antenna_voltage_coarse_grid``
-is the demodulation-frame sum, so under an accumulated phase (or a
-phase-loop offset) its *generator-sourced* part appears rotated by minus
-that phase. A
+is the kick-frame sum, so under a phase-loop offset its
+*generator-sourced* part appears rotated by minus that offset. A
 beam-free driven run is therefore a pure rotation at constant ``|V|``,
 but a run with beam loading is not -- the beam component carries no such
-rotation, so the magnitude moves too. Either way a naive complex
-comparison against the setpoint is the wrong check; compare in the kick
-frame, as the PI does.
+rotation, so the magnitude moves too.
 
 A related frame rule applies to the reflected current
 ``V_ant / ((R/Q) Q_L) - r_gen I_gen``: the design-frame generator current
@@ -1206,10 +1138,9 @@ that by default -- per cell for this passage's coarse-grid antenna voltage
 (the default argument, or that very array), with the passage's rotation
 for any other antenna voltage -- and
 ``FullTurnCavityObservation.reflected_current_coarse`` records that
-default. With the passage's rotation on a backfill cell a driven,
-beam-free cavity would appear to reflect
-``|2 exp(i delta) - 1|^2 ~ 1 + 2 delta^2`` of its forward power, ``delta``
-being the phase still to accumulate there.
+default. With the passage's rotation on a cell before a phase-loop step
+``delta`` a driven, beam-free cavity would appear to reflect
+``|2 exp(i delta) - 1|^2 ~ 1 + 2 delta^2`` of its forward power.
 
 The long-horizon carried-wake comparison is covered by
 ``test_multiturn_secular_drift_long_horizon``. Its assertions state the
@@ -1396,16 +1327,6 @@ options, not to every use of the model:
 Known limitations
 -----------------
 
-* Under a ramp, the beam-sourced component of the coarse envelope rings
-  at the station's design RF of its most recent passage, frozen until the
-  next, while the generator-sourced component follows the design RF of
-  every segment. The two resonance histories differ, and the generator
-  energy balance ``int (P_for - P_refl) dt = dU + E_beam`` is open by
-  1.0--2.7 % per passage with a backfill span (2 and 4 sections, an
-  RCS1-like ramp, 1 us PI; exact without backfill and without a ramp).
-  The beam-induced voltage itself is reproduced to ~1e-5 against an
-  independent reference. Treat generator power from a ramped run with
-  that margin.
 * With a sub-stepped grid (``n_rf_periods_per_coarse_grid = 0.5``) the
   coarse cell a fine bin is binned into depends on whether ``np.arange``
   puts the last centre on the segment end: in that float-rounding case
@@ -1528,20 +1449,14 @@ Known limitations
   neither a preset offset nor one written during the run (e.g. by a beam
   feedback of :mod:`blond.physics.feedbacks.beam_feedback`) is tracked.
   Phase regulation goes through the per-station ``phi_rf_loop`` instead.
-* A bounded multi-turn residual remains on the undriven multi-section
-  fast ramp. The per-turn error against the convolution is *negative*
-  (converging toward flat, not accumulating) at every section count, and
-  its endpoint after 20 turns grows only weakly with that count:
-  ``0.02149``, ``0.02816``, ``0.03621`` and ``0.04169 %`` at 2, 4, 8 and
-  16 sections -- one-off measurements, of which only the two-section and
-  single-section figures are regression-guarded (by
-  ``test_multiturn_secular_drift_long_horizon``, gates slope
-  ``< 0.005`` pp/turn and endpoint ``< 0.05 %``). At two sections the
-  endpoint already sits *below* the single-section control, so what is
-  left is the generic multi-turn discretisation residual, with no
-  registration artefact to attribute it to. The secular drift this
-  replaced, and the reference fix that removed it, are described under
-  *Multi-section registration phase*.
+* A small multi-turn residual remains on the undriven fast ramp. The
+  error against the convolution after 20 turns is ``0.0184``,
+  ``0.0198``, ``0.0205``, ``0.0208`` and ``0.0210 %`` at 1, 2, 4, 8 and 16
+  sections and grows by ``0.0010`` pp/turn at every count, a single
+  section included: it is the discretisation of the two models, not an
+  effect of the sections. ``test_multiturn_secular_drift_long_horizon``
+  guards the two-section figure (slope ``< 0.005`` pp/turn, endpoint
+  ``< 0.05 %``); the others are one-off measurements.
 * Two counter-rotating beams passing a station *simultaneously* (station at
   a meeting azimuth) are refused rather than integrated; see
   *Counter-rotating beams* above for the guard and the workaround.

@@ -100,6 +100,9 @@ def _tracked(n_slices=N_SLICES):
             reinsertion=True,
         ),
     )
+    # The bunch is matched about dt = 0; the profile window covers the
+    # second RF period.
+    beam._dt.array_local += t_rf
     simulation.run_simulation((beam,), n_turns=N_TURNS, show_progressbar=False)
     return feedback, rf_station, profile
 
@@ -113,12 +116,15 @@ class TestZeroParentVoltageGuard(BLonDTestCase):
 
         # Same readout, but with the parent station reporting no voltage.
         feedback.get_voltage_from_parent_rf_station = lambda: 0.0
-        feedback._write_station_readout(0.0)
+        feedback._write_station_readout()
 
         correction = copy_to_cpu(
             np.asarray(feedback.relative_voltage_correction)
         )
         self.assertTrue(np.all(np.isfinite(correction)))
+        self.assertTrue(
+            np.any(copy_to_cpu(feedback.antenna_voltage_fine_grid) != 0.0)
+        )
         np.testing.assert_array_equal(correction, np.zeros_like(correction))
 
     def test_non_zero_voltage_still_divides(self):
@@ -126,18 +132,16 @@ class TestZeroParentVoltageGuard(BLonDTestCase):
         feedback, station, _ = _tracked()
         voltage = float(station.get_main_harmonic_voltage())
 
-        feedback._write_station_readout(0.0)
+        feedback._write_station_readout()
         guarded = copy_to_cpu(
             np.asarray(feedback.relative_voltage_correction)
         ).copy()
 
-        # Re-run the readout and undo the division by hand: the guarded path
-        # must reproduce raw / V exactly, i.e. it is a pure pass-through.
-        feedback._write_station_readout(0.0)
-        again = copy_to_cpu(np.asarray(feedback.relative_voltage_correction))
-        np.testing.assert_allclose(again, guarded, rtol=1e-15)
-        self.assertTrue(np.any(guarded != 0.0))
         self.assertGreater(voltage, 0.0)
+        magnitude = np.abs(copy_to_cpu(feedback.antenna_voltage_fine_grid))
+        np.testing.assert_allclose(guarded, magnitude / voltage, rtol=1e-14)
+        # The bunch is in the window, so the correction is not a constant.
+        self.assertGreater(np.ptp(guarded), 1e-4)
 
 
 class TestMultipleFeedbackGridWarning(BLonDTestCase):
@@ -302,8 +306,16 @@ class TestReadoutPhaseReference(BLonDTestCase):
     """
 
     def _phase_of_the_fine_grid(self, feedback):
-        """Per-bin phase of the fine-grid envelope [rad]."""
-        return np.angle(copy_to_cpu(feedback.antenna_voltage_fine_grid))
+        """
+        Per-bin phase of the fine-grid envelope [rad].
+
+        The beam loading of the bunch in the window makes it differ from
+        bin to bin; a phase that is zero everywhere would hide a readout
+        that never looks at the envelope.
+        """
+        phase = np.angle(copy_to_cpu(feedback.antenna_voltage_fine_grid))
+        self.assertGreater(np.ptp(phase), 1e-3)
+        return phase
 
     def test_a_negative_voltage_is_referenced_to_exactly_pi(self):
         feedback, _, _ = _tracked()
@@ -318,7 +330,7 @@ class TestReadoutPhaseReference(BLonDTestCase):
                 feedback.antenna_voltage_coarse_grid = np.zeros(
                     n_coarse_cells, dtype=np.complex128
                 )
-                feedback._write_station_readout(0.0)
+                feedback._write_station_readout()
 
                 np.testing.assert_array_equal(
                     copy_to_cpu(np.asarray(feedback.phase_correction)),
@@ -328,7 +340,7 @@ class TestReadoutPhaseReference(BLonDTestCase):
     def test_a_positive_voltage_is_referenced_to_zero(self):
         feedback, _, _ = _tracked()
 
-        feedback._write_station_readout(0.0)
+        feedback._write_station_readout()
 
         np.testing.assert_array_equal(
             copy_to_cpu(np.asarray(feedback.phase_correction)),

@@ -336,10 +336,9 @@ class TestPIErrorFrame(BLonDTestCase):
     """The PI error must reach the controller in the GENERATOR frame.
 
     The composed coarse voltage is
-    ``V = V_beam + V_gen * exp(-i (phi_rf_loop + phi_acc))`` and the error
-    is read out in the kick frame, ``e_kick = setpoint - V * exp(+i
-    phi_acc)``. The controller's output is a generator current, which
-    drives ``V_gen`` in the design frame, so ``dV_kick / dI_gen`` carries
+    ``V = V_beam + V_gen * exp(-i phi_rf_loop)`` and the error is formed on
+    the applied kick, ``e_kick = setpoint - V``. The controller's output is
+    a generator current, which drives ``V_gen`` in the design frame, so ``dV_kick / dI_gen`` carries
     ``exp(-i phi_rf_loop)``.  Handing ``e_kick`` straight to the controller
     therefore multiplies the open-loop gain by that rotation, which inverts
     the proportional path past a phase-loop offset of ``pi / 2``.  The error
@@ -348,7 +347,7 @@ class TestPIErrorFrame(BLonDTestCase):
 
     omega_rf = 2.0 * np.pi * 1.3e9
 
-    def _feedback(self, phi_rf_loop: float, accumulated_phase: float):
+    def _feedback(self, phi_rf_loop: float):
         """
         A feedback wired for a single ``_update_generator_current`` call.
 
@@ -356,8 +355,6 @@ class TestPIErrorFrame(BLonDTestCase):
         ----------
         phi_rf_loop
             Phase-loop offset of the station, the station clock [rad].
-        accumulated_phase
-            Forward segment's accumulated phase of this passage [rad].
 
         Returns
         -------
@@ -399,7 +396,6 @@ class TestPIErrorFrame(BLonDTestCase):
         )
         self._phi_rf_design_patch.start()
         self.addCleanup(self._phi_rf_design_patch.stop)
-        feedback._forward_accumulated_phase = accumulated_phase
         feedback._update_frame_rotations()
         feedback._omega_input_for_pi = self.omega_rf
         feedback._voltage_setpoint = 0.0 + 0.0j
@@ -421,11 +417,11 @@ class TestPIErrorFrame(BLonDTestCase):
     def test_error_is_rotated_into_the_generator_frame(self):
         """The error carries ``exp(+i phi_rf_loop)``, cancelling the gain."""
         phi_rf_loop = 0.9
-        feedback, recorded = self._feedback(phi_rf_loop, 0.0)
+        feedback, recorded = self._feedback(phi_rf_loop)
         feedback._update_generator_current(
             omega_times_dt=2.0 * np.pi, coarse_grid_index_to_update=0
         )
-        # setpoint 0, V = 1 (+0j), phi_acc 0 -> e_kick = -1.  In the
+        # setpoint 0, V = 1 (+0j) -> e_kick = -1.  In the
         # generator frame that is -exp(+i phi_rf_loop).
         expected = -np.exp(1j * phi_rf_loop)
         self.assertAlmostEqual(recorded[0].real, expected.real, places=12)
@@ -433,7 +429,7 @@ class TestPIErrorFrame(BLonDTestCase):
 
     def test_no_offset_leaves_the_error_untouched(self):
         """Without a phase-loop offset the rotation is exactly unity."""
-        feedback, recorded = self._feedback(0.0, 0.0)
+        feedback, recorded = self._feedback(0.0)
         feedback._update_generator_current(
             omega_times_dt=2.0 * np.pi, coarse_grid_index_to_update=0
         )

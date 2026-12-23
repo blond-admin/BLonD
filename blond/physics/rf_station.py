@@ -1177,7 +1177,7 @@ class RFStationBaseClass(RFManipulationBaseClass, AltersReference, ABC):
             )
 
         # Direction-signed charge, matching the tracking kick
-        # (signed_charge_with_direction, cavities.py kicks): a
+        # (signed_charge_with_direction, this module's kicks): a
         # counter-rotating mu- beam is accelerated as if effective +1, so its
         # analytic phi_s must use the same effective charge to mirror the
         # co-rotating mu+ beam. Equals the raw charge for co-rotating beams.

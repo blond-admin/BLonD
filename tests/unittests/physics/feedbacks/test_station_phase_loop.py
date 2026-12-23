@@ -512,12 +512,32 @@ class TestIntegral(BLonDTestCase):
         self.assertEqual(loop.integral_gain_at(9), 1.0)
 
     def test_every_passage_leaves_its_sum_in_the_record(self):
-        loop = self._loop(gain=0.3)
-        for cell in range(3):
-            loop.measure(
-                self.REFERENCE, time=float(cell), cell=cell, applied=0
-            )
-        self.assertEqual(len(loop.record.integrals), len(loop.record.errors))
+        """The sum so far, one entry per passage, also when it stands still.
+
+        The second passage has no error and must repeat the first sum; a
+        loop without an integral gain records zeros, so that the lists of
+        the record stay aligned.
+        """
+        errors = (0.2, 0.0, -0.1)
+        for integral_gain, sums in (
+            (0.25, [0.05, 0.05, 0.025]),
+            (0.0, [0.0, 0.0, 0.0]),
+        ):
+            with self.subTest(integral_gain=integral_gain):
+                loop = self._loop(gain=0.3, integral_gain=integral_gain)
+                for cell, error in enumerate(errors):
+                    loop.measure(
+                        self.REFERENCE + error,
+                        time=float(cell),
+                        cell=cell,
+                        applied=0.0,
+                    )
+                np.testing.assert_allclose(
+                    loop.record.errors, errors, atol=1e-15
+                )
+                np.testing.assert_allclose(
+                    loop.record.integrals, sums, atol=1e-15
+                )
 
     def _settle(self, loop, static_error, n_passages=400):
         """Close the loop on a bunch that follows the RF phase.

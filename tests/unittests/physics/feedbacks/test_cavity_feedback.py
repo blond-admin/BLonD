@@ -15,7 +15,6 @@ import warnings
 from unittest.mock import Mock
 
 import numpy as np
-import pytest
 
 from blond import (
     Beam,
@@ -49,10 +48,6 @@ INITIAL_ANTENNA_VOLTAGE = 30.0e6
 # (beta ~ 1); the multi-harmonic tests below only place profile windows
 # and particles with it, which tolerates the ~1e-6 beta error.
 T_RF = CIRCUMFERENCE / 299792458.0 / HARMONIC
-
-
-class TestIQCavityFeedbackObservationClass(BLonDTestCase):
-    pass
 
 
 def _is_neutral_readout(feedback: IQCavityFeedbackCoarseGrid) -> bool:
@@ -118,7 +113,7 @@ class _MultiHarmonicStationStub:
         self.delta_phi_rf = None
 
 
-class TestConstructorHarmonicIndexValidation:
+class TestConstructorHarmonicIndexValidation(BLonDTestCase):
     """
     ``harmonic_index`` handling at feedback construction.
 
@@ -129,7 +124,7 @@ class TestConstructorHarmonicIndexValidation:
     """
 
     def test_fractional_harmonic_index_raises(self) -> None:
-        with pytest.raises(ValueError, match="1.5"):
+        with self.assertRaisesRegex(ValueError, "1.5"):
             _make_bare_feedback(harmonic_index=1.5)
 
     def test_integral_float_harmonic_index_is_accepted_silently(
@@ -138,21 +133,21 @@ class TestConstructorHarmonicIndexValidation:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             feedback = _make_bare_feedback(harmonic_index=1.0)
-        assert feedback.harmonic_index == 1
-        assert type(feedback.harmonic_index) is int
+        self.assertEqual(feedback.harmonic_index, 1)
+        self.assertIs(type(feedback.harmonic_index), int)
 
     def test_numpy_integer_harmonic_index_is_accepted(self) -> None:
         # np.int64 indexes per-harmonic arrays fine, but is not an
         # ``int``; the coercion must not reject it.
         feedback = _make_bare_feedback(harmonic_index=np.int64(1))
-        assert feedback.harmonic_index == 1
+        self.assertEqual(feedback.harmonic_index, 1)
 
     def test_non_numeric_harmonic_index_raises(self) -> None:
-        with pytest.raises(TypeError):
+        with self.assertRaises(TypeError):
             _make_bare_feedback(harmonic_index="1")
 
 
-class TestMultiHarmonicParentResolution:
+class TestMultiHarmonicParentResolution(BLonDTestCase):
     """RF-parameter accessors on a multi-harmonic parent station."""
 
     def _feedback_with_stub_parent(self) -> IQCavityFeedbackCoarseGrid:
@@ -167,14 +162,14 @@ class TestMultiHarmonicParentResolution:
     def test_harmonic_indexes_the_per_harmonic_array(self) -> None:
         feedback = self._feedback_with_stub_parent()
 
-        assert feedback.harmonic == 7.0
+        self.assertEqual(feedback.harmonic, 7.0)
 
     def test_resolve_main_harmonic_indexes_the_value(self) -> None:
         # omega_rf goes through _resolve_main_harmonic, which must pick
         # the tracked harmonic out of the per-harmonic array.
         feedback = self._feedback_with_stub_parent()
 
-        assert feedback.omega_rf == 2.2e9
+        self.assertEqual(feedback.omega_rf, 2.2e9)
 
 
 def _make_two_harmonic_station(
@@ -285,7 +280,7 @@ def _make_full_run_feedback(
     return IQCavityFeedbackCoarseGrid(**params)
 
 
-class TestDegenerateMultiHarmonicMatchesSingleHarmonic:
+class TestDegenerateMultiHarmonicMatchesSingleHarmonic(BLonDTestCase):
     """
     The physics anchor of the multi-harmonic-station support.
 
@@ -318,7 +313,8 @@ class TestDegenerateMultiHarmonicMatchesSingleHarmonic:
         return feedback, beam
 
     @classmethod
-    def setup_class(cls) -> None:
+    def setUpClass(cls) -> None:
+        super().setUpClass()
         cls.shc_feedback, cls.shc_beam = cls._run(multi_harmonic=False)
         cls.mhc_feedback, cls.mhc_beam = cls._run(multi_harmonic=True)
 
@@ -362,10 +358,10 @@ class TestDegenerateMultiHarmonicMatchesSingleHarmonic:
     def test_correction_is_real_not_neutral(self) -> None:
         # Guards the anchor against passing vacuously with a switched-off
         # feedback.
-        assert not _is_neutral_readout(self.mhc_feedback)
+        self.assertFalse(_is_neutral_readout(self.mhc_feedback))
 
 
-class TestNonMainHarmonicAttachment:
+class TestNonMainHarmonicAttachment(BLonDTestCase):
     """
     A feedback attached only at a non-zero slot runs end to end.
 
@@ -378,7 +374,8 @@ class TestNonMainHarmonicAttachment:
     N_TURNS = 2
 
     @classmethod
-    def setup_class(cls) -> None:
+    def setUpClass(cls) -> None:
+        super().setUpClass()
         profile = StaticProfile.from_rad(np.pi * 1.5, np.pi * 4.5, 64, T_RF)
         cls.feedback = _make_full_run_feedback(profile, harmonic_index=1)
         cls.rf_station = _make_two_harmonic_station()
@@ -386,7 +383,7 @@ class TestNonMainHarmonicAttachment:
         cls.beam = _run_simulation_turns(cls.rf_station, n_turns=cls.N_TURNS)
 
     def test_runs_and_applies_a_real_correction(self) -> None:
-        assert not _is_neutral_readout(self.feedback)
+        self.assertFalse(_is_neutral_readout(self.feedback))
 
     def test_grid_frequency_is_harmonic_1_design_frequency(self) -> None:
         # The grid must run on THIS feedback's harmonic -- a scalar, not
@@ -395,7 +392,9 @@ class TestNonMainHarmonicAttachment:
         omega_design = self.rf_station.calc_omega_rf_design(
             self.beam.reference.beta, CIRCUMFERENCE
         )
-        assert np.ndim(self.feedback._forward_segment_omega_design) == 0
+        self.assertEqual(
+            np.ndim(self.feedback._forward_segment_omega_design), 0
+        )
         np.testing.assert_allclose(
             self.feedback._forward_segment_omega_design,
             omega_design[1],
@@ -403,7 +402,7 @@ class TestNonMainHarmonicAttachment:
         )
 
 
-class TestAttachSetsHarmonicIndexFromSlot:
+class TestAttachSetsHarmonicIndexFromSlot(BLonDTestCase):
     """
     The blessed convenience case of slot-authoritative attachment.
 
@@ -416,7 +415,8 @@ class TestAttachSetsHarmonicIndexFromSlot:
     N_TURNS = 2
 
     @classmethod
-    def setup_class(cls) -> None:
+    def setUpClass(cls) -> None:
+        super().setUpClass()
         profile = StaticProfile.from_rad(np.pi * 1.5, np.pi * 4.5, 64, T_RF)
         # Deliberately NOT constructed with harmonic_index=1.
         cls.feedback = _make_full_run_feedback(profile)
@@ -425,10 +425,10 @@ class TestAttachSetsHarmonicIndexFromSlot:
         cls.beam = _run_simulation_turns(cls.rf_station, n_turns=cls.N_TURNS)
 
     def test_attach_overwrites_the_constructor_index(self) -> None:
-        assert self.feedback.harmonic_index == 1
+        self.assertEqual(self.feedback.harmonic_index, 1)
 
     def test_runs_and_applies_a_real_correction(self) -> None:
-        assert not _is_neutral_readout(self.feedback)
+        self.assertFalse(_is_neutral_readout(self.feedback))
 
     def test_reads_harmonic_1_rf_parameters(self) -> None:
         # The coarse grid must run on the attached slot's harmonic, not
@@ -443,7 +443,7 @@ class TestAttachSetsHarmonicIndexFromSlot:
         )
 
 
-class TestHarmonicSlotAgreementIsEnforcedAtRunStart:
+class TestHarmonicSlotAgreementIsEnforcedAtRunStart(BLonDTestCase):
     """
     The feedback's ``harmonic_index`` must equal its list slot.
 
@@ -466,19 +466,19 @@ class TestHarmonicSlotAgreementIsEnforcedAtRunStart:
         station.attach_cavity_feedback(feedback, harmonic_index=1)
         station.cavity_feedback_list = [feedback, None]
 
-        with pytest.raises(ValueError) as excinfo:
+        with self.assertRaises(ValueError) as raised:
             feedback.on_run_simulation(
                 simulation=Mock(), beam=Mock(), n_turns=1
             )
 
-        message = str(excinfo.value)
-        assert "harmonic_index=1" in message
-        assert "slot 0" in message
+        message = str(raised.exception)
+        self.assertIn("harmonic_index=1", message)
+        self.assertIn("slot 0", message)
         # The remedy must be followable: re-attaching an already-owned
         # feedback trips the ownership assert, so the message must point
         # at construction-time fixes instead.
-        assert "Construct the feedback with harmonic_index=0" in message
-        assert "attach_cavity_feedback" not in message
+        self.assertIn("Construct the feedback with harmonic_index=0", message)
+        self.assertNotIn("attach_cavity_feedback", message)
 
     def test_feedback_harmonic_0_in_slot_1_raises(self) -> None:
         feedback = _make_bare_feedback()
@@ -486,14 +486,14 @@ class TestHarmonicSlotAgreementIsEnforcedAtRunStart:
         station.attach_cavity_feedback(feedback, harmonic_index=0)
         station.cavity_feedback_list = [None, feedback]
 
-        with pytest.raises(ValueError) as excinfo:
+        with self.assertRaises(ValueError) as raised:
             feedback.on_run_simulation(
                 simulation=Mock(), beam=Mock(), n_turns=1
             )
 
-        message = str(excinfo.value)
-        assert "harmonic_index=0" in message
-        assert "slot 1" in message
+        message = str(raised.exception)
+        self.assertIn("harmonic_index=0", message)
+        self.assertIn("slot 1", message)
 
     def test_matching_slot_passes_the_guard(self) -> None:
         feedback = _make_bare_feedback(harmonic_index=1)
@@ -511,12 +511,12 @@ class TestHarmonicSlotAgreementIsEnforcedAtRunStart:
         feedback = _make_bare_feedback()
         feedback.set_parent_rf_station(rf_station=_make_two_harmonic_station())
 
-        with pytest.raises(ValueError) as excinfo:
+        with self.assertRaises(ValueError) as raised:
             feedback.on_run_simulation(
                 simulation=Mock(), beam=Mock(), n_turns=1
             )
 
-        assert "cavity_feedback_list" in str(excinfo.value)
+        self.assertIn("cavity_feedback_list", str(raised.exception))
 
 
 def _prepare_hand_built_grid(
@@ -537,7 +537,49 @@ def _prepare_hand_built_grid(
     feedback.reset_arrays()
 
 
-class TestCoarseCellStepSizing:
+class TestRfFrequencyOffsetRefusalIsPerHarmonic(BLonDTestCase):
+    """
+    Only an offset at the feedback's own harmonic is refused.
+
+    The feedback models the RF at its ``harmonic_index``; an offset on
+    another harmonic of a multi-harmonic station does not reach it.
+    """
+
+    def _attached_feedback(
+        self, delta_omega_rf: list[float]
+    ) -> IQCavityFeedbackCoarseGrid:
+        """
+        Attach a feedback to harmonic 1 of a station with an offset.
+
+        Parameters
+        ----------
+        delta_omega_rf
+            RF-frequency offset per harmonic [rad/s].
+
+        Returns
+        -------
+        feedback
+            The feedback attached at harmonic 1.
+        """
+        feedback = _make_bare_feedback()
+        station = _make_two_harmonic_station()
+        station.attach_cavity_feedback(feedback, harmonic_index=1)
+        station.delta_omega_rf = np.array(delta_omega_rf)
+        return feedback
+
+    def test_offset_on_another_harmonic_is_not_refused(self) -> None:
+        feedback = self._attached_feedback(delta_omega_rf=[50.0, 0.0])
+
+        feedback._refuse_rf_frequency_offset()
+
+    def test_offset_on_the_own_harmonic_is_refused(self) -> None:
+        feedback = self._attached_feedback(delta_omega_rf=[0.0, 50.0])
+
+        with self.assertRaisesRegex(NotImplementedError, "delta_omega_rf"):
+            feedback._refuse_rf_frequency_offset()
+
+
+class TestCoarseCellStepSizing(BLonDTestCase):
     """Per-cell step sizing of the coarse-grid recursion."""
 
     # Arbitrary segment frequency; rf_period = 2 pi / omega = 1 s makes
@@ -564,13 +606,15 @@ class TestCoarseCellStepSizing:
             self.omega_input, no_beam=True, start_index=0, end_index=2
         )
 
-        assert (
-            single.antenna_voltage_coarse_grid[0]
-            == reference.antenna_voltage_coarse_grid[0]
+        self.assertEqual(
+            single.antenna_voltage_coarse_grid[0],
+            reference.antenna_voltage_coarse_grid[0],
         )
         # Non-vacuous: the cell decayed away from the initial voltage.
-        assert single.antenna_voltage_coarse_grid[0] != 0
-        assert single.antenna_voltage_coarse_grid[0] != INITIAL_ANTENNA_VOLTAGE
+        self.assertNotEqual(single.antenna_voltage_coarse_grid[0], 0)
+        self.assertNotEqual(
+            single.antenna_voltage_coarse_grid[0], INITIAL_ANTENNA_VOLTAGE
+        )
 
     def test_ulp_negative_first_step_is_clamped_and_duplicated(self) -> None:
         # A first-cell step a few ULPs below zero (a centre landing almost
@@ -587,18 +631,22 @@ class TestCoarseCellStepSizing:
         carried_voltage = feedback._last_val_ant_voltage
         carried_current = feedback._last_val_generator_current
 
-        with pytest.warns(
-            UserWarning, match="double taking of rf_centers value"
+        with self.assertWarnsRegex(
+            UserWarning, "double taking of rf_centers value"
         ):
             feedback._circuit_track_cells_python(
                 self.omega_input, no_beam=True, start_index=0, end_index=2
             )
 
         # The clamped cell carries the turn-boundary state unchanged...
-        assert feedback.antenna_voltage_coarse_grid[0] == carried_voltage
-        assert feedback.generator_current_coarse_grid[0] == carried_current
+        self.assertEqual(
+            feedback.antenna_voltage_coarse_grid[0], carried_voltage
+        )
+        self.assertEqual(
+            feedback.generator_current_coarse_grid[0], carried_current
+        )
         # ...and tracking completed: the next cell was still advanced.
-        assert feedback.antenna_voltage_coarse_grid[1] != 0
+        self.assertNotEqual(feedback.antenna_voltage_coarse_grid[1], 0)
 
     def test_coincident_centers_warn_and_duplicate_previous(self) -> None:
         # A centre coinciding with the previous one carries zero elapsed
@@ -619,17 +667,21 @@ class TestCoarseCellStepSizing:
         carried_voltage = feedback._last_val_ant_voltage
         carried_current = feedback._last_val_generator_current
 
-        with pytest.warns(
-            UserWarning, match="double taking of rf_centers value"
+        with self.assertWarnsRegex(
+            UserWarning, "double taking of rf_centers value"
         ):
             feedback._circuit_track_cells_python(
                 self.omega_input, no_beam=True, start_index=0, end_index=3
             )
 
         # The coincident cell holds the carried state...
-        assert feedback.antenna_voltage_coarse_grid[0] == carried_voltage
-        assert feedback.antenna_voltage_coarse_grid[0] != 0
-        assert feedback.generator_current_coarse_grid[0] == carried_current
+        self.assertEqual(
+            feedback.antenna_voltage_coarse_grid[0], carried_voltage
+        )
+        self.assertNotEqual(feedback.antenna_voltage_coarse_grid[0], 0)
+        self.assertEqual(
+            feedback.generator_current_coarse_grid[0], carried_current
+        )
         # ...so the following cell advances from the CARRIED voltage.
         omega_times_dt = self.omega_input * 0.25
         expected = feedback._advance_coarse_voltage(
@@ -639,11 +691,12 @@ class TestCoarseCellStepSizing:
             omega_times_dt=omega_times_dt,
             relative_detuning=0.0,
         )
-        assert feedback.antenna_voltage_coarse_grid[1] == expected
+        self.assertEqual(feedback.antenna_voltage_coarse_grid[1], expected)
         # Non-vacuous: this is NOT the pure drive term the old
         # propagate-from-zero behaviour produced.
-        assert feedback.antenna_voltage_coarse_grid[1] != (
-            r_over_q * omega_times_dt * bias
+        self.assertNotEqual(
+            feedback.antenna_voltage_coarse_grid[1],
+            r_over_q * omega_times_dt * bias,
         )
 
     def test_coincident_last_cell_does_not_poison_the_next_turn(self) -> None:
@@ -659,8 +712,8 @@ class TestCoarseCellStepSizing:
         feedback._last_rf_centers_entry = 123.0  # not the first turn
         feedback._residual_time_last_rf_centers_calculation = 0.0
 
-        with pytest.warns(
-            UserWarning, match="double taking of rf_centers value"
+        with self.assertWarnsRegex(
+            UserWarning, "double taking of rf_centers value"
         ):
             feedback._circuit_track_cells_python(
                 self.omega_input, no_beam=True, start_index=0, end_index=1
@@ -669,9 +722,9 @@ class TestCoarseCellStepSizing:
         last_current = feedback.generator_current_coarse_grid[0]
         feedback.reset_arrays()
 
-        assert feedback._last_val_ant_voltage == last_voltage
-        assert feedback._last_val_generator_current == last_current
-        assert feedback._last_val_ant_voltage != 0
+        self.assertEqual(feedback._last_val_ant_voltage, last_voltage)
+        self.assertEqual(feedback._last_val_generator_current, last_current)
+        self.assertNotEqual(feedback._last_val_ant_voltage, 0)
 
     def test_backfill_cells_hold_the_last_commanded_current(self) -> None:
         # The backfill cells replay an interval that has ALREADY elapsed,
@@ -703,7 +756,7 @@ class TestCoarseCellStepSizing:
         )
         # Non-vacuous: filling the whole grid with the bias -- the
         # behaviour before the hold was introduced -- would fail above.
-        assert held != bias
+        self.assertNotEqual(held, bias)
 
     def test_without_backfill_cells_the_grid_is_all_bias(self) -> None:
         # The default (no backfill segments this turn) must leave the whole
@@ -744,18 +797,18 @@ class TestCoarseCellStepSizing:
             return feedback
 
         kernel = _degenerate_feedback()
-        assert kernel._coarse_step_sizes(self.omega_input, 0, 3) is None
+        self.assertIsNone(kernel._coarse_step_sizes(self.omega_input, 0, 3))
 
-        with pytest.warns(
-            UserWarning, match="double taking of rf_centers value"
+        with self.assertWarnsRegex(
+            UserWarning, "double taking of rf_centers value"
         ):
             kernel._circuit_track_cells_kernel(
                 self.omega_input, no_beam=True, start_index=0, end_index=3
             )
 
         reference = _degenerate_feedback()
-        with pytest.warns(
-            UserWarning, match="double taking of rf_centers value"
+        with self.assertWarnsRegex(
+            UserWarning, "double taking of rf_centers value"
         ):
             reference._circuit_track_cells_python(
                 self.omega_input, no_beam=True, start_index=0, end_index=3
@@ -766,7 +819,7 @@ class TestCoarseCellStepSizing:
             reference.antenna_voltage_coarse_grid,
         )
         # Non-vacuous: something was tracked.
-        assert np.any(kernel.antenna_voltage_coarse_grid != 0)
+        self.assertTrue(np.any(kernel.antenna_voltage_coarse_grid != 0))
 
     def test_kernel_empty_span_is_a_no_op(self) -> None:
         # start_index == end_index: nothing to track. The kernel must
@@ -787,7 +840,7 @@ class TestCoarseCellStepSizing:
         )
 
 
-class TestMixinsDeclareTheirHost:
+class TestMixinsDeclareTheirHost(BLonDTestCase):
     """
     Both feedback mixins declare the host class they need, machine-checkably.
 
@@ -833,42 +886,45 @@ class TestMixinsDeclareTheirHost:
                 functions[name] = member
         return functions
 
-    @pytest.mark.parametrize(
-        "mixin", [RFCenterGridMixin, GeneratorRegulationMixin]
-    )
-    def test_every_method_annotates_self_as_the_host(self, mixin) -> None:
+    def test_every_method_annotates_self_as_the_host(self) -> None:
         # A mixin method whose ``self`` is unannotated silently claims to
         # work on anything, while it in fact reads host state; the reader
         # has to reconstruct the requirement from the attribute accesses.
-        functions = self._mixin_functions(mixin)
-        assert functions, f"no methods found on {mixin.__name__}"
+        for mixin in (RFCenterGridMixin, GeneratorRegulationMixin):
+            with self.subTest(mixin=mixin.__name__):
+                functions = self._mixin_functions(mixin)
+                self.assertTrue(
+                    functions, f"no methods found on {mixin.__name__}"
+                )
 
-        unannotated = [
-            name
-            for name, function in functions.items()
-            if function.__annotations__.get("self") != self.HOST
-        ]
-        assert not unannotated, (
-            f"{mixin.__name__} methods do not declare their host: "
-            f"{sorted(unannotated)}"
-        )
+                unannotated = [
+                    name
+                    for name, function in functions.items()
+                    if function.__annotations__.get("self") != self.HOST
+                ]
+                self.assertEqual(
+                    unannotated,
+                    [],
+                    f"{mixin.__name__} methods do not declare their host: "
+                    f"{sorted(unannotated)}",
+                )
 
-    @pytest.mark.parametrize(
-        "module",
-        [
-            "blond.physics.feedbacks.rf_center_grid",
-            "blond.physics.feedbacks.generator_regulation",
-        ],
-    )
-    def test_host_is_not_imported_at_runtime(self, module) -> None:
+    def test_host_is_not_imported_at_runtime(self) -> None:
         # The annotation must stay type-checking-only: importing the host
         # at runtime would be a cycle (the host imports the mixins to
         # inherit from them).
-        source = importlib.import_module(module)
-        assert not hasattr(source, self.HOST), (
-            f"{module} imports {self.HOST} at runtime; keep it inside the "
-            "TYPE_CHECKING block so the annotation stays free"
-        )
+        for module in (
+            "blond.physics.feedbacks.rf_center_grid",
+            "blond.physics.feedbacks.generator_regulation",
+        ):
+            with self.subTest(module=module):
+                source = importlib.import_module(module)
+                self.assertFalse(
+                    hasattr(source, self.HOST),
+                    f"{module} imports {self.HOST} at runtime; keep it "
+                    "inside the TYPE_CHECKING block so the annotation "
+                    "stays free",
+                )
 
 
 class TestCoarseGridAccessorsAreStatedPublic(BLonDTestCase):
@@ -999,23 +1055,26 @@ class TestVestigialPhaseOffsetsStayDeleted(BLonDTestCase):
         self.assertNotIn("_phase_offset_frwrd", source)
 
 
-class TestRegistrationPhaseRunningTotalStaysDeleted(BLonDTestCase):
+class TestNoPhaseBetweenBeamAndGeneratorHistories(BLonDTestCase):
     """
-    The feedback keeps no registration-phase bookkeeping of its own.
+    The feedback keeps no phase between two resonance histories.
 
-    The grid-vs-carrier phase a passage needs is stored on the coarse-grid
-    segment records (``RFCenterSegment.accumulated_phase``) and read off the
-    forward segment. The former parallel bookkeeping on the feedback -- a
-    running total, the method that advanced it, and a held copy of the
-    previous passage's carrier, which the carried forward segment already
-    stores -- is gone, so the phase cannot again be tracked in two places
-    that drift apart.
+    A cavity has one resonance, so the beam- and the generator-driven
+    component of its voltage ring at the same frequency: the design RF of
+    each ring segment plus ``delta_omega_cavity_resonance``. No phase
+    between the coarse grid and a carrier of the previous passage exists,
+    neither on the feedback nor on its grid segments, and the coarse
+    antenna voltage is the envelope of the kick without a further rotation.
     """
 
     REMOVED_NAMES = (
         "_grid_carrier_phase",
         "_previous_forward_segment_omega_design",
         "_accumulate_registration_phase",
+        "_forward_accumulated_phase",
+        "_forward_segment_carried_into_turn",
+        "_kick_frame_rotation",
+        "_cell_kick_frame_rotations",
     )
 
     def test_feedback_has_none_of_the_removed_names(self) -> None:

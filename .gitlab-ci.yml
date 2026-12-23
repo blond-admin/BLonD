@@ -256,6 +256,15 @@ workflow:
       -m "not backend_mutation and not mpi"
       -v
       --randomly-seed=$CI_PIPELINE_ID
+    # The muon-collider feedback package pins its backend, so all of it is
+    # marked `backend_mutation` and the run above skips it. Its conftest pins
+    # to CuPy under BLOND_BACKEND_MODE=cuda, so it runs here in a session of
+    # its own.
+    - python3 -m pytest
+      tests/unittests/physics/feedbacks/accelerators/mucol
+      -m "not mpi"
+      -v
+      --randomly-seed=$CI_PIPELINE_ID
 
 .smoke_no_gpu:
   # Smoke test: does BLonD install and run end-to-end WITHOUT CuPy? Only the

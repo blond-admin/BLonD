@@ -30,19 +30,20 @@ discretisation artefact rather than a sign-and-reference mistake, and it
 was carried as a known limitation for that reason. The lesson generalises:
 a bookkeeping term validated only against a linear programme has not been
 validated against its own reference choice at all -- pick a test case with
-curvature, or compare the two candidate forms directly, as
-``test_phase_refers_to_the_previous_carrier`` now does.
+curvature, or compare the two candidate forms directly. The phase itself
+is gone from the present model; see *One resonance for both components*
+below.
 
 Separating generator and beam frames
 ------------------------------------
 
-The source-split coarse state (see *Signal path of one turn*) is what
-lets ``Psi`` -- the accumulated grid-vs-carrier phase, ``phi_acc`` /
-``RFCenterSegment.accumulated_phase`` in the code -- reach exactly the
-signal that needs it: the beam-sourced
-component's demodulation/readout closure carries ``Psi``, while the
-design-anchored generator component sees no registration phase at
-readout at all, and the PI regulates the kick-frame sum. This closed
+The source-split coarse state (see *Signal path of one turn*) let
+``Psi`` -- the accumulated grid-vs-carrier phase, then
+``RFCenterSegment.accumulated_phase`` in the code -- reach the
+beam-sourced component alone: its demodulation/readout closure carried
+``Psi``, while the
+design-anchored generator component saw no registration phase at
+readout at all, and the PI regulated the kick-frame sum. This closed
 the former driven multi-section readout-phase offset -- one shared
 readout phase used to hand ``Psi`` to the generator-driven field too,
 walking the RF bucket off the design synchronous phase with no beam at
@@ -53,6 +54,28 @@ state, had already been fixed by carrying ``Psi`` on the carrier; both
 are pinned by ``TestDrivenSteadyStateFastRamp``,
 ``TestDrivenFeedbackIsPhaseNeutralWithoutBeam`` and
 ``TestPIFullTrackingMultiSectionFastRamp``).
+
+One resonance for both components
+---------------------------------
+
+Carrying ``Psi`` on the beam-sourced component alone gave the cavity two
+resonance histories on a multi-section ramp. The beam-driven field rang
+at the design RF of the station's previous passage until the next one,
+the generator-driven field at the design RF of every ring segment. Each
+was consistent in itself, but the generator energy balance was open by
+1.0 to 2.7 % per passage with a backfill span (two and four sections,
+RCS1-like ramp), and the beam-induced voltage was 1.9 to 2.6 % away from
+a sum over the deposits with the phase ``sum_k omega_k T_k``.
+
+Both components now ring at the design RF of every segment plus the
+constant detuning. That removed ``Psi`` with everything that computed and
+carried it, and the rotation of the coarse sum into the kick frame, which
+had become exactly one. The balance closes to 3e-6 of the generator
+energy and the voltage agrees with the sum to 4.4e-6. Single-section rings
+and rings without a ramp are bit-identical across the change. The
+``MultiPassResonatorSolver`` was moved to the same history at the same
+time; before, both models shared the frozen frequency, so their agreement
+could not show it.
 
 Earlier long-horizon measurements
 ---------------------------------
@@ -67,8 +90,7 @@ count and bounded: at two sections the endpoint residual sits *below*
 the single-section control (``0.02618 %``, slope ``-0.00225``) that
 bounds the irreducible multi-turn discretisation residual from below, so
 there is no registration artefact left to attribute it to.
-``test_multiturn_secular_drift_long_horizon`` records the two- and
-single-section post-fix numbers and gates them at slope ``< 0.005``
+``test_multiturn_secular_drift_long_horizon`` gates the drift at slope ``< 0.005``
 pp/turn and endpoint ``< 0.05 %``. Single-section rings and
 unaccelerated multi-section rings are bit-identical across the fix,
 because ``Psi`` is exactly ``0.0`` on both paths.

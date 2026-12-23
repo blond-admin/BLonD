@@ -3,7 +3,6 @@ import warnings
 from unittest.mock import Mock
 
 import numpy as np
-import pytest
 
 from blond import (
     Beam,
@@ -387,7 +386,7 @@ class TestLHCBeamFeedback(BLonDTestCase):
 
     def test_lhc_beam_control_cavity_sum_phase_not_implemented(self):
         # Coupling the phase loop to the surviving (mucol) cavity
-        # feedback is an open design task; attaching a cavity feedback
+        # feedback is not supported; attaching a cavity feedback
         # must fail loudly instead of dying on the deleted blond2
         # coarse-array attribute names.
         with self.assertRaises(NotImplementedError) as ctx:
@@ -395,7 +394,8 @@ class TestLHCBeamFeedback(BLonDTestCase):
         message = str(ctx.exception)
         self.assertIn("I_BEAM_COARSE", message)
         self.assertIn("antenna_voltage_coarse_grid", message)
-        self.assertIn("open design task", message)
+        self.assertIn("not supported", message)
+        self.assertIn("StationPhaseLoop", message)
 
     def test_lhc_beam_control_no_false_cavity_feedback_warning(self):
         # Without any cavity feedback attached, cavity_sum_phase must be
@@ -410,7 +410,6 @@ class TestLHCBeamFeedback(BLonDTestCase):
             msg=(f"False cavity-feedback warning re-appeared: {messages}"),
         )
 
-    @pytest.mark.skip
     def test_lhc_beam_control_warning_with_two_cavity_controllers(self):
         with self.assertWarns(Warning):
             with self.assertRaises(NotImplementedError):
@@ -441,7 +440,6 @@ class TestLHCBeamFeedback(BLonDTestCase):
             places=2,
         )
 
-    @pytest.mark.skip
     def test_lhc_beam_control_double_rf_station(self):
         with self.assertRaises(NotImplementedError):
             self.create_double_scenario(

@@ -47,6 +47,7 @@ def _make_feedback(
     delta_omega_cavity_resonance=0.0,
     generator_current_bias=BIAS,
     controller_update_interval=1,
+    **feedback_kwargs,
 ):
     """
     Build an isolated timing feedback for direct cell-loop driving.
@@ -66,6 +67,8 @@ def _make_feedback(
         leaves the generator component undriven.
     controller_update_interval
         Coarse cells per controller update; 1 regulates every cell.
+    **feedback_kwargs
+        Further arguments of the feedback's constructor.
 
     Returns
     -------
@@ -82,6 +85,7 @@ def _make_feedback(
         controller=controller,
         voltage_setpoint=voltage_setpoint,
         controller_update_interval=controller_update_interval,
+        **feedback_kwargs,
     )
     feedback.use_numba_envelope_kernel = use_kernel
     return feedback
@@ -272,7 +276,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         last_val_generator_current=None,
         v_beam_init=0.0 + 0.0j,
         generator_frame_rotation=None,
-        kick_frame_rotation=None,
+        pi_error_frame_rotation=None,
     ):
         """
         Build, seed and drive a single-segment feedback on one path.
@@ -299,9 +303,9 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         generator_frame_rotation
             Per-passage generator frame rotation to install, or None for
             the neutral default.
-        kick_frame_rotation
-            Per-passage kick frame rotation to install, or None for the
-            neutral default.
+        pi_error_frame_rotation
+            Per-passage rotation of the PI error into the actuator frame
+            to install, or None for the neutral default.
 
         Returns
         -------
@@ -336,8 +340,8 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         )
         if generator_frame_rotation is not None:
             feedback._generator_frame_rotation = generator_frame_rotation
-        if kick_frame_rotation is not None:
-            feedback._kick_frame_rotation = kick_frame_rotation
+        if pi_error_frame_rotation is not None:
+            feedback._pi_error_frame_rotation = pi_error_frame_rotation
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             feedback._circuit_track_cells(
@@ -473,17 +477,14 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
     def test_saturating_segment_is_not_deferred_to_python(self):
         """A saturated segment must be committed from the compiled scan.
 
-        The kernel used to flag any cell at or near the klystron limit and
-        have the caller discard the whole segment and re-run it cell by
-        cell in Python, because numpy's complex ``np.abs`` -- the old
-        spelling of the reference clamp -- disagreed with numba's by one
-        or two ULP. Both sides now spell the magnitude as
-        ``hypot(real, imag)`` (see ``complex_magnitude``), which agrees
-        bit-for-bit over the whole double range, so the detour is gone.
+        On a clamped cell the two paths scale by ``max_output / |I|`` with
+        numpy's and numba's complex ``abs``, which differ by one or two
+        ULP. The result of the compiled scan is kept all the same, and it
+        agrees with the reference to :data:`SATURATED_RTOL`.
 
-        This matters for runtime, not for physics: with a klystron-limited
-        preset the generator saturates on every passage, so *every*
-        forward segment used to pay the per-cell Python path.
+        This matters for runtime, not for physics: a klystron-limited loop
+        saturates on every passage, so re-running saturated segments cell
+        by cell in Python would slow down every forward segment.
         """
         controller_kw = {
             "gain_proportional": 1e-6,
@@ -571,7 +572,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         """
         Both carried components plus non-unit frame rotations.
 
-        The live multi-section / phase-loop condition: the generator and
+        The live phase-loop condition: the generator and
         beam components carry distinct nonzero state and the per-passage
         rotations are away from unity, so the kernel's composition
         ``V_beam + V_gen * generator_frame_rotation`` must reproduce the
@@ -581,16 +582,16 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
             no_beam=False,
             v_beam_init=-2.0e6 + 4.0e5j,
             generator_frame_rotation=np.exp(-0.37j),
-            kick_frame_rotation=np.exp(0.21j),
+            pi_error_frame_rotation=np.exp(0.21j),
         )
 
     def test_split_components_pi_with_frame_rotations(self):
-        """PI regulation of the kick-frame sum under non-unit rotations."""
+        """PI regulation of the composed sum under non-unit rotations."""
         self._compare(
             no_beam=False,
             v_beam_init=-2.0e6 + 4.0e5j,
             generator_frame_rotation=np.exp(-0.37j),
-            kick_frame_rotation=np.exp(0.21j),
+            pi_error_frame_rotation=np.exp(0.21j),
             controller_kw={
                 "gain_proportional": 1e-9,
                 "gain_integral": 5e-4,
@@ -618,11 +619,11 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
             Carried generator current seeding the run (off the bias exercises
             the backfill-segment drive divergence).
         backfill_phases
-            Accumulated phase [rad] of each of the 20 backfill cells,
-            installed as their per-cell generator and kick frame rotations;
+            Phase-loop offset [rad] of each of the 20 backfill cells,
+            installed as their per-cell generator and PI-error rotations;
             None installs none, so every cell takes the per-passage scalars.
         forward_phase
-            Accumulated phase [rad] of the forward span, installed as the
+            Phase-loop offset [rad] of the forward span, installed as the
             per-passage rotations; only used with ``backfill_phases``.
 
         Returns
@@ -667,17 +668,19 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         if backfill_phases is not None:
             self.assertEqual(len(backfill_phases), n_backfill)
             # As ``_update_frame_rotations`` builds them: the generator
-            # component turns by minus the phase, the kick frame by plus it.
+            # component turns by minus the offset, the PI error by plus it.
             feedback._cell_generator_frame_rotations = np.exp(
                 -1j * np.asarray(backfill_phases)
             )
-            feedback._cell_kick_frame_rotations = np.exp(
+            feedback._cell_pi_error_frame_rotations = np.exp(
                 1j * np.asarray(backfill_phases)
             )
             feedback._generator_frame_rotation = complex(
                 np.exp(-1j * forward_phase)
             )
-            feedback._kick_frame_rotation = complex(np.exp(1j * forward_phase))
+            feedback._pi_error_frame_rotation = complex(
+                np.exp(1j * forward_phase)
+            )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             # Backfill (no-beam) segment, then the forward (beam+PI) segment.
@@ -723,8 +726,8 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         """
         Two-segment run with its own frame rotation on every backfill cell.
 
-        The ramped multi-section condition: each backfill cell is composed
-        and regulated with the phase accumulated up to it, rising towards
+        The condition of a clocked phase loop: each backfill cell is composed
+        and regulated with the offset in force at it, rising towards
         the passage's, which the forward span then takes. The kernel gets
         the rotations as per-cell arrays and the reference reads them cell
         by cell; the two must agree bit-for-bit.
@@ -736,7 +739,7 @@ class TestEnvelopeKernelBitIdentity(BLonDTestCase):
         kernel_snap = self._run_multi_section(True, **rotations)
         python_snap = self._run_multi_section(False, **rotations)
         _assert_bit_identical(self, kernel_snap, python_snap)
-        # Non-vacuous: the per-cell kick rotations reach the loop, so the
+        # Non-vacuous: the per-cell rotations reach the loop, so the
         # backfill current differs from the passage's rotation on every cell.
         passage_snap = self._run_multi_section(
             False, backfill_phases=np.full(20, 0.3), forward_phase=0.3
@@ -800,7 +803,7 @@ class TestUndrivenGeneratorComponentNeedsNoGate(BLonDTestCase):
             v_beam_init=3.0e7 + 1.0e6j,
         )
         feedback._generator_frame_rotation = self.FRAME_ROTATION
-        feedback._kick_frame_rotation = np.conj(self.FRAME_ROTATION)
+        feedback._pi_error_frame_rotation = np.conj(self.FRAME_ROTATION)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             feedback._circuit_track_cells(
@@ -1625,7 +1628,6 @@ class TestCavityModelCarriesNoControlLaw(BLonDTestCase):
             "beam_current": 1e-2
             * (rng.standard_normal(n) + 1j * rng.standard_normal(n)),
             "generator_frame_rotation": unit(1e-2),
-            "kick_frame_rotation": unit(1e-2),
             "error_frame_rotation": unit(1e-2),
             "beam_step_rotation": np.ones(n, dtype=np.complex128),
         }
@@ -1758,7 +1760,6 @@ class TestCavityModelCarriesNoControlLaw(BLonDTestCase):
                 BIAS,
                 R_OVER_Q,
                 span["generator_frame_rotation"],
-                span["kick_frame_rotation"],
                 span["error_frame_rotation"],
                 span["beam_step_rotation"],
                 3,

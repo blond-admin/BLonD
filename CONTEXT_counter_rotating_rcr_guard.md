@@ -4,7 +4,7 @@ Date: 2026-07-15
 Branch: `blonder_feature/mucol_feedbacks` (BLonD submodule)
 
 > **Status: superseded working note — kept deliberately as a session log.**
-> Re-verified 2026-08-08.
+> Re-verified 2026-12-22 (`f9f77d4ee`).
 >
 > The *conclusions* of this note are published in two class docstrings in
 > `blond/physics/impedances/solvers.py` and are the canonical statements:
@@ -30,10 +30,10 @@ Branch: `blonder_feature/mucol_feedbacks` (BLonD submodule)
 >   kwarg raising `TypeError` in `Resonators.__init__`. Passages below that
 >   still name the old spelling are quoting the state of the tree in July.
 >
-> Attribution caveat: `MUCOL_FEEDBACK_CONTEXT.md` §3 records that the
-> MultiPole guard actually landed via `origin/blonder` (commit `2235e519`,
-> 2026-07-10, merged in `b047e972`) rather than being implemented in this
-> session. The two accounts conflict; the git history is the arbiter.
+> Attribution: the MultiPole guard and its regression test were added on
+> this feature branch in `2235e519c` (2026-07-10), five days before the date
+> above. They did not come in with the merge of `origin/blonder`
+> (`b047e972`), and `origin/blonder` does not contain that commit.
 
 ## Task
 
@@ -118,29 +118,22 @@ case) are unaffected.
 
 ## Documentation — SUPERSEDED
 
-The `Notes` section this session added to `MultiPoleSparseSolve` exists, and
+The `Notes` section on the guard in `MultiPoleSparseSolve` exists, and
 a matching one was since added to `MultiPassResonatorSolver`. Both are named
 in the banner above; nothing further is owed here.
 
 ## Regression tests
 
-Run from the BLonD checkout root. There is no `BLonD/.venv`: BLonD is a
-submodule of the outer muon-collider-blonder repo and shares that repo's
-venv, which as of 2026-09-02 is **`.venv_312`** (Python 3.12.8) --
-`../.venv_312/Scripts/python.exe` on Windows,
-`../.venv_312/bin/python` on Linux/macOS. Resolve the name with
-`ls -d ../.venv*` rather than typing it: this note and
-`MUCOL_FEEDBACK_CONTEXT.md` §0 both said `.venv` until 2026-09-02 and no
-such directory exists. (A standalone BLonD clone has neither; create your
-own venv and install per CLAUDE.md.) `MPLBACKEND=Agg` is **no longer
-needed** either -- `BLonD/conftest.py` calls
-`matplotlib.use("Agg", force=True)` whenever `MPLBACKEND` is unset.
+Run from the BLonD checkout root with the outer repo's shared venv,
+**`.venv_312`** (Python 3.12.8): `../.venv_312/Scripts/python.exe` on Windows,
+`../.venv_312/bin/python` on Linux/macOS. There is no venv inside `BLonD/`,
+and the outer `.venv` has no pytest. `MPLBACKEND` need not be set.
 Both tests live in `tests/unittests/physics/impedances/test_solvers.py`
-(verified present 2026-09-02):
+(verified present 2026-12-22):
 
-- `test_counter_rotating_without_shunt_cr_raises_both_solvers` — added by
-  this session; both solvers must raise on counter-rotating + `Resonators`
-  without `R_CR`.
+- `test_counter_rotating_without_shunt_cr_raises_both_solvers` — added
+  with the guard in `2235e519c`; both solvers must raise on
+  counter-rotating + `Resonators` without `R_CR`.
 - `test_single_beam_never_consults_the_counter_rotating_shunt` — pre-existing;
   a lone counter-rotating beam with `R_CR` unset must **not** raise on
   MultiPass (the precision property above).

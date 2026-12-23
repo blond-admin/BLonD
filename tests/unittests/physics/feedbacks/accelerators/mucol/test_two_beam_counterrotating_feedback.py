@@ -405,15 +405,14 @@ class TestTwoBeamOffsetPassages(BLonDTestCase):
 
 # Turns for the accelerating two-beam runs: five (matching the reference
 # module's ``FAST_N_TURNS``) gives the per-turn drift check real teeth --
-# on the fast frame-slip ramp a sign/ordering error in the accel frame-slip
-# correction composed with the reverse traversal would grow several
-# percentage points per turn, so five turns make it unmistakable.
+# on the fast ramp a wrong design RF of a ring segment, or segments replayed
+# in the wrong order for the reversed beam, leaves a phase error in the
+# carried wake that adds up over the passages.
 ACCEL_N_TURNS = 5
 
 # Allow 0.01 percentage points of accumulated discretization/model error.
 # The bin-centred fine solve removes the large first-turn sampling error;
 # the much smaller carried-wake error need not decrease from that new floor.
-# A frame-slip sign error grows by percentage points, far above this budget.
 MAX_ACCEL_ERROR_GROWTH = 1e-4
 
 
@@ -422,12 +421,9 @@ class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
     Offset two-beam passages under acceleration: feedback vs convolution.
 
     Coverage for the composition never exercised by
-    :class:`TestTwoBeamOffsetPassages` (static cycle only): the single-beam
-    accelerating multi-section frame-slip correction (which removes, before
-    seeding the forward segment, the carried-envelope phase error the *other*
-    stations' mid-turn grid re-seeding accrues under the slipping RF carrier)
-    composed with the per-beam **reverse** traversal of the two-beam
-    counter-rotating mainloop.
+    :class:`TestTwoBeamOffsetPassages` (static cycle only): a design RF that
+    changes from ring segment to ring segment together with the per-beam
+    **reverse** traversal of the two-beam counter-rotating mainloop.
 
     Two sections on the transition-adjacent fast ramp (~4 GeV, gamma_t ~ 31:
     the RF frame slips ~0.09 t_rf per turn, orders of magnitude more than at
@@ -507,10 +503,9 @@ class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
         """
         The accelerating two-beam feedback matches the two-beam convolution.
 
-        Pins the accel frame-slip x reverse-traversal composition: on the
-        fast ramp the coarse grid is rebuilt each turn from backfill segments
-        across the other station (each re-seeded at its own past-station RF
-        frequency), and the two counter-rotating beams traverse the ring in
+        On the fast ramp the coarse grid is rebuilt each turn from backfill
+        segments across the other station, each at the design RF of its own
+        ring segment, and the two counter-rotating beams traverse the ring in
         opposite element orders. The beam-induced gap voltage must still
         match the retuning convolution at every station and turn, to the
         same order of tolerance as the static offset-passage test (0.5 %;
@@ -539,14 +534,13 @@ class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
         The carried two-beam wake error stays bounded, not ramping per turn.
 
         The structural failure the static offset-passage test cannot catch:
-        a sign or ordering error in the accel frame-slip correction composed
-        with the reverse traversal would leave a per-turn-growing phase error
+        a wrong design RF of a ring segment, or segments replayed in the
+        wrong order for the reversed beam, would leave a growing phase error
         in the carried two-beam wake. This fits the worst-section relative
         error against the turn number (skipping the turn-0 single-pass
         transient) and bounds both the slope and accumulated growth.
         A small carried-wake error can grow from the much lower first-turn
-        floor of the bin-centred solve. A mis-composed correction instead
-        ramps at several percentage points per turn.
+        floor of the bin-centred solve.
         """
         convolution = self._accel_two_beam("mtw")
         induced_per_turn = self._beam_induced_per_turn()
@@ -571,8 +565,7 @@ class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
             f"unbounded error {worst_per_turn}",
         )
 
-        # Fit the post-transient trend (turns 1..end). A frame-slip sign
-        # error grows much faster than the residual discretization floor.
+        # Fit the post-transient trend (turns 1..end).
         turns = np.arange(ACCEL_N_TURNS)
         slope_pp_per_turn = np.polyfit(
             turns[1:], 100.0 * worst_per_turn[1:], 1
@@ -741,14 +734,12 @@ class TestTwoBeamOffsetPassagesManySections(BLonDTestCase):
 
     def test_accelerating_feedback_matches_two_beam_convolution(self):
         """
-        Fast ramp: the accel frame-slip correction survives more sections.
+        Fast ramp: the match holds for more sections.
 
         The four-section counterpart of
         :class:`TestTwoBeamAcceleratingOffsetPassages`. More sections mean
-        more mid-turn grid re-seedings per turn, each at its own past-station
-        RF frequency, so a sign or ordering error in the frame-slip
-        correction composed with the reverse traversal has more chances to
-        accumulate. The same absolute and accumulated-error budgets apply.
+        more backfill segments per turn, each at the design RF of its own
+        part of the ring. The same absolute and accumulated-error budgets apply.
         """
         worst = self._worst_error_per_turn(
             4, ACCEL_N_TURNS, acceleration=True, fast_ramp=True
@@ -1107,14 +1098,14 @@ class TestAsymmetricLayoutNamesTheCause(BLonDTestCase):
             sim, beams, _ = _build_two_beam_simulation(
                 n_sections, "fb", n_turns=3
             )
-        messages = []
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            try:
+            # The run must stop, and its error must name the layout.
+            with self.assertRaisesRegex(ValueError, "mirror-symmetric"):
                 sim.run_simulation(beams, n_turns=3, show_progressbar=False)
-            except ValueError as error:
-                messages.append(str(error))
-        messages += [str(entry.message) for entry in caught]
+        # The clock mismatch is reported before the run stops, and names
+        # the layout too.
+        messages = [str(entry.message) for entry in caught]
         self.assertTrue(
             any("mirror-symmetric" in message for message in messages),
             [message[:120] for message in messages],

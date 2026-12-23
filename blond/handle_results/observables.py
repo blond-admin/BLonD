@@ -1573,13 +1573,12 @@ class IQCavityFeedbackObservation(ObservablesOncePerTurnBase):
 
         Each row records the feedback's ``antenna_voltage_coarse_grid``,
         the demodulation-frame sum of the beam- and generator-sourced
-        envelope components. Only the generator-sourced part carries the
-        frame rotation, so under an accumulated RF phase slip it is that
-        part alone which appears rotated by minus the slip: a beam-free
+        envelope components, i.e. the envelope of the applied kick against
+        the station's RF phase ``phi_rf``. Only the generator-sourced part
+        carries the frame rotation, so under a phase-loop offset it is that
+        part alone which appears rotated by minus the offset: a beam-free
         driven run therefore shows a pure rotation at constant magnitude,
-        while with beam loading present the sum's magnitude moves too. A
-        driven readout must be compared in the kick frame, not naively
-        against the complex setpoint.
+        while with beam loading present the sum's magnitude moves too.
 
         Returns
         -------
@@ -2959,10 +2958,8 @@ class CavityEnvelopeSummary(ObservablesOncePerTurnBase):
         """
         ``arg(V_ant)`` at the last cell of the last passage's forward span [rad].
 
-        This is the angle in the feedback's demodulation frame, not the
-        phase the beam sees: under multi-section acceleration that frame
-        carries the accumulated grid-versus-carrier phase (``phi_acc``),
-        which grows turn by turn (a few degrees over an RCS1 ramp). For the
+        This is the angle in the feedback's demodulation frame, i.e.
+        against the station's RF phase ``phi_rf``. For the
         phase the beam is kicked with, add the readout's
         ``phase_correction`` to the station's ``phi_rf``, as described in
         the design page's reading rule.

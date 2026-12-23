@@ -69,7 +69,6 @@ def regulation_error(
     voltage,
     voltage_setpoint,
     setpoint_feedforward,
-    kick_frame_rotation,
     error_frame_rotation,
 ):
     """
@@ -83,23 +82,21 @@ def regulation_error(
     Parameters
     ----------
     voltage
-        Demodulation-frame antenna voltage of the sampled cell.
+        Antenna voltage of the sampled cell, the envelope of the kick.
     voltage_setpoint
         Voltage setpoint in the IQ frame.
     setpoint_feedforward
         Per-cell addition to the setpoint [V]; zero is an exact no-op.
-    kick_frame_rotation
-        Rotation of the demodulation-frame voltage into the kick frame.
     error_frame_rotation
         Rotation of the kick-frame error into the actuator frame.
 
     Returns
     -------
     error
-        ``(V_set + feedforward - V * kick) * error_frame``.
+        ``(V_set + feedforward - V) * error_frame``.
     """
     return (
-        voltage_setpoint + setpoint_feedforward - voltage * kick_frame_rotation
+        voltage_setpoint + setpoint_feedforward - voltage
     ) * error_frame_rotation
 
 
@@ -290,7 +287,6 @@ def envelope_pi_scan(
     generator_current_init,
     r_over_q,
     generator_frame_rotation,
-    kick_frame_rotation,
     error_frame_rotation,
     beam_step_rotation,
     controller_update_interval,
@@ -329,7 +325,7 @@ def envelope_pi_scan(
         State seeding the first cell.
     r_over_q
         Cavity ``R/Q`` [Ohm].
-    generator_frame_rotation, kick_frame_rotation, error_frame_rotation
+    generator_frame_rotation, error_frame_rotation
         Per-cell frame rotations (see :func:`regulation_error`).
     beam_step_rotation
         Per-cell counter-rotation of the carried beam component.
@@ -412,7 +408,6 @@ def envelope_pi_scan(
             voltage,
             voltage_setpoint,
             setpoint_feedforward[cell],
-            kick_frame_rotation[cell],
             error_frame_rotation[cell],
         )
         # The command is held for the whole update interval, so the
@@ -460,7 +455,6 @@ def envelope_p_scan(
     generator_current_init,
     r_over_q,
     generator_frame_rotation,
-    kick_frame_rotation,
     error_frame_rotation,
     beam_step_rotation,
     controller_update_interval,
@@ -495,7 +489,7 @@ def envelope_p_scan(
         State seeding the first cell.
     r_over_q
         Cavity ``R/Q`` [Ohm].
-    generator_frame_rotation, kick_frame_rotation, error_frame_rotation
+    generator_frame_rotation, error_frame_rotation
         Per-cell frame rotations.
     beam_step_rotation
         Per-cell counter-rotation of the carried beam component.
@@ -569,7 +563,6 @@ def envelope_p_scan(
             voltage,
             voltage_setpoint,
             setpoint_feedforward[cell],
-            kick_frame_rotation[cell],
             error_frame_rotation[cell],
         )
         delayed_error, delay_head = delay_line_push(

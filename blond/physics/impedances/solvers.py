@@ -31,7 +31,7 @@ from scipy.constants import elementary_charge as e
 from scipy.fft import next_fast_len
 
 from blond.core.backends.backend import backend
-from blond.core.base import DynamicParameter
+from blond.core.base import AltersReference, DynamicParameter
 from blond.core.beam.base import BeamBaseClass
 from blond.core.ordering import requires
 from blond.generals.warnings_ import PerformanceWarning
@@ -49,11 +49,16 @@ from blond.physics.profiles import (
     StaticProfile,
 )
 from blond.physics.profiles_sparse import EquidistantMultiProfile
+from blond.physics.rf_station import RFStationBaseClass
 
 if TYPE_CHECKING:  # pragma: no cover
     from cupy.typing import NDArray as CupyArray
     from numpy.typing import NDArray as NumpyArray
 
+    from blond.core.reference_clock.reference_clock import (
+        ReferenceCoordinates,
+    )
+    from blond.core.ring.ring import Ring
     from blond.core.simulation.simulation import Simulation
 
 
@@ -789,12 +794,14 @@ class MultiPassResonatorSolver(WakeFieldSolver):
 
         Default is ``0.0``, no offset.
     retune_to_rf
-        Whether the resonator is re-centred on the parent RF station's
-        current design frequency on every pass. Retuning happens if and
-        only if this is ``True``; nothing about ``delta_f`` switches it
-        on or off. ``True`` is the accelerating *fundamental* mode: the
-        resonator follows the RF and the carried-wake phase-clock
-        rotation is enabled. ``False`` (the default) is the
+        Whether the resonator follows the parent RF station's design
+        frequency. Retuning happens if and only if this is ``True``;
+        nothing about ``delta_f`` switches it on or off. ``True`` is the
+        accelerating *fundamental* mode: the resonance is the design RF
+        of every ring section plus ``delta_f``, also between two
+        passages, and the carried wake is given the phase and damping
+        accumulated over those sections (see *Resonance history* below).
+        ``False`` (the default) is the
         fixed-frequency (higher-order-mode) case: the resonator keeps its
         constructed centre frequency, offset once by ``delta_f``, no
         parent RF station is required, and the phase-clock rotation stays
@@ -806,9 +813,9 @@ class MultiPassResonatorSolver(WakeFieldSolver):
     Attributes
     ----------
     retune_to_rf
-        Whether the resonator is re-centred on the parent RF station's
-        design frequency at every pass. Set from the constructor argument
-        of the same name, and from nothing else.
+        Whether the resonance follows the parent RF station's design
+        frequency through every ring section. Set from the constructor
+        argument of the same name, and from nothing else.
     delta_f
         The frequency offset in [Hz], as a plain float. Applied on every
         pass when ``retune_to_rf`` is true, once at late init when it is
@@ -842,6 +849,29 @@ class MultiPassResonatorSolver(WakeFieldSolver):
     entry the retuning path writes -- once, in
     :meth:`on_wakefield_init_simulation`, before the storage time is
     derived from the resulting decay time.
+
+    **Resonance history with retuning.** One cavity has one resonance.
+    With ``retune_to_rf=True`` it is
+    ``omega_k = omega_rf_design(beta_k) + 2 pi delta_f`` in ring section
+    ``k``, where ``beta_k`` is the design velocity there. Between two
+    passages of the parent station the design energy steps at every RF
+    station in between, so the phase the resonator accumulates is
+    ``Phi = sum_k omega_k T_k`` over the sections, ``T_k`` being their
+    duration. The wake of a stored deposit is evaluated at the frequency
+    ``omega`` of the current passage and rotated by the rest,
+    ``delta_phi = Phi - omega sum_k T_k``. The sections are rebuilt at
+    every passage by walking a copy of the reference of the beam that
+    deposited last through the ring, in the direction of that beam, up to
+    the arrival of the current one (``_walk_design_rf``): the same
+    elements and energy programme the cavity feedback rebuilds its coarse
+    grid from. An element that changes the energy along its length
+    (:class:`~blond.physics.drifts.DriftSubstepped`) counts as one
+    section at the frequency it ends on.
+
+    The damping ``exp(-omega t / 2 Q)`` follows the same history, by the
+    factor ``exp(-delta_phi / 2 Q)``. With a single RF station the design
+    RF only changes at the passages, and the frequency of the last passage
+    holds for the whole interval.
 
     **Multiple resonances with retuning.** Only the first frequency of the
     first source is retuned, and only that source's carried wake is
@@ -884,6 +914,9 @@ class MultiPassResonatorSolver(WakeFieldSolver):
     counter-rotating beam with ``R_CR`` unset (it bakes the cross-sign array
     up front and cannot cheaply single out the lone-beam case).
     """
+
+    # Elements of the ring, found from the ring itself already.
+    skip_find_instances_attributes = ["_elements_ahead"]
 
     def __init__(
         self,
@@ -928,7 +961,8 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         self._wake_function_time: deque[NumpyArray] = deque()
 
         # Phase-clock state for the accumulated-phase correction under a retuned
-        # (accelerating) resonator. ``_phase_clock`` integrates ``omega dt``;
+        # (accelerating) resonator. ``_phase_clock`` integrates ``omega dt``
+        # over the ring sections;
         # per stored profile we keep its value and the reference time at deposit,
         # so the carried wake can be rotated by the phase the real, frequency-
         # ramping cavity accrues beyond evaluating it at the current frequency.
@@ -936,6 +970,21 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         self._past_profile_deposit_time: deque[float] = deque()
         self._phase_clock: float = 0.0
         self._active_omega: float | None = None
+
+        # What rebuilds the design RF between two passages, see
+        # ``_walk_design_rf``. The ring is read at late init; a solver
+        # wired by hand keeps the frequency of its last passage.
+        self._n_rf_stations_in_ring: int = 0
+        self._n_ring_sections: int = 0
+        # Per direction of rotation (index `is_counter_rotating`), the
+        # elements in the order the beam meets them behind this solver,
+        # each with whether it lies behind the start of the next turn.
+        self._elements_ahead: tuple[
+            tuple[tuple[AltersReference, bool], ...], ...
+        ] = ((), ())
+        self._last_reference: ReferenceCoordinates | None = None
+        self._last_turn: int | None = None
+        self._last_is_counter_rotating: bool = False
 
         self._allow_delta_t_zero = allow_delta_t_zero
         # One-shot latch for the runtime warning below: a meeting-azimuth
@@ -1042,9 +1091,69 @@ class MultiPassResonatorSolver(WakeFieldSolver):
                 "in further sources (or in a separate solver)."
             )
 
+        if self.retune_to_rf:
+            self._map_elements_ahead(ring=simulation.ring)
+
         self._apply_fixed_frequency_offset()
 
         self._determine_storage_time()
+
+    def _map_elements_ahead(self, ring: Ring) -> None:
+        """
+        List the reference-altering elements behind this solver.
+
+        Parameters
+        ----------
+        ring
+            Ring holding the parent wakefield, either as an element or as
+            the local wakefield of its RF station.
+
+        Raises
+        ------
+        ValueError
+            If a ring with several RF stations holds neither the parent
+            wakefield nor its RF station.
+        """
+        elements = tuple(ring.elements.elements)
+        self._n_rf_stations_in_ring = sum(
+            isinstance(element, RFStationBaseClass) for element in elements
+        )
+        if self._n_rf_stations_in_ring <= 1:
+            return
+        self._n_ring_sections = len(ring.section_lengths)
+
+        wakefield = self._parent_wakefield
+        # A local wakefield acts before its station changes the energy, so
+        # the station itself is the first element ahead of it.
+        for host in (wakefield, wakefield._parent_rf_station):
+            host_index = next(
+                (i for i, element in enumerate(elements) if element is host),
+                None,
+            )
+            if host_index is not None:
+                break
+        else:
+            raise ValueError(
+                "retune_to_rf=True needs the wakefield or its parent RF "
+                "station to be an element of the ring, to follow the "
+                "design RF from one passage to the next."
+            )
+
+        def elements_ahead(ordered, index):
+            return tuple(
+                (element, is_next_turn)
+                for part, is_next_turn in (
+                    (ordered[index:], False),
+                    (ordered[:index], True),
+                )
+                for element in part
+                if isinstance(element, AltersReference)
+            )
+
+        self._elements_ahead = (
+            elements_ahead(elements, host_index),
+            elements_ahead(elements[::-1], len(elements) - 1 - host_index),
+        )
 
     def _apply_fixed_frequency_offset(self) -> None:
         """
@@ -1318,7 +1427,7 @@ class MultiPassResonatorSolver(WakeFieldSolver):
             if need_rotation:
                 # Rotate the carried wake of the retuned (ramping) resonance
                 # by the phase it accrues beyond evaluating it at the
-                # current frequency: delta_phi = integral(omega dt) -
+                # current frequency: delta_phi = sum_k omega_k T_k -
                 # omega_now * elapsed. It is zero with no acceleration
                 # (omega constant) and for the current pass, so single-pass
                 # / static behaviour is unchanged.
@@ -1358,7 +1467,135 @@ class MultiPassResonatorSolver(WakeFieldSolver):
                     wake = wake * np.cos(delta_phi) - wake_quadrature * np.sin(
                         delta_phi
                     )
+                    # the damping follows the same frequencies
+                    wake *= np.exp(
+                        -delta_phi / (2 * float(source._quality_factors[0]))
+                    )
                 self._wake_function_vals[prof_ind] += wake
+
+    def _design_center_frequency(self, beta: float) -> float:
+        """
+        Resonance frequency at a given design velocity.
+
+        Parameters
+        ----------
+        beta
+            Reference velocity as a fraction of the speed of light.
+
+        Returns
+        -------
+        center_frequency
+            Design RF of the parent station plus ``delta_f``, in [Hz].
+        """
+        return (
+            self._parent_wakefield._parent_rf_station.calc_omega_rf_design(
+                beam_beta=beta,
+                ring_circumference=self._circumference,
+            )
+            / (2 * np.pi)
+            + self.delta_f
+        )
+
+    def _walk_design_rf(
+        self, current_time: float
+    ) -> list[tuple[float, float]]:
+        """
+        Rebuild the resonance between the last passage and now.
+
+        A copy of the reference of the beam that passed last is tracked
+        through the elements behind this solver, in the direction of that
+        beam. The energy after an RF station is read from the energy
+        programme rather than by tracking the station, which would change
+        the state of an element this solver does not own.
+
+        Parameters
+        ----------
+        current_time
+            Reference time of the current passage, in [s]. The last
+            segment ends here, also when a beam of the other direction
+            arrives inside a section.
+
+        Returns
+        -------
+        segments
+            Angular resonance frequency [rad/s] and duration [s] of every
+            segment, in time order.
+
+        Raises
+        ------
+        RuntimeError
+            If a whole turn does not advance the reference time.
+        """
+        reference = copy(self._last_reference)
+        is_counter_rotating = self._last_is_counter_rotating
+        turn = self._last_turn
+        # The walked time and the one of the beam are sums of the same
+        # terms; two beams may order them differently.
+        tolerance = 1e-12 * abs(current_time)
+        segments: list[tuple[float, float]] = []
+        while True:
+            turn_start_time = reference.time
+            for element, is_next_turn in self._elements_ahead[
+                is_counter_rotating
+            ]:
+                if isinstance(element, RFStationBaseClass):
+                    if element._magnetic_cycle is not None:
+                        section = element.section_index
+                        reference.total_energy = (
+                            element._magnetic_cycle.get_target_total_energy(
+                                turn_i=turn + is_next_turn,
+                                section_i=(
+                                    self._n_ring_sections - section - 1
+                                    if is_counter_rotating
+                                    else section
+                                ),
+                                reference_time=reference.time,
+                                particle_type=reference.particle_type,
+                            )
+                        )
+                    continue
+                start_time = reference.time
+                element.track_reference(reference)
+                is_last = reference.time >= current_time - tolerance
+                end_time = current_time if is_last else reference.time
+                if end_time > start_time:
+                    omega = (
+                        2
+                        * np.pi
+                        * float(self._design_center_frequency(reference.beta))
+                    )
+                    segments.append((omega, end_time - start_time))
+                if is_last:
+                    return segments
+            if reference.time <= turn_start_time:
+                raise RuntimeError(
+                    "The elements of the ring do not advance the reference "
+                    "time, so the design RF between two passages cannot be "
+                    "rebuilt."
+                )
+            turn += 1
+
+    def _phase_since_last_passage(self, current_time: float) -> float:
+        """
+        Phase the retuned resonance accumulated since the last passage.
+
+        Parameters
+        ----------
+        current_time
+            Reference time of the current passage, in [s].
+
+        Returns
+        -------
+        phase
+            ``sum_k omega_k T_k`` over the ring sections in between, in
+            [rad].
+        """
+        interval = current_time - self._last_reference_time
+        if self._n_rf_stations_in_ring > 1 and interval > 0:
+            segments = self._walk_design_rf(current_time)
+            if any(omega != self._active_omega for omega, _ in segments):
+                return sum(omega * duration for omega, duration in segments)
+        return self._active_omega * interval
 
     def _update_potential_sources(self, beam: BeamBaseClass) -> None:
         """
@@ -1373,12 +1610,10 @@ class MultiPassResonatorSolver(WakeFieldSolver):
             Beam class to interact with this element.
         """
         current_time = beam.reference.time
-        # Integrate omega dt over the interval just elapsed, at the frequency
-        # that was active during it (set at the previous retuning).
+        # Integrate omega dt over the interval just elapsed, at the design RF
+        # of every ring section in between.
         if self._active_omega is not None:
-            self._phase_clock += self._active_omega * (
-                current_time - self._last_reference_time
-            )
+            self._phase_clock += self._phase_since_last_passage(current_time)
         self._update_past_profile_times_wake_times(
             current_time, is_counter_rotating=beam.is_counter_rotating
         )
@@ -1413,17 +1648,19 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         # otherwise the resonator keeps its configured centre frequency
         # (and no parent RF station is required).
         if self.retune_to_rf:
+            if self._n_rf_stations_in_ring > 1:
+                # where the next passage starts to rebuild the design RF
+                self._last_reference = copy(beam.reference)
+                self._last_is_counter_rotating = bool(beam.is_counter_rotating)
+                self._last_turn = (
+                    self._parent_wakefield._parent_rf_station._turn_counter
+                ).value
             dummy_reference = deepcopy(beam.reference)
             self._parent_wakefield._parent_rf_station.track_reference(
                 dummy_reference, is_counter_rotating=beam.is_counter_rotating
             )
             self._parent_wakefield.sources[0]._center_frequencies[0] = (
-                self._parent_wakefield._parent_rf_station.calc_omega_rf_design(
-                    beam_beta=dummy_reference.beta,
-                    ring_circumference=self._circumference,
-                )
-                / (2 * np.pi)
-                + self.delta_f
+                self._design_center_frequency(dummy_reference.beta)
             )
             # Remember the now-active angular frequency for the phase clock.
             self._active_omega = float(

@@ -33,14 +33,15 @@ helpers.
 The same production code is also unit-tested one directory higher, in
 ``tests/unittests/physics/feedbacks/`` itself. Those modules are documented
 here too, under `Shared feedback-machinery tests`_, because they pin
-invariants the mucol suites rely on and nothing else does. Three further
+invariants the mucol suites rely on and nothing else does. A few further
 classes that the feedback depends on live with the subsystems they belong to
 (profiles, resonator solvers, RF stations); they are documented under
 `Guards tested outside the feedbacks tree`_ with their home paths.
 
 The concepts these tests exercise -- the coarse and fine grids, the
 demodulation frame, backfill versus reverse traversal, the kick frame and
-the multi-section registration phase -- are defined in
+the one resonance the beam- and generator-driven voltage share -- are
+defined in
 :ref:`mucol_cavity_feedback_overview`; this page assumes them, and adds only
 the recurring test-side conventions of `Common physics context`_ below.
 
@@ -76,9 +77,7 @@ Non-driven / operating-point cavity
     With the generator current set to zero (and ``initial_voltage = 0``) the
     feedback's antenna voltage is *only* the beam-induced voltage, so it can be
     compared directly with a resonator wake. When a full ``Simulation`` is
-    tracked, the cavity is instead held at its operating point -- chosen
-    while a cold cavity still tripped the coarse-grid beam-kick check,
-    removed on 2026-09-11 --
+    tracked, the cavity is instead held at its operating point
     (``initial_voltage = V_design`` with the matched generator current
     ``I_g = V / (2 (R/Q) Q_L)``) and the beam-induced part is isolated by
     subtracting a **zero-intensity reference run** (exact, by linearity of the
@@ -102,19 +101,25 @@ Retuning reference
     ``MultiPassResonatorSolver`` can either hold its resonance fixed or
     follow the RF as the ring accelerates. The comparisons on this page use
     the *retuning* form, ``retune_to_rf=True``, with no ``delta_f``: the
-    feedback refuses a station RF-frequency offset, so the RF is the
-    design RF. (``delta_f`` is a pure frequency offset in Hz on top of the
-    design frequency.) The two arguments are orthogonal: ``retune_to_rf`` alone decides whether the resonator
-    follows the RF, and no spelling of ``delta_f`` switches it on. The
-    fixed-frequency form, ``retune_to_rf=False``, is the higher-order-mode
-    wake of ``TestFixedFrequencyWakeWithSubsteppedFrame``; it also accepts
-    a ``delta_f``, which offsets the constructed centre frequency once.
+    resonance is the design RF of every ring section, also between two
+    passages, which is the resonance history of the feedback. (``delta_f`` is
+    a pure frequency offset in Hz on top of the design frequency.) The two
+    arguments are orthogonal: ``retune_to_rf`` alone decides whether the
+    resonator follows the RF. The fixed-frequency form,
+    ``retune_to_rf=False``, is the higher-order-mode wake of
+    ``TestFixedFrequencyWakeWithSubsteppedFrame``; it also accepts a
+    ``delta_f``, which offsets the constructed centre frequency once.
 
-Accumulated phase under acceleration
-    When the beam accelerates, the RF frequency slips turn to turn, so the
-    carried cavity wake winds up the *accumulated* phase
-    :math:`\theta(t) = \int \omega(t)\,dt` rather than a fixed
-    :math:`\omega_0 t`. The phase-under-acceleration tests check exactly this.
+One resonance under acceleration
+    The beam- and the generator-driven voltage of a cavity ring at the same
+    frequency: the design RF ``omega_k`` of the ring segment ``k`` the beam
+    is in, plus the constant ``delta_omega_cavity_resonance``. Between two
+    passages of a station the carried voltage therefore advances by
+    ``sum_k (omega_k + delta_omega_cavity_resonance) T_k`` over the segments
+    in between, and not by one frequency times the elapsed time. The tests on
+    a ramp compare the feedback with references that build this phase on their
+    own: the lab-frame sum of all deposits, the generator energy balance, the
+    analytic multi-pass wake and the retuning solver.
 
 
 Test modules
@@ -134,9 +139,7 @@ validation of an explicit ``voltage_setpoint`` and the fine-grid seed.
 ~~~~~~~~~~~~~~~~~~~~~~
 
 The coarse step on RCS1 parameters. ``setUp`` builds a feedback instance with
-RCS1 four-station parameters on a mocked ``StaticProfile``. The step-size and
-beam-kick tripwire tests that used to live here were deleted with the
-forward-Euler validity guard on 2026-09-11.
+RCS1 four-station parameters on a mocked ``StaticProfile``.
 
 ``test_circuit_track_applies_delta_omega_phase_shift``
     Drives ``circuit_track`` with zero generator/beam current and a constant
@@ -199,8 +202,7 @@ returns the complex seed antenna voltage, and ``n_pretrack`` /
 The coarse-grid step is the exact exponential propagator. Over one step the
 per-cavity envelope obeys ``dV/dt = lambda V + s`` with the source ``s`` held
 constant, so ``V_{n+1} = e^L V_n + s dt (e^L - 1)/L`` with ``L = lambda dt``
-(the derivation, and why the retired forward-Euler step was only its
-first-order truncation, is in the Notes of
+(the derivation is in the Notes of
 ``IQCavityFeedbackCoarseGrid._advance_coarse_voltage``). The expected values
 are spelled out by hand with ``np.exp``, on steps large enough that a
 first-order truncation would be off by percent rather than by ULPs.
@@ -217,11 +219,11 @@ first-order truncation would be off by percent rather than by ULPs.
     kernel and on the Python reference path alike (one subtest each).
 ``test_pure_detuning_preserves_magnitude``
     Under pure detuning (``delta_omega_cavity_resonance dt = 0.5``, no decay, no drive) the
-    exact step is a rotation by 0.5 rad with ``|V|`` preserved; the retired
-    forward-Euler step grew ``|V|`` by ``sqrt(1.25)`` there.
+    exact step is a rotation by 0.5 rad with ``|V|`` preserved; a first-order
+    step would grow ``|V|`` by ``sqrt(1.25)`` there.
 ``test_solver_switch_is_rejected``
-    Passing the retired coarse-solver switch keyword (``True`` or ``False``)
-    to the constructor raises ``TypeError``.
+    There is one coarse propagator: a keyword that selects another one
+    (``True`` or ``False``) raises ``TypeError``.
 
 ``TestSharedCoarseStepArithmetic``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -294,7 +296,7 @@ grid whose centres are ``(k + 0.5) t_rf``.
 
 ``test_charge_before_first_coarse_centre_is_accepted``
     A window starting at ``0.5 pi`` (left of ``c0``) *with* charge is tracked
-    and produces a fine-grid antenna voltage. Until 2026-09-12 it raised.
+    and produces a fine-grid antenna voltage.
 ``test_first_cell_deposit_stays_out_of_the_seed``
     Undriven cavity with zero carried state, a 50 A deposit in the FIRST
     coarse cell and a charge-free fine window: the coarse grid shows the
@@ -314,10 +316,11 @@ grid whose centres are ``(k + 0.5) t_rf``.
 Unit tests for the standalone generator-current controller
 (``blond.physics.feedbacks.generator_current_controller``): the
 phase-preserving magnitude clamp, the klystron-power-to-current conversion, the
-abstract controller interface, the saturating PI control law, the
-construction-time fixing of the loop delay and the frame the PI error is handed
-over in. The controller is pure signal processing, so all but the last of these
-drive it with plain numbers -- no cavity, profile or ``Simulation``.
+abstract controller interface, the saturating PI control law with its two
+anti-windup schemes, the construction-time fixing of the loop delay and the
+frame the PI error is handed over in. The controller is pure signal
+processing, so all but the last of these drive it with plain numbers -- no
+cavity, profile or ``Simulation``.
 
 ``TestClampMagnitude``
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -390,33 +393,28 @@ The saturating PI control law mapping a voltage error to a generator current.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``n_delay`` is read-only. The delay line is a fixed-size circular buffer sized
-once from the constructor value, so a post-construction write used to be
-silently ignored: a user retuning the loop delay got neither a delay change nor
-a complaint.
+once from the constructor value, so a later write could not change the delay;
+it is refused instead of being ignored.
 
 ``test_n_delay_reads_back_the_constructor_value``
-    The documented read surface is unchanged, for ``n_delay`` 0, 1 and 7.
+    ``n_delay`` returns the constructor value, for 0, 1 and 7.
 ``test_n_delay_is_a_property_over_private_storage``
     The value lives on ``_n_delay``; ``n_delay`` is a ``property``.
 ``test_assigning_n_delay_raises``
-    A post-construction retune raises ``AttributeError`` instead of being
-    dropped.
+    Assigning ``n_delay`` on a built controller raises ``AttributeError``.
 ``test_delay_line_length_tracks_the_constructor_value``
     The delay line holds ``n_delay + 1`` errors, from the constructor value.
 ``test_int_coercion_still_applies``
-    A float loop delay is still coerced to ``int``.
+    A float loop delay is coerced to ``int``.
 
 ``TestDelayLineStateHandoff``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The delay line is a circular buffer, and must behave exactly like the deque it
-replaced. The representation is a performance decision: the controller hands
-its delay line to the compiled envelope scan once per tracked span, and a deque
-has to be rebuilt element by element in Python on the way back -- O(``n_delay``)
-per span. That is invisible at the 2-sample delay of a fast trim loop and
-dominates once a physically slow LLRF pushes the delay to ~1300 samples
-(measured 12.9 ms per turn against 0.10 ms, a 132x difference). These tests pin
-the observable behaviour the refactor must not change.
+The delay line is a circular buffer and must behave exactly like a deque of
+``n_delay + 1`` errors. The controller hands it to the compiled envelope scan
+at every tracked span; a deque would have to be rebuilt element by element in
+Python on the way back, which dominates at the delay of ~1300 samples of a
+physically slow LLRF. These tests pin the observable behaviour.
 
 ``test_matches_the_deque_law_bit_for_bit``
     Buffer and deque agree exactly -- ``assertEqual``, not a tolerance --
@@ -427,31 +425,62 @@ the observable behaviour the refactor must not change.
 ``test_scan_state_hands_out_a_copy``
     The buffer handed to the kernel is a copy, not the live state, so
     scribbling over the handed-out buffer must not reach the controller.
-    The contract was motivated by the (since removed) saturation fallback,
-    under which a kernel result could be thrown away and the span re-run on
-    the reference path; a copy is still the right contract without it.
 ``test_delay_line_reports_oldest_first``
     The deque view keeps oldest-to-newest order across a buffer wrap.
+
+``TestDirectionalAntiWindup``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The opt-in anti-windup scheme ``anti_windup="directional"``. The klystron
+clamp limits the magnitude of the command and leaves its phase free, so the
+integrator can only wind up outward. On a clamped sample the scheme drops
+the part of the integral increment that pushes the command further out and
+keeps the rest; ``"conditional"``, the default, freezes the whole increment.
+Most tests use a pure integral controller (``K_i = 1e-3``) whose bias of 2
+is twice its limit of 1, so it is saturated from the first sample and the
+command stays close to the real axis.
+
+``test_the_default_is_the_conditional_freeze``
+    Without the argument ``anti_windup`` reads ``"conditional"``.
+``test_an_unknown_scheme_is_refused``
+    ``anti_windup="freeze"`` raises ``ValueError`` naming the argument.
+``test_a_tangential_increment_is_kept``
+    An error of ``1j``, across the command. The directional integral equals
+    the error minus its projection on the command, has no component along
+    the command (both to 15 decimal places) and keeps nearly all of the
+    increment (imaginary part 1 to 6 places). The conditional integral of
+    the same step stays exactly zero.
+``test_an_inward_increment_is_kept_whole``
+    An error of ``-0.5`` pulls the command back towards the limit circle, so
+    the integral is exactly ``-0.5``.
+``test_an_outward_increment_is_dropped``
+    Ten steps with an error of ``+10`` along the command leave the integral
+    at zero to 12 decimal places. A failure means that the scheme winds up.
+``test_outward_is_judged_by_the_integral_term``
+    With ``K_i = -1e-3`` the error ``+0.5`` drives the command inward and is
+    kept exactly: the direction is that of ``K_i`` times the increment, not
+    that of the error.
+``test_below_the_limit_it_is_the_conditional_law``
+    200 random errors through a PI with a three-sample delay, without a limit
+    and with one that is never reached (1e3): the outputs and the final
+    integral of the two schemes are exactly equal.
 
 ``TestPIErrorFrame``
 ~~~~~~~~~~~~~~~~~~~~
 
 The error must reach the controller in the frame the generator current acts in.
-The composed coarse voltage is ``V = V_beam + V_gen exp(-i (phi_rf_loop +
-phi_acc))`` and the error is read out in the kick frame, ``e_kick = V_set - V
-exp(+i phi_acc)``; the controller's output is a generator current driving
-``V_gen`` in the design frame, so ``d(V_kick) / d(I_gen)`` carries ``exp(-i
-phi_rf_loop)``. Handing ``e_kick`` over unrotated would multiply the open-loop
-gain by that rotation, which inverts the proportional path past a phase-loop
-offset of ``pi / 2``. This is the one class in the module that builds a
-feedback -- with a recording stub controller -- rather than driving the
-controller alone. The station clock is driven through a patched
-``phi_rf_loop`` and the forward segment's ``_forward_accumulated_phase``.
+The coarse voltage is ``V = V_beam + V_gen exp(-i phi_rf_loop)`` and the error
+is formed on it, ``e_kick = V_set - V``. The controller's output is a generator
+current driving ``V_gen`` in the design frame, so ``dV / dI_gen`` carries
+``exp(-i phi_rf_loop)``. Handing ``e_kick`` over unrotated would multiply the
+open-loop gain by that rotation, which inverts the proportional path past a
+phase-loop offset of ``pi / 2``. This is the one class in the module that builds
+a feedback -- with a recording stub controller -- rather than driving the
+controller alone. The station clock is set through a patched ``phi_rf_loop``.
 
 ``test_error_is_rotated_into_the_generator_frame``
-    With ``phi_rf_loop = 0.9``, a unit antenna voltage, a zero setpoint and
-    no accumulated phase, the recorded error is exactly
-    ``-exp(+i phi_rf_loop)``.
+    With ``phi_rf_loop = 0.9``, a unit antenna voltage and a zero setpoint,
+    the recorded error is ``-exp(+i phi_rf_loop)`` to 12 decimal places.
 ``test_no_offset_leaves_the_error_untouched``
     Without a phase-loop offset the rotation is exactly unity, so the
     error is ``-1 + 0j``.
@@ -481,6 +510,57 @@ Klystron power from the generator current.
     Called without an argument, ``generator_power()`` reads the stored
     ``generator_current_coarse_grid`` -- equal element-wise to passing that
     array explicitly, and carrying real watts (non-vacuous).
+
+``TestReflectedPower``
+~~~~~~~~~~~~~~~~~~~~~~
+
+The reflected-power readout ``reflected_power()`` against analytic steady
+states of the cavity. The solver drives the envelope with ``2 I_gen -
+I_beam``, so the forward wave is ``V_for = (R/Q) Q_L I_gen``; total reflection
+without beam and zero reflection at the matched point then leave no free
+factor in the definition. The voltages are set by hand from the formulas,
+nothing is tracked. The readout has to subtract the generator current in the
+frame of the composed antenna voltage, which the last four tests check.
+
+``test_superconducting_cavity_without_beam_reflects_everything``
+    At ``V = 2 (R/Q) Q_L I_gen`` the ratio of reflected to forward power is 1
+    to 9 decimal places: there are no wall losses and no beam to take power.
+``test_detuned_cavity_without_beam_still_reflects_everything``
+    The same with the detuned steady state ``2 (R/Q) Q_L I_gen / (1 - i tan
+    psi)`` for ``tan psi`` of -2.071, -0.5, 0 and 1.3. Detuning turns the
+    field but dissipates nothing.
+``test_beam_matched_cavity_reflects_nothing``
+    At ``V = (R/Q) Q_L I_gen``, where the beam takes the whole forward wave,
+    the reflected power is 0 W to 9 decimal places.
+``test_power_balance_forward_minus_reflected_is_beam_power``
+    ``P_for - P_refl = 0.5 Re(V I_beam*)`` for five random pairs of complex
+    currents at the on-resonance steady state ``V = (R/Q) Q_L (2 I_gen -
+    I_beam)``, to ``1e-9`` of the forward power. A wrong factor in front of
+    the antenna voltage fails here.
+``test_reflected_power_defaults_to_the_coarse_grid``
+    Without arguments the readout uses the stored coarse grids of generator
+    current and antenna voltage; the result equals passing both arrays
+    explicitly and is not zero.
+``test_generator_current_is_rotated_into_the_antenna_frame``
+    A beam-free steady state composed with a generator frame rotation ``r``
+    of -20 degrees still reflects everything (12 decimal places). Passing a
+    unit rotation explicitly gives ``|2 r - 1|^2`` instead, which must differ
+    from 1 by more than 0.1: the unrotated readout reports more reflected
+    than forward power.
+``test_power_balance_holds_in_the_composed_frame``
+    The power balance again, for five random frame rotations and current
+    pairs with ``V = (R/Q) Q_L (2 r I_gen - I_beam)``, to ``1e-9`` of the
+    forward power.
+``test_default_rotation_is_the_feedbacks_current_one``
+    Without backfill rotations ``reflected_current()`` uses the passage's
+    generator frame rotation (``exp(0.4i)`` here), and a fresh feedback
+    carries a rotation of exactly 1.
+``test_default_rotation_is_per_cell_on_the_coarse_grid``
+    A grid of two backfill cells and one forward cell, each with its own
+    rotation. The default readout, and the readout of the stored coarse
+    voltage array passed explicitly, equal the per-cell one exactly; a copy
+    of that array gets the passage's rotation. The two readouts differ on
+    both backfill cells and agree on the forward cell.
 
 ``TestFeedbackControllerDelegation``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -615,8 +695,8 @@ phase-loop step (beam-induced field kept in place, generator walk-off,
 closed-loop damping), the numba-kernel bit identity and the refusal of a
 station RF-frequency offset are guarded end to end here as well.
 Setting the ``PI_TRACKING_PRINT_PINS`` environment variable prints the
-recorded trajectories instead (used to regenerate the pins); while the pins
-are unrecorded (``None``) the pin tests skip.
+recorded trajectories, from which the pins are taken; without pins (``None``)
+the pin tests skip.
 
 ``TestDrivenSteadyStateFastRamp``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -626,22 +706,16 @@ matched generator bias and no beam the coarse recursion has the exact fixed
 point ``V_ss = 2 (R/Q) Q_L I_gen = V_design``, independent of the RF frequency
 and of the step size, so an on-resonance constant-drive cavity
 (``use_controller=False``, zero intensity) must sit at ``V_ss`` however fast
-the ramp moves and however many stations the ring has. Multi-section used to
-rotate the carried antenna-voltage *state* by the per-turn grid-vs-carrier
-registration phase (per passage ``dPsi = sum_k (omega_prev - omega_k)
-T_seg,k``, with ``omega_prev`` the previous passage's forward-segment design
-frequency), which also hit the generator-driven field and dragged ``|V_ant|``
-off ``V_ss`` by ~0.6 % per turn; the phase is now carried on the
-demodulation/readout carrier, leaving the driven steady state exact. Each test
-gates the end-of-turn ``|V_ant|`` at ``1e-8`` relative over five fast-ramp
-turns -- far above the ~2e-12 single-section floor and far below the ~3e-2 the
-state rotation produced.
+the ramp moves and however many stations the ring has. A phase applied to the
+carried voltage itself would turn the generator-driven field too, and the
+constant drive would pull it back, which shows as a drift of ``|V_ant|``. Each
+test gates the end-of-turn ``|V_ant|`` at ``1e-8`` relative over five fast-ramp
+turns.
 
 ``test_single_section_holds_steady_state``
-    Control: one station holds ``V_ss`` on the fast ramp (the ~2e-12
-    floor, asserted at the shared ``1e-8`` gate).
+    Control: one station holds ``V_ss`` on the fast ramp.
 ``test_multi_section_holds_steady_state``
-    Two stations must hold it too -- the regression under test.
+    Two stations, one backfill segment per passage.
 ``test_four_sections_hold_steady_state``
     Four stations: three backfill segments per passage.
 
@@ -653,69 +727,48 @@ whole forward power on every coarse cell of every passage, backfill span
 included: ``reflected_power() / generator_power()`` is gated at ``1e-8``
 from ``1`` over three fast-ramp turns (``TestReflectedPower`` in
 ``test_generator_current_pi_feedback.py`` pins that limit on single
-samples). The grid composes the generator component with each cell's own
-rotation, so the default readout must subtract the generator current with
-the same one; with the passage's rotation on a backfill cell the ratio
-becomes ``|2 exp(i delta) - 1|^2 ~ 1 + 2 delta^2``, ``delta`` being the phase
-still to accumulate there. Measured with the passage's rotation as the
-default: 1.038 to 1.039 on two sections and 1.084 to 1.089 on four, on the
-first backfill cell of every station's second and later passages; with the
-per-cell default the ratio is within 2.2e-15 of 1 on every cell. The
-forward span must pass under both readouts, and each ramped test requires
-the readout with the passage's rotation passed explicitly to deviate by
-more than ``1e-3`` somewhere on the backfill span, so a pass is not
-vacuous.
+samples).
+
+The grid composes the generator component of each cell with the phase-loop
+offset in force there, so the default readout must subtract the generator
+current with the same rotation. The two ramped tests step ``phi_rf_loop`` of
+every station to 0.1 rad after turn 0. The backfill span of the next passage
+still lies before that step; read with the passage's rotation, its cells would
+reflect ``|2 exp(0.1i) - 1|^2``, i.e. 1.02 times the forward power. Each ramped
+test therefore also reads the power with the passage's rotation passed
+explicitly: that must hold on the forward span and deviate by more than
+``1e-3`` somewhere on the backfill span, so a pass is not vacuous.
 
 ``test_two_sections_fast_ramp``
     Two sections: the backfill span is half of every passage.
 ``test_four_sections_fast_ramp``
     Four sections: three backfill segments per passage.
-``test_constant_energy_control_four_sections``
-    Control: without a ramp every rotation is exactly unity, so the
-    passage's rotation must pass the ``1e-8`` gate on the backfill cells
-    too; a failure of the ramped cases then comes from the ramp.
-
-``TestTrackReadsTheForwardSegmentPhase``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Records every passage of a driven, beam-free fast ramp and checks where the
-accumulated phase comes from; beam-free because the phase bookkeeping is the
-only thing under test.
-
-``test_carrier_phase_is_the_forward_segment_phase``
-    On two sections, every passage's ``_forward_accumulated_phase`` is
-    exactly the forward segment's ``accumulated_phase``
-    (``segments[-1].accumulated_phase``).
-``test_forward_phase_grows_by_the_backfill_increment``
-    From one passage to the next the forward segment's phase grows by exactly
-    ``sum_k (omega_prev - omega_k) T_seg,k`` over the backfill segment
-    records, ``omega_prev`` being the previous forward segment's frequency;
-    the ramp really accumulates a non-zero phase.
-``test_single_section_accumulates_exactly_zero``
-    With one section every segment of every passage stores exactly ``0.0``.
+``test_no_offset_control_four_sections``
+    Control: the same ramp without a phase-loop step. Every rotation is then
+    unity, and the passage's rotation passes the ``1e-8`` gate on the backfill
+    cells too: the ramp itself rotates nothing.
 
 ``TestKickFrameVoltageIsContinuousAcrossBackfill``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The kick-frame antenna voltage must not jump where the grid only changes
-hands. Fast ramp, three turns, beam on, on resonance. A zero-gain,
-zero-bias recording controller, with zero feedforward bias and initial
-voltage, keeps the generator component exactly zero, so the kick-frame
-voltage of each tracked cell is ``pi_setpoint - error``; the premises (one
-error per cell, silent generator, sum equal to the beam component,
-``phi_rf_loop == 0``, charge-free edge cells) are asserted
-first. Between adjacent deposit-free cells only the cavity decay and the
-drift ``(omega_carrier - omega_k) dt`` of the accumulated phase may change
-it. Checked from passage 1 on: every passage boundary (last forward cell of
-passage ``m`` to first backfill cell of ``m + 1``), backfill segment
-boundary, backfill-to-forward step and step inside a backfill segment. The
-gates sit ``GATE_FACTOR = 10`` above the bounds the class docstring derives
-from a largest coarse step of ``1.5 t_rf`` and the one-turn frequency
-change: about ``3.3e-4`` rad in phase and ``3.7e-5`` in magnitude, on cells
-holding more than ``1e5`` V. Composing and regulating the backfill span
-with the passage's final phase made the voltage jump at the passage
-boundary by the whole per-passage increment, 0.136 to 0.140 rad on two
-sections and 0.203 to 0.211 rad on four, 400 to 650 times the phase gate.
+The kick-frame antenna voltage must not jump where nothing happens. Fast ramp,
+three turns, beam on, on resonance. Without a deposit between two adjacent
+coarse cells only the cavity decay changes the voltage; its phase against the
+design RF of the segments stays.
+
+A zero-gain, zero-bias recording controller, with zero feedforward bias and
+initial voltage, keeps the generator component exactly zero, so the voltage of
+each tracked cell is ``pi_setpoint - error``. These premises are asserted first
+(one error per cell, silent generator, sum equal to the beam component,
+``phi_rf_loop == 0``, charge-free edge cells). Checked from passage 1 on: every
+passage boundary (last forward cell of passage ``m`` to first backfill cell of
+``m + 1``), backfill segment boundary, backfill-to-forward step and step inside
+a backfill segment, on cells holding more than ``1e5`` V.
+
+The phase gate is ``1e-13`` rad, which is rounding. The magnitude gate is ten
+times the decay over the longest coarse step of ``1.5 t_rf``, about ``3.7e-5``.
+A resonance other than the design RF of the segment being replayed turns the
+voltage inside the backfill span and fails the phase gate.
 
 ``test_two_sections_fast_ramp``
     Two sections, one backfill segment per passage; also asserts that the
@@ -724,25 +777,23 @@ sections and 0.203 to 0.211 rad on four, 400 to 650 times the phase gate.
     Four sections, three backfill segments per passage, so the segment
     boundaries are checked (and counted) too.
 ``test_constant_energy_control_four_sections``
-    Control: without a ramp the accumulated phase is exactly zero; same
-    ring, recording and gates, so a failure of the ramped cases comes from
-    the ramp, not the fixture.
+    Control: the same ring, recording and gates without a ramp, so a failure
+    of the ramped cases alone comes from the ramp, not the fixture.
 ``test_single_section_control_fast_ramp``
-    Control: one section accumulates no phase and has no backfill span on
-    its later passages, so only the passage boundary is checked.
+    Control: one section has no backfill span on its later passages, so only
+    the passage boundary is checked.
+
 
 ``TestDrivenFeedbackIsPhaseNeutralWithoutBeam``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A driven, beam-free cavity on its setpoint must hand the station NO phase: the
-zero-intensity phase-neutrality guarantee of the split coarse envelope, and the
-in-repo counterpart of the RCS example's
-``test_feedback_is_a_no_op_without_beam``. Two-section fast ramp (4 GeV + 20
+readout is a no-op.
+Two-section fast ramp (4 GeV + 20
 MeV/turn), zero intensity, matched generator bias, six turns; each test gates
-``max |phase_correction|`` over all turns at ``1e-12`` rad -- FP dust of the
-fine-grid solve, against the ~0.3 rad/turn the fixed bug produced on this ring
-(the registration phase ``Psi`` handed to the design-locked generator drive at
-readout).
+``max |phase_correction|`` over all turns at ``1e-12`` rad, the rounding of the
+fine-grid solve. Any phase added to the design-locked drive at the readout
+would walk the bucket off the design synchronous phase with no beam at all.
 
 ``test_matched_bias_applies_no_phase``
     Constant matched drive: the headline zero-intensity no-op.
@@ -753,8 +804,8 @@ readout).
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A detuned, PI-regulated cavity must hold its setpoint for the *whole* turn,
-backfill span included. With ``delta_omega_cavity_resonance != 0`` the matched no-beam drive is
-no longer the feedforward bias but ``I_0 (1 - i tan psi)``, ``tan psi = 2 Q_L
+backfill span included. With ``delta_omega_cavity_resonance != 0`` the matched
+no-beam drive is not the feedforward bias but ``I_0 (1 - i tan psi)``, ``tan psi = 2 Q_L
 delta_omega_cavity_resonance / omega_rf``: cancelling the detuning precession needs a reactive
 standing current, which the PI finds on the forward span. A multi-section ring
 then replays the remaining ``(N - 1) / N`` of the turn as no-beam backfill
@@ -767,7 +818,7 @@ excursion ``|dV| / V_set ~ delta_omega_cavity_resonance * T`` (independent of ``
 that seeds the fine grid the bunch is solved on, so it is not self-correcting.
 No beam is tracked on purpose: without beam loading the correct answer is
 exactly the setpoint on every coarse sample, so the assertion has no tolerance
-budget to hide in. Constant energy (63 GeV, no ramp and no frame slip), five
+budget to hide in. Constant energy (63 GeV), five
 turns, turn 1 skipped while the loop converges from ``initial_voltage``, gate
 ``1e-6`` relative.
 
@@ -813,18 +864,9 @@ One section on the fast (transition-adjacent, 4 GeV + 20 MeV/turn) ramp.
 Two sections on the operating-point (63 GeV, slow) ramp, so the pinned
 trajectories characterise a representative production regime; the
 transition-adjacent fast ramp is covered by
-``TestPIFullTrackingMultiSectionFastRamp``. The pins were last regenerated when
-the coarse envelope was split into its generator- and beam-sourced components
-and the PI error moved to the KICK-frame sum: the loop now regulates the
-applied kick, whose difference from the former raw state is ``V_beam (1 - e^{i
-Psi})`` with this slow ramp's registration phase ``Psi ~ 7e-6`` rad/turn. That
-moved ``|V_ant|`` by <= 2.4e-6 relative and the current response by <= 1.7e-6
--- marginally beyond the 1e-6 pin tolerance, a real (declared) modelling shift,
-not FP noise; the behavioural tests below independently assert that both
-stations still hold the setpoint and respond to the loading. (An earlier
-regeneration moved the registration phase from a rotation of the
-antenna-voltage state onto the demodulation/readout carrier; see
-``TestDrivenSteadyStateFastRamp``.)
+``TestPIFullTrackingMultiSectionFastRamp``. The pins hold at ``rtol = 1e-6``;
+the behavioural tests are independent of them and assert that both stations
+hold the setpoint and respond to the loading.
 
 ``test_reference_follows_energy_program``
     The reference energy gains exactly ``DELTA_E_TURN`` per turn.
@@ -844,16 +886,14 @@ The PI loop must act on **every** tracked coarse cell, the ``no_beam``
 backfill reconstruction segments included. A real LLRF regulates
 continuously; a loop confined to the forward passage is open-loop for
 ``(N - 1) / N`` of every turn on an ``N``-section ring and merely holds the
-current the forward pass last commanded (a 6 % duty cycle on 16-section
-RCS1, which is what pinned the generator at the klystron limit for 100 % of
-the recorded cells). The tests instrument the controller call count against
+current the forward pass last commanded (a 6 % duty cycle on a 16-section
+ring). The tests instrument the controller call count against
 the recorded per-turn forward and total cell counts, and read the
 generator current over the backfill span. All run in the regime where every
 frame rotation is exactly unity (multi-section, constant energy, no
 phase-loop offset), so the expectation does not depend on the frame; the
-per-cell rotations of a ramped backfill span are pinned by
-``TestKickFrameVoltageIsContinuousAcrossBackfill``. Replaces the inverted
-``TestPIBackfillSpanFrameConsistency``.
+per-cell rotations of a backfill span are pinned by
+``TestReflectedPowerIsTotalOnEveryCell``.
 
 ``test_controller_stepped_on_every_cell_two_sections``
     Two sections, constant energy: controller calls equal the *total* cell
@@ -872,48 +912,13 @@ per-cell rotations of a ramped backfill span are pinned by
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Two sections on the transition-adjacent fast (4 GeV + 20 MeV/turn) ramp -- 5x
-steeper at 1/16 the energy of the slow-ramp pins. What the pins characterise
-**now**: the split coarse envelope with a design-anchored generator component,
-the PI regulating the kick-frame sum, the registration-phase increment
-referred to the PREVIOUS passage's design carrier (see
-``RFCenterSegment.accumulated_phase``), per-cell frame rotations on the
-backfill span and the exact exponential coarse step. The pin runs at
-``rtol=1e-6``; the four physics gates in the class -- sag, loop response,
-setpoint recovery, bounded bunch -- are independent of it and sit at their
-own thresholds.
-``TestDrivenFeedbackIsPhaseNeutralWithoutBeam`` pins the zero-intensity
-behaviour these numbers build on.
-
-This is the only pin in the whole feedback suite that the registration-phase
-reference fix moved: a driven, accelerating, two-section fast ramp is exactly
-the path that fix acts on, and the surviving curvature term feeds through the
-demodulation/readout carrier into the beam-loading sag the PI regulates
-against. The shift is small -- ``v_min`` by at most ``4913 V`` on
-~``2.98e7 V`` (``1.65e-4`` relative), ``i_max_dev`` by at most ``0.049 A``
-on ~``50 A`` (``9.81e-4`` relative) -- and **turn 0 is unchanged to
-roundoff** (``1.3e-16`` relative in both), which is an independent
-confirmation from a tracked run that a station's first passage contributes
-exactly zero registration phase.
-
-The states the pins passed through before that, for anyone reading an older
-recording: the configuration was excluded outright while the registration
-phase was applied as a rotation of the antenna-voltage *state*, because it
-dragged the driven field off its steady state (see
-``TestDrivenSteadyStateFastRamp``) and a pinned trajectory would have
-characterised that drift rather than the loop; the first pins taken after
-that still encoded the driven readout-phase artefact this configuration
-exists to expose (``Psi ~ 0.14`` rad/turn/station handed to the
-generator-driven field too, with the PI partially fighting the bookkeeping
-rotation), and design-anchoring the generator component moved ``|V_ant|`` by
-up to 1.8e-2 relative and the current response by up to ~9 %.
-
-The latest regeneration, on 2026-09-11, is for the per-cell backfill frame
-rotations and the exact exponential coarse step: ``v_min`` moved by at most
-``3.46e-6`` relative (101.7 V, turn 5, section 1) and ``i_max_dev`` by at
-most ``1.03e-4`` (5.8 mA, turn 4, section 0). The exact step accounts for
-``4.0e-8`` / ``1.22e-6`` of that, including the whole turn-0 move; the rest
-is the per-cell rotation, which has no accumulated phase to act on before
-turn 1.
+steeper at 1/16 the energy of the slow-ramp pins. The pins characterise the
+source-split coarse envelope, both parts ringing at the design RF of each ring
+segment, under a PI that regulates the applied kick on every cell. They run at
+``rtol = 1e-6``; the physics gates of the class -- sag, loop response, setpoint
+recovery, bounded bunch -- are independent of them and sit at their own
+thresholds. ``TestDrivenFeedbackIsPhaseNeutralWithoutBeam`` pins the
+zero-intensity behaviour these numbers build on.
 
 ``test_reference_follows_energy_program``
     The reference energy gains exactly ``DELTA_E_TURN`` per turn.
@@ -941,10 +946,7 @@ per-segment frequency change. The frame is therefore stated
 checks the geometry against it instead of handing it over; ``dT`` keeps its
 second role, the binning shift. The class wraps ``rf_beam_current`` in a mock
 around tracked runs of the module's ``_run_config`` fixture (4 GeV,
-20 MeV/turn, 3 turns). Stating the frame moved the pinned trajectories by at
-most ``4.8e-7`` (``v_min``) and ``8.3e-8`` (``i_max_dev``) relative, inside
-the ``1e-6`` pin tolerance, so no pin was regenerated; ``phi_corr``, which no
-pin covers, moved by up to ``1.1e-5`` relative of ~``0.029`` rad.
+20 MeV/turn, 3 turns).
 
 ``test_every_passage_is_demodulated_at_exactly_pi``
     All six passages of the two-section run are called with
@@ -961,24 +963,25 @@ pin covers, moved by up to ``1.1e-5`` relative of ~``0.029`` rad.
 ``TestPhaseStepKeepsTheBeamInducedFieldInPlace``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A per-station phase-loop step of the RF reference must not move the
-beam-induced field. The station's ``phi_rf_loop`` is a STEP of the RF
-reference, and the demodulation/readout chain -- which keeps every deposit
-fixed relative to the RF wave -- would otherwise apply every carried
-deposit ``step`` further along. The feedback counter-rotates the carried
-beam-sourced envelope by ``exp(-i step)`` once, at the cell where the
-offset changes (the per-cell beam step rotation built by
-``_update_frame_rotations``).
-Single section, constant 63 GeV, undriven (zero bias, zero initial voltage,
-no controller) so the readout is the beam-induced field alone; the step
-(0.3 rad) is written after turn 1 and the run compared with an identical
-unstepped one.
+A step of the station's RF phase must not move the beam-induced field, whether
+a phase loop writes it to ``phi_rf_loop`` or a phase programme to
+``phi_rf_design``. Either is a STEP of the RF reference, and the
+demodulation/readout chain -- which keeps every deposit fixed relative to the
+RF wave -- would otherwise apply every carried deposit ``step`` further along.
+The feedback counter-rotates the carried beam-sourced envelope by ``exp(-i
+step)`` once, at the cell where the offset changes (the per-cell beam step
+rotation built by ``_update_frame_rotations``). Single section, constant 63
+GeV, undriven (zero bias, zero initial voltage, no controller) so the readout
+is the beam-induced field alone; the step (0.3 rad) is written after turn 1 and
+the run compared with an identical unstepped one.
 
 ``test_readout_phase_is_continuous_across_the_step``
-    The absolute readout phase ``phase_correction + phi_rf`` on the turn
-    after the step agrees with the unstepped run within 0.03 rad (the
-    residual is this passage's own deposit, demodulated in the new frame);
-    without the counter-rotation it would move by the full 0.3 rad.
+    One subtest each for a step of ``phi_rf_loop`` and of ``phi_rf_design``.
+    The runs are identical before the step, and ``phi_rf`` really moves by it.
+    The absolute readout phase ``phase_correction + phi_rf`` on the turn after
+    the step agrees with the unstepped run within 0.03 rad (the residual is
+    this passage's own deposit, demodulated in the new frame); without the
+    counter-rotation it would move by the full 0.3 rad.
 
 ``TestPhaseStepWalksTheGeneratorFieldOff``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -993,6 +996,38 @@ after turn 2.
 ``test_readout_reports_minus_the_step``
     ``phase_correction == -phi_rf_loop`` to ``atol=1e-9`` rad on every
     passage after the step, and zero to the same tolerance before it.
+
+``TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A phase step that falls inside the profile window must not move the
+beam-induced field either. ``TestPhaseStepKeepsTheBeamInducedFieldInPlace``
+steps the phase at a passage boundary, where the step lands on the first
+forward cell. A clocked loop can also step at a controller sample after that
+cell and before the bunch. The fine solve starts from a seed taken before the
+forward span and runs in the frame of the bunch's cell, so it has to be given
+every step up to that cell.
+
+Undriven cavity (no bias, initial voltage or controller), one section,
+constant 63 GeV, four turns, so that the readout is the beam-induced field
+alone. The window spans ``1.5 pi`` to ``6.5 pi`` and the bunch sits at 2
+``t_rf``. A phase loop of gain zero carries an offset programme that steps by
+0.3 rad one cell after the first forward cell of turn 2. The reference is the
+same run without the programme. Nothing can move the field before the bunch of
+that passage is kicked, so the phases are compared at ``1e-9`` rad.
+
+``test_the_step_lands_inside_the_window_before_the_bunch``
+    The premise: the bunch's cell is two cells after the first forward cell,
+    the step lies after the first forward cell and not after the bunch's, the
+    kick phases of the turns before are identical, and ``phi_rf`` at the
+    bunch of turn 2 is 0.3 rad higher than in the reference.
+``test_coarse_grid_at_the_bunch_cell_never_moved``
+    Control: the lab-frame phase of the coarse grid at the bunch's cell is
+    the reference's to ``1e-9`` rad.
+``test_kick_phase_is_continuous_across_the_clocked_step``
+    The charge-weighted absolute kick phase ``phi_rf + phase_correction`` on
+    turn 2 is the reference's to ``1e-9`` rad. If only this test fails and
+    the control passes, the step is missing from the fine solve.
 
 ``TestStationPhaseLoopOnTheRing``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1056,6 +1091,23 @@ sections, constant 63 GeV, zero intensity.
     An offset written on a station by a per-turn hook stops the next
     passage with the same ``NotImplementedError``.
 
+``TestPhaseLoopMeasuresTheBunchItKicks``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+What the cavity feedback hands to its phase loop at a passage: the coarse cell
+of the bunch and its centroid phase. One section, constant 4 GeV.
+
+``test_the_bunch_cell_is_the_charged_forward_cell``
+    The bunch sits at 1.3 ``t_rf`` in the default window, which starts at 0.75
+    ``t_rf``. On each of three turns the cell whose frame the readout uses
+    must be the forward cell with the largest beam current. Counting cells
+    from the start of the window instead would be off by one here.
+``test_escaped_particles_do_not_move_the_measured_centroid``
+    Twelve macroparticles are moved 300 ns away just before the loop measures.
+    The recorded phase error must stay within 0.01 degrees of the run without
+    them, because the measurement covers the profile window only, as a pickup
+    would. The mean over all macroparticles moves by 33.6 degrees.
+
 
 ``test_helpers.py``
 ^^^^^^^^^^^^^^^^^^^
@@ -1095,17 +1147,20 @@ convergence slopes and the residual against the convolution solver.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Charge conservation of the coarse-grid downsampling in ``rf_beam_current``,
-plus the argument and geometry guards around it. Regression test for a dropped
-remainder that used to silently discard demodulated charge past the last
-coarse-cell boundary (up to the whole bunch, depending on its phase), and for
-the span/index guards that replaced the ``% n_points`` wrap: every write index
-must now land inside the coarse grid, or the call raises. The sweep positions
+plus the argument and geometry guards around it. The charge past the last
+coarse-cell boundary must be kept, and every write index must land inside the
+coarse grid, or the call raises. The sweep positions
 the bunch at 0.08, 0.2, 0.5 and 0.9 of a 1.5-``t_rf`` window on an RCS1-like
 25900-cell grid.
 
 ``test_downsampling_conserves_demodulated_charge``
     Re-binning the fine-grid demodulated charge onto the coarse grid conserves
     the complex sum, for bunches swept across the cell boundaries.
+``test_every_fine_bin_lands_in_the_coarse_cell_it_maps_to``
+    Total charge cannot show a bin that is moved to a neighbouring cell. Here
+    one fine bin at a time carries charge, on both sides of every coarse-cell
+    boundary of a 48-bin window plus the first and last bin, and with ``dT =
+    0`` only the cell that the bin's own time rounds to may be charged.
 ``test_lowpass_filter_attenuates_the_fine_current``
     The optional ``use_lowpass_filter`` (20 MHz cutoff against a 1 GHz
     carrier) genuinely acts: the filtered fine-grid current keeps the shape
@@ -1121,22 +1176,21 @@ the bunch at 0.08, 0.2, 0.5 and 0.9 of a 1.5-``t_rf`` window on an RCS1-like
     the fine-grid charge in negative-mapping bins, peak at index 25899 of
     25900) -- roughly a forward-segment span late, and reported by nothing
     else once it has wrapped. The message names
-    ``before the start of the coarse grid``. This method previously pinned
-    the warn-only behaviour; it became a raise-test once the charge fraction
-    in the negative-mapping bins was measured to be 1.0.
+    ``before the start of the coarse grid``.
 ``test_warns_only_when_negative_bins_carry_no_charge``
     Anti-false-positive pin for that underflow guard: a small negative ``dT``
     pushes only the *leading, charge-free* bins below the grid start, so the
-    long-standing ``before turn time 0`` warning must survive without a raise
-    -- and the charge must still be conserved. The raise is reserved for bins
+    ``before turn time 0`` warning is emitted without a raise
+    -- and the charge must be conserved. The raise is reserved for bins
     that actually carry charge, using the same relative-threshold idiom as
     the last-coarse-cell guard.
 ``test_first_coarse_cell_carries_its_own_charge``
     A bunch in the first coarse cell is downsampled into it like any other.
     The feedback seeds the fine solve BEFORE that cell, so nothing
-    double-counts it; the guard that used to reject it is retired.
+    double-counts it.
 ``test_first_coarse_cell_guard_is_gone``
-    Passing ``forbid_charge_in_first_coarse_cell`` now raises ``TypeError``.
+    ``forbid_charge_in_first_coarse_cell`` is not an argument: passing it
+    raises ``TypeError``.
 ``test_error_when_last_coarse_cell_populated``
     With ``forbid_charge_in_last_coarse_cell=True`` (used by the feedback),
     charge in the last coarse cell raises: a cell's beam current drives the
@@ -1149,8 +1203,8 @@ the bunch at 0.08, 0.2, 0.5 and 0.9 of a 1.5-``t_rf`` window on an RCS1-like
 ``test_last_coarse_cell_guard_is_opt_in``
     Without the flag a populated last cell is accepted.
 ``test_incomplete_capture_is_not_warned_about_here``
-    Incomplete capture is NOT reported by this consumer. The check moved
-    to ``ProfileBaseClass._warn_if_beam_not_captured`` (see *Guards
+    Incomplete capture is NOT reported by this consumer. The check is in
+    ``ProfileBaseClass._warn_if_beam_not_captured`` (see *Guards
     tested outside the feedbacks tree*), which owns the window and the
     histogram and warns once at fill time; a copy here would fire once
     per passage against that latch. Modelled by a density factor putting
@@ -1159,18 +1213,16 @@ the bunch at 0.08, 0.2, 0.5 and 0.9 of a 1.5-``t_rf`` window on an RCS1-like
     No warning when the window captures everything.
 ``test_raises_when_profile_longer_than_coarse_grid``
     A window longer than the coarse grid raises ``ValueError`` instead of
-    wrapping. The ``% n_points`` wrap is gone: two bunches 3 ``t_rf``
-    apart in a 5 ``t_rf`` window folded onto a 3-cell grid used to put the
-    trailing bunch's index onto the leading bunch's cell and *overwrite*
-    it, losing 50 % of the demodulated charge silently. The guard is
+    wrapping. Folded onto a 3-cell grid, two bunches 3 ``t_rf`` apart in a
+    5 ``t_rf`` window would share a cell and one would *overwrite* the other,
+    losing 50 % of the demodulated charge silently. The guard is
     ``ProfileBaseClass.check_fits_in_span``.
 ``test_span_guard_still_raises_after_the_loss_check_moved``
     The two guards answer different questions -- "is the beam inside the
     profile?" versus "does the profile fit the span it is re-binned
     onto?" -- and the fold destroys charge even when the whole beam is
-    captured. The first question is now the profile's; this one stays
-    here and must still raise, including for a profile whose capture is
-    incomplete.
+    captured. The first question is the profile's; this one is asked here and
+    must raise, including for a profile whose capture is incomplete.
 ``test_raises_when_profile_starts_after_coarse_grid``
     A window entirely past the grid raises a ``ValueError`` naming the
     coarse-grid index, not a bare ``IndexError``. This one is raised by
@@ -1237,14 +1289,13 @@ direction, so its gap current has the **same sign** as the co-rotating mu-plus
 beam. The source side of ``rf_beam_current`` uses
 ``beam.signed_charge_with_direction()`` (charge negated for a counter-rotating
 beam), matching the RF-kick and wake-kick conventions; for co-rotating beams it
-equals the plain particle charge, so co-rotating behaviour is unchanged.
+equals the plain particle charge.
 
 ``test_counter_rotating_mu_minus_matches_co_rotating_mu_plus``
     CR mu-minus current is bit-identical to the mu-plus current on both the
-    fine-grid and coarse (downsampled) paths of ``rf_beam_current`` (was
-    exactly sign-flipped before the fix).
+    fine-grid and coarse (downsampled) paths of ``rf_beam_current``.
 ``test_co_rotating_mu_minus_flips_the_sign``
-    Charge alone (same direction) still flips the current -- ordinary
+    Charge alone (same direction) flips the current -- ordinary
     opposite-charge physics untouched.
 ``test_counter_rotating_mu_plus_flips_the_sign``
     Direction alone (same charge) flips the current -- the complementary
@@ -1311,63 +1362,42 @@ overrides).
     The multi-pass wake genuinely builds up turn over turn (peaks ~1, 1.9, 2.8)
     and the first turn matches the feedback to single-pass accuracy.
 ``test_multiturn_feedback_propagation_matches_convolution``
-    Coarse-grid propagation matches the convolution on every turn (regression
-    for the dropped downsample remainder, single section, static cycle).
+    Coarse-grid propagation matches the convolution on every turn (single
+    section, static cycle).
 ``test_multiturn_multiple_sections``
     Holds for multi-section rings (2, 3, 10 RF stations per turn), exercising
     the backfill/forward reference tracking across stations.
 ``test_multiturn_with_acceleration``
     Holds under acceleration (``MagneticCyclePerTurnAllRFStations``), where
-    ``t_rev``, the carrier frequency and the backfill-tracking frame slip vary
-    turn over turn.
+    ``t_rev``, the RF frequency and the backfill segments vary turn over turn.
 ``test_multiturn_substepped_matches_convolution``
     Beam loading computed on a sub-stepped coarse grid
     (``n_rf_periods_per_coarse_grid < 1``) stays correct on a static cycle.
 ``test_multiturn_fast_ramp``
-    Single section on the fast (transition-adjacent) ramp still matches the
-    retuning convolution in the fast frame-slip regime.
+    A single section on the fast (transition-adjacent) ramp matches the
+    retuning convolution.
 ``test_multiturn_fast_ramp_multisection``
     Multi-section (2 and 4 stations) on the fast ramp matches the retuning
-    convolution: the grid-vs-carrier phase the other stations' mid-turn
-    grid re-seeding accumulates, ``sum_k (omega_prev - omega_k) T_seg,k``
-    per passage and stored on the segment records as
-    ``RFCenterSegment.accumulated_phase``, is carried on the
-    demodulation/readout carrier -- *not* applied as a rotation of the
-    antenna-voltage state (see ``TestDrivenSteadyStateFastRamp`` in
-    ``test_pi_feedback_full_tracking.py``). Uncorrected, the arrival time
-    drifted ~0.023 ``t_rf`` per turn; corrected, the error stays ~0.2 %.
+    convolution. Between two passages both models follow the design RF of
+    every ring segment; a feedback that rang at one frequency over the whole
+    interval would drift away turn by turn. Measured over the five turns: at
+    most 0.006 %, against the common 2 % gate.
 ``test_multiturn_fast_ramp_substepped``
-    Sub-stepped (n = 0.5) carried wake holds on the fast ramp: the stale
-    backfill-segment re-pass is removed (it corrupted the demodulation frame
-    by ``-(turn+1) * 2 pi S`` per turn for single-section rings) and the
-    sub-stepped grid's own frame -- the ``dT`` the guard checks, since
-    2026-09-12 no longer the value demodulated at -- is the tiling boundary
-    gap (a pure time, immune to the float-bistable residual landing flip).
-    ~0.1 %, was ~40 %.
+    The sub-stepped (n = 0.5) carried wake holds on the fast ramp, on one
+    section. The frame of a sub-stepped grid -- the ``dT`` the guard checks,
+    not the value demodulated at -- is the gap between two segments of the
+    tiling, a pure time.
 ``test_multiturn_fast_ramp_multisection_substepped``
-    The full combination (2 sections, fast ramp, n = 0.5) passes: the
-    tiling-gap frame also covers the multi-section backfill-to-forward
-    handover.
+    The full combination (2 sections, fast ramp, n = 0.5), which adds the
+    backfill-to-forward handover between segments of different frequency.
 ``test_multiturn_secular_drift_long_horizon``
-    Long-horizon guard for the shorter consistency tests: the most drift-prone
-    case (2 sections, fast undriven) run for 20 turns must have a bounded
-    per-turn relative-error slope and a bounded endpoint. This is now also the
-    regression guard for the registration-phase reference fix. The
-    ``~0.03 pp/turn`` this test used to document as a healthy bounded drift
-    **was the bug** -- the registration-phase increment referenced to the
-    current passage's carrier instead of the previous one -- and it is gone:
-    slope ``+0.03184`` -> ``-0.00255`` pp/turn, turn-19 error ``0.66788 %``
-    -> ``0.02149 %``, which is below the single-section control
-    (``0.02618 %``, slope ``-0.00225``). Both gates were therefore tightened
-    from the values the old drift forced: slope ``0.05`` -> ``0.005``
-    pp/turn, endpoint ``1 %`` -> ``0.05 %``. The new gates fail the old
-    expression loudly -- by 6.4x on the slope and 13x on the endpoint,
-    against the pre-fix numbers recorded in the test's own docstring --
-    while keeping ordinary headroom: the
-    slope gate still admits a mildly *positive* drift, since the measurement
-    is negative and the meaningful bound is "not growing", and the endpoint
-    gate sits 2.3x above the measured value and above the single-section
-    control that bounds the irreducible residual from below.
+    Long-horizon guard for the shorter consistency tests: 2 sections on the
+    fast ramp, undriven, for 20 turns. A phase error between the resonance
+    histories of the two models adds up over the passages, so the fitted slope
+    of the relative error over turns 2 to 19 must stay below 0.005 pp/turn and
+    the last turn's error below 0.05 %. Measured: 0.00103 pp/turn and
+    0.0198 %. Both sides must carry voltage and all errors must be finite, so
+    the agreement is not vacuous.
 ``test_multiturn_nondivisible_harmonic_is_rejected``
     KNOWN LIMITATION, pinned as a contract. A harmonic not divisible by
     ``2 * n_sections`` leaves a quarter-period residual per half-drift, so
@@ -1378,8 +1408,8 @@ overrides).
     ``cavity_feedback.py``, called unconditionally before every coarse
     demodulation) raises ``ValueError`` before any voltage is produced, and
     by root cause rather than by symptom: the same geometry also pushes
-    charge into the first coarse cell, which has been harmless since
-    2026-09-12 (the fine solve is seeded before that cell), so nothing
+    charge into the first coarse cell, which is harmless (the fine solve is
+    seeded before that cell), so nothing
     downstream would flag the geometry at all.
     The gap versus the geometry-agnostic solver is real, but it is a refusal,
     not a silently wrong answer. The test asserts that ``ValueError`` and
@@ -1422,10 +1452,7 @@ full-``Simulation`` harness of ``TestMultiTurnFeedbackVsConvolution`` --
 convolution reference, beam feedback and no-beam feedback reference per
 config; the low-``Q_L`` runs call ``_run_multiturn_case`` directly (the
 ``q_l_override`` is deliberately not part of the ``_feedback_vs_convolution``
-cache key). A third test, which compared the exponential run at the standard
-operating point with the then-default forward-Euler run, was deleted with the
-Euler step on 2026-09-11; its convolution gate is the one the undetuned
-multi-turn tests above already hold.
+cache key).
 
 ``test_exponential_solver_low_q_l_agreement``
     Low-``Q_L`` absolute accuracy pin: harmonic 20 and ``Q_L = 32`` give
@@ -1440,10 +1467,8 @@ multi-turn tests above already hold.
     The discriminating regime: a static detuning of 3.5e6 rad/s (~1100
     half-bandwidths) at the standard operating point. The exact propagator
     rotates at magnitude 1 and stays < 1 % from the detuned convolution on
-    every turn. The retired forward-Euler step's per-step factor
-    ``sqrt(1 + theta^2)`` compounded to ~10 % per turn on the carried wake
-    here, so the gate would fail a reintroduced first-order step by ~13x on
-    the last turn.
+    every turn. The factor ``sqrt(1 + theta^2)`` of a first-order step would
+    compound to ~10 % per turn on the carried wake here and fail the gate.
 
 
 ``test_energy_gain_ind_voltage_vs_nondriven_feedback.py``
@@ -1487,10 +1512,9 @@ and against the demodulation frame. The feedback demodulates the beam current
 at the design carrier with an explicit ``carrier_phase_offset``, while the
 station kicks at ``sin(omega_rf ts + phi_rf + phase_correction)`` with
 ``phi_rf = phi_rf_design + phi_rf_loop``; the demodulation must therefore
-subtract the *whole* phase the readout and the station add back --
-``phi_rf + _forward_accumulated_phase``. Leaving ``phi_rf_design`` out rotates the
-beam-induced voltage by ``-phi_rf_design`` and, at ``phi_rf_design = pi``,
-inverts the loading outright.
+subtract the *whole* phase the station adds back, ``phi_rf``. Leaving
+``phi_rf_design`` out would rotate the beam-induced voltage by
+``-phi_rf_design`` and, at ``phi_rf_design = pi``, invert the loading outright.
 
 Ring, cavity and bunch are those of
 ``test_energy_gain_ind_voltage_vs_nondriven_feedback.py``, which pins the
@@ -1511,13 +1535,13 @@ pi, -0.7}`` to ``2.6e-7`` eV, i.e. ``2e-13`` of the peak.
 ``test_feedback_forbids_charge_in_the_last_coarse_cell``
     Wraps ``rf_beam_current`` during one tracked turn and checks that every
     coarse demodulation of the timing class passes
-    ``forbid_charge_in_last_coarse_cell=True`` and no longer passes the
-    retired first-cell guard.
+    ``forbid_charge_in_last_coarse_cell=True`` and no guard for the first cell.
 ``test_bunch_loses_energy_to_its_own_wake_at_zero_design_phase``
     Control: at ``phi_rf_design = 0`` every particle is decelerated.
 ``test_bunch_loses_energy_to_its_own_wake_at_pi_design_phase``
-    The sign flip: at ``phi_rf_design = pi`` every particle must still be
-    decelerated (before the fix the mean was ``+7.8483e5`` eV -- a *gain*).
+    At ``phi_rf_design = pi``, where a missing design phase would invert the
+    loading, every particle must still be
+    decelerated.
 ``test_induced_kick_does_not_depend_on_the_design_rf_phase``
     Shifting ``phi_rf_design`` shifts the design wave and the induced field
     together, so the induced kick is the same array for
@@ -1525,9 +1549,9 @@ pi, -0.7}`` to ``2.6e-7`` eV, i.e. ``2e-13`` of the peak.
 ``test_design_rf_phase_flips_the_beam_free_kick_at_pi``
     Readout-side guard: a driven, beam-free cavity on its setpoint still
     reproduces ``V sin(omega_rf ts + phi_rf)``, so the ``pi`` kick is the
-    exact negative of the ``0`` one (holds to ``4e-15``). The fix belongs on
-    the demodulation side only and must not be "balanced" by rotating the
-    generator frame.
+    exact negative of the ``0`` one (holds to ``4e-15``): the design phase is
+    accounted for on the demodulation side only, not by rotating the generator
+    frame.
 
 ``TestDemodulationFrameGuard``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1541,8 +1565,8 @@ seeding every segment half an RF period in, but a sub-stepped grid tiles at
 = 0.5``. So ``n = 0.9`` is an ordinary-looking input that would invert the
 loading (measured on this fixture: the bunch would GAIN ``+8.43e4`` eV instead
 of losing ``-7.87e4``), and ``_assert_demodulation_frame_aligned`` -- called
-unconditionally before every coarse demodulation -- refuses it. Since
-2026-09-12 the beam current is demodulated at the *stated* convention value
+unconditionally before every coarse demodulation -- refuses it. The beam
+current is demodulated at the *stated* convention value
 ``pi`` (``demodulation_phase``), so the guard is what keeps the geometry and
 that value consistent: it checks the grid against ``pi`` rather than handing
 the grid's own product over to the demodulation.
@@ -1562,12 +1586,10 @@ solve is seeded from the coarse state BEFORE the first forward centre and
 propagated beam-free to ``cut_left``, so the seed predates every deposit of
 the passage however early in the forward segment the bunch sits; that cell
 is then an ordinary one, its charge driving the coarse step into its own
-centre once and the fine solve integrating it once. The window used to be
-constrained to ``cut_left >= first forward centre`` with a charge-free first
-cell; this replaces both. On this fixture's grid the forward centres sit at
-``(k + 0.5) t_rf`` after a 0.5 ``t_rf`` residual, so the first cell spans
-``(-0.5, +0.5] t_rf``: a bunch at ``0.3 t_rf`` sits in it, and the same
-bunch one RF period later sits in the second cell -- the geometry every
+centre once and the fine solve integrating it once. On this fixture's grid the
+forward centres sit at ``(k + 0.5) t_rf`` after a 0.5 ``t_rf`` residual, so the
+first cell spans ``(-0.5, +0.5] t_rf``: a bunch at ``0.3 t_rf`` sits in it, and
+the same bunch one RF period later sits in the second cell -- the geometry every
 other test in this module runs, and therefore the reference.
 
 ``test_bunch_in_the_first_coarse_cell_is_downsampled_into_it``
@@ -1595,10 +1617,9 @@ is continued backwards out of the segment tiling instead: segments seed at
 step earlier is ``n t_rf - t_rf / 2``, i.e. ``omega_c * dT = 2 pi n - pi``,
 which is ``pi`` (mod ``2 pi``) for integer ``n``. Without it turn 0 alone
 would be demodulated exactly ``pi`` out of phase, and that wrongly signed
-deposit decays only over ``2 Q_L / omega``. Since 2026-09-12 the rule lives
-in the grid bookkeeping (``RFCenterGridMixin._close_previous_turn_grid``),
-which produces every other segment tail, instead of in a run-start hook that
-had to be ordered by hand against the first ``_track``. The fixture reuses
+deposit decays only over ``2 Q_L / omega``. The rule lives in the grid
+bookkeeping (``RFCenterGridMixin._close_previous_turn_grid``), which produces
+every other segment tail as well. The fixture reuses
 this module's cycle, profile and template bunch on a ring whose RF station
 comes first, tracked three turns with ``rf_beam_current`` wrapped in a mock.
 
@@ -1616,16 +1637,16 @@ comes first, tracked three turns with ``rf_beam_current`` wrapped in a mock.
 
 Validates the feedback's multi-turn wake **phase** under acceleration against
 an independent analytic reference. A real *matched* ``BiGaussian`` beam is
-accelerated just above transition (``gamma_t ~ 31`` at ~4 GeV) so the RF frame
-slips ~0.09 ``t_rf`` per turn -- far more than at the operating point -- which
-exposes any phase-handling error.
+accelerated just above transition (``gamma_t ~ 31`` at ~4 GeV), where the
+revolution time changes by ~0.09 ``t_rf`` per turn -- far more than at the
+operating point -- which exposes any phase-handling error.
 
 The module function ``analytic_multipass_induced_voltage`` rebuilds the
 induced voltage from first principles as a double sum of the resonator wake
 ``exp(-Phi / (2 Q_L)) * cos(Phi)`` over every past bunch passage, with the
-accumulated phase ``Phi = theta(t_o) - theta(t_e)``. The ``fixed_freq`` flag
-selects the *wrong* fixed-frequency phase clock and is used only to show the
-test is sensitive to the accumulated-phase handling.
+integrated RF phase ``Phi = theta(t_o) - theta(t_e)`` between emission and
+observation. The ``fixed_freq`` flag selects a fixed-frequency phase clock
+instead and is used only to show that the comparison is sensitive to it.
 
 ``TestFeedbackPhaseUnderAcceleration``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1634,11 +1655,11 @@ test is sensitive to the accumulated-phase handling.
     The feedback reproduces the integrated-phase reference to < 5 % on every
     carried turn (after one overall scale fixed on the first, single-pass turn).
 ``test_integrated_phase_is_required``
-    A fixed-frequency reference diverges (> 30 %), proving the comparison is
-    sensitive to the accumulated-phase handling.
+    A fixed-frequency reference diverges (> 30 %), so the comparison does
+    depend on integrating the frequency.
 ``test_setup_is_in_the_frame_slipping_regime``
-    Guard: the frame slips meaningfully (> 0.2 ``t_rf``) and the bunch stays
-    in-window.
+    Guard: the arrival time slips by more than 0.2 ``t_rf`` against a constant
+    revolution time, and the bunch stays in-window.
 
 ``TestSolverPhaseUnderAcceleration``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1646,15 +1667,15 @@ test is sensitive to the accumulated-phase handling.
 ``test_solver_matches_analytic_multipass_reference``
     Reusing the same matched-beam setup, the retuning
     ``MultiPassResonatorSolver`` (``retune_to_rf=True``, no ``delta_f``
-    offset) also reproduces the integrated-phase reference, i.e. it
-    accumulates the carried-wake phase as ``integral of omega dt``.
+    offset) also reproduces the integrated-phase reference: the phase of its
+    carried wake is the integral of the RF frequency.
 
 ``TestFixedFrequencyWakeWithSubsteppedFrame``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A fixed-frequency (higher-order-mode) wake does not retune with the RF, so its
-carried-wake phase-clock rotation is identically zero and the only acceleration
-error left is the frame (arrival) time. The solver is driven on a fixed profile
+The phase of a fixed-frequency (higher-order-mode) wake is its frequency times
+the time between two passages, so the only acceleration error is that of the
+arrival times. The solver is driven on a fixed profile
 while the reference frame is advanced by ``DriftSubstepped`` (no beam
 tracking).
 
@@ -1683,8 +1704,7 @@ matched-bias non-driven ``IQCavityFeedbackCoarseGrid``
 equivalence (one turn of applied
 ``dE``; the induced voltage against an analytic reference), this closes the loop
 and compares the *self-consistent bunch evolution* many turns deep on the
-transition-adjacent fast ramp (~4 GeV, ~0.09 ``t_rf``/turn frame slip, strong
-beam loading). It borrows the matched-beam constants and ``_t_rf`` /
+transition-adjacent fast ramp (~4 GeV, strong beam loading). It borrows the matched-beam constants and ``_t_rf`` /
 ``_accelerating_cycle`` / ``_matched_template`` classmethods from
 ``test_feedback_phase_under_acceleration.py`` via an uncollected ``_MatchedBeam``
 shim.
@@ -1748,9 +1768,9 @@ tracking, no ``Simulation``).
 ``test_first_coarse_cell_is_empty_on_this_fixture``
     Drives the *real* mucol coarse downsampling and asserts the first coarse
     cell carries negligible charge -- the fixture's coarse alignment, not a
-    re-read of the builder's zeroed fine bins. No longer a constraint (the
-    fine solve is seeded before that cell), but it is the alignment the
-    convolution comparisons above are measured against.
+    re-read of the builder's zeroed fine bins. The feedback does not need the
+    cell to be empty (the fine solve is seeded before it), but it is the
+    alignment the convolution comparisons above are measured with.
 
 ``TestMultiBunchMultiTurn``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1805,10 +1825,10 @@ passage.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Offset two-beam passages under acceleration (two sections on the
-transition-adjacent fast ramp, ~4 GeV, ``gamma_t ~ 31``: the RF frame slips
-~0.09 ``t_rf`` per turn). Covers the composition the static class never
-exercises: the single-beam accelerating multi-section frame-slip correction
-composed with the per-beam **reverse** traversal of the two-beam mainloop. The
+transition-adjacent fast ramp, ~4 GeV, ``gamma_t ~ 31``). Covers the
+composition the static class never exercises: a design RF that changes from
+segment to segment together with the per-beam **reverse** traversal of the
+two-beam mainloop. The
 beam-induced part (two-beam gap voltage minus the two-beam zero-intensity
 reference, which by linearity also cancels the common acceleration kick) is
 compared over five turns against the two-beam multi-pass **retuning**
@@ -1824,9 +1844,7 @@ convolution (``retune_to_rf=True``, no ``delta_f`` offset).
     gate on every turn, the fitted slope over the post-transient turns
     1..4 stays below 0.05 pp/turn and total growth from the first to last
     turn stays below 0.01 percentage points. Strict monotonic decrease is
-    not required: the corrected first sample removes the formerly dominant
-    turn-0 error. A mis-composed frame-slip x
-    reverse-traversal correction would instead ramp several pp/turn.
+    not required.
 
 ``TestTwoBeamOffsetPassagesManySections``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1848,10 +1866,8 @@ two-section class rather than fitted to the measurement.
     two-beam convolution at every station and turn. Measured 0.128 % falling
     to 0.039 %, essentially identical to two sections.
 ``test_accelerating_feedback_matches_two_beam_convolution``
-    Fast ramp at four sections: more sections mean more mid-turn grid
-    re-seedings per turn, each at its own past-station RF frequency, so a
-    mis-composed frame-slip correction has more chances to accumulate.
-    Bounded by the same absolute and accumulated-error budgets as the
+    Fast ramp at four sections: more sections mean more backfill segments per
+    turn, each at the design RF of its own part of the ring. Bounded by the same absolute and accumulated-error budgets as the
     two-section accelerating test. This catches a backfill-walk
     defect the whole two-section class misses: dropping the last backfilled
     element leaves every two-section comparison green and fails this one --
@@ -1906,9 +1922,8 @@ interaction. ``get_time_omega_array_backfill`` derives its element *order*, its
 start index and the per-station section remap it hands ``track_reference`` from
 ONE carried flag (``_last_tracked_beam_state_frwrd``), not from the beam being
 tracked now; ``beam.is_counter_rotating`` is consulted only on the very first
-turn, when nothing has been projected yet. Mixing the two -- the former
-behaviour -- walked the ring in one beam's direction while applying the other's
-energy program. In a single-beam run they always agree, so only a two-beam run
+turn, when nothing has been projected yet. Mixing the two would walk the ring in one beam's direction while applying the
+other's energy program. In a single-beam run they always agree, so only a two-beam run
 can make them differ, and the pairing itself is pinned directly by
 ``test_backfill_station_remap_follows_the_walk_direction`` in
 ``test_rf_center_grid.py``.
@@ -1934,7 +1949,7 @@ to record every call. The two-section tests cover both two-beam regimes
 of this module as subtests (static, accelerating fast ramp), because each
 moves the reference clock differently; the beyond-two-sections test adds static runs at 4 and 6 sections. Measured in
 the static two-section case: 10 of 12 backfill calls carry a direction
-mismatch and none reaches the walk; with the early return removed all 10 do.
+mismatch and none reaches the walk; without the early return all 10 would.
 The *outcome* cannot be compared instead -- the symmetric half-drift /
 station / half-drift layout yields identical arrays for the matched and the
 mismatched element order -- so at two sections the "never entered" property
@@ -1947,8 +1962,7 @@ and its gate are what is asserted.
     the element walk.
 ``test_walk_is_entered_with_a_mismatch_beyond_two_sections``
     The complement, at four and six sections: mismatched calls occur *and*
-    reach the walk. This is the configuration the class docstring used to
-    call unreachable; it is reached, and it is correct. The assertion fails
+    reach the walk, and are correct there. The assertion fails
     if the empty-interval coincidence ever turns out to be wider than the
     ``|n - 2 i - 1| == 1`` geometry predicts.
 ``test_mismatched_calls_are_gated_by_exact_time_equality``
@@ -1960,29 +1974,373 @@ and its gate are what is asserted.
     passage (nothing projected yet) has a genuinely nonzero gap and
     legitimately walks.
 
+``TestAsymmetricLayoutNamesTheCause``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Two beams need a layout that is mirror-symmetric about the ring start. On any
+other layout the backfill walk overshoots the arrival of the counter-rotating
+beam. The test patches the drifts so that they take 0.3 and 0.7 of a section
+before and after each of two stations, and tracks three turns.
+
+``test_the_messages_name_the_layout``
+    The run must stop with a ``ValueError`` whose message contains
+    ``mirror-symmetric``, and at least one warning emitted before it must
+    contain it as well, so the user is pointed at the layout both times.
+
 
 ``test_generator_current_p_controller.py``
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Unit tests for ``GeneratorCurrentPController``, the proportional law,
-driven with plain numbers.
+Unit tests for ``GeneratorCurrentPController``, the proportional law ``I =
+clamp(I_0 + K_p e)`` acting on a delayed error. It is a law of its own, not a
+PI with zero integral gain: it has no integral, no anti-windup and its own
+compiled scan. The controller is driven with plain numbers (``K_p = 1.7``,
+bias ``0.2 + 0.05i``); its compiled scan is compared with this reference in
+``TestProportionalControllerKernel`` below.
 
 ``TestProportionalLaw``
-    It is a controller and not a PI (no subclass, no integral attribute);
-    the output is exactly ``I_0 + K_p e``; a constant error gives a
-    constant output (no integrator); the sample time does not enter; the
-    delay counts samples; no state outlives the delay line; and the
-    circular buffer matches a deque reference bit for bit, limited and
-    unlimited, for delays up to 137.
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The control law without a limit, except in the last test. All comparisons are
+exact.
+
+``test_is_a_controller_and_not_a_pi``
+    It implements ``GeneratorCurrentController``, is no subclass of the PI
+    controller and has neither ``gain_integral`` nor ``integral``.
+``test_output_is_the_bias_plus_the_gain_times_the_error``
+    One update without delay returns ``I_0 + K_p e``.
+``test_a_constant_error_gives_a_constant_output``
+    1000 updates with the same error return one value. An integral part would
+    make the output grow.
+``test_the_sample_time_does_not_enter``
+    Sample times of 1 ps and 1 ms give the same output.
+``test_the_delay_counts_samples``
+    With ``n_delay = 3`` the first three updates return the bias and the
+    fourth one acts on the error.
+``test_no_state_outlives_the_delay_line``
+    Two controllers with different histories (50 random errors against 7
+    constant ones) are fed the same 40 errors. With ``n_delay = 4`` their
+    outputs agree from the sixth shared sample on, so the delay line is the
+    only memory.
+``test_matches_a_deque_reference_bit_for_bit``
+    300 random errors against a reference built from a deque and
+    ``clamp_magnitude``, for delays of 0, 1, 5 and 137 samples, without a
+    limit and with one of 0.5.
+
 ``TestProportionalClamp``
-    The clamp bounds the magnitude and keeps the phase, on scalars and
-    arrays; no limit is a no-op.
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The klystron limit bounds the magnitude and keeps the phase.
+
+``test_output_is_clamped_with_its_phase_kept``
+    An error of ``1 + 1i`` against a limit of 0.5: the output has magnitude
+    0.5 and the phase of the unclamped command, both to 14 decimal places.
+``test_limit_clamps_an_array``
+    ``limit()`` leaves an entry below the limit untouched and brings one
+    above it to 0.5.
+``test_limit_is_a_no_op_without_a_limit``
+    Without ``max_output`` the array comes back unchanged.
+
 ``TestProportionalConstruction``
-    A negative delay raises ``ValueError``; ``n_delay`` is read-only.
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The delay is fixed at construction, as for the PI controller.
+
+``test_negative_delay_is_refused``
+    ``n_delay = -1`` raises ``ValueError``.
+``test_n_delay_is_read_only``
+    ``n_delay`` reads back the constructor value; assigning it raises
+    ``AttributeError``.
+
 ``TestProportionalScanHandoff``
-    It names ``envelope_p_scan``, not the PI's; its scan state carries no
-    integral; an unlimited controller hands the kernel ``inf``; the state
-    round-trips losslessly and the buffer is handed out as a copy.
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The state the controller exchanges with its compiled scan.
+
+``test_advertises_a_compiled_scan_of_its_own``
+    ``supports_envelope_scan`` is set and ``envelope_scan_kernel()`` returns
+    ``envelope_p_scan``, not the PI's scan.
+``test_scan_state_carries_no_integral``
+    The state is exactly gain, bias, delay buffer (``n_delay + 1`` entries),
+    head, limit, klystron time constant (0) and held command (the bias).
+``test_an_unlimited_controller_hands_the_kernel_infinity``
+    Without ``max_output`` the limit in the state is ``inf``.
+``test_scan_state_round_trip_is_lossless``
+    After 25 random errors through a nine-sample delay, handing the state out
+    and absorbing it again leaves the delay line unchanged.
+``test_scan_state_hands_out_a_copy``
+    Overwriting the buffer that was handed out does not reach the
+    controller's delay line.
+
+
+``test_klystron_pole.py``
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The klystron as a low-pass on the RF envelope. Both controllers can carry one
+real pole, ``klystron_time_constant``, between the clamped command and the
+generator current that drives the cavity. The tracked tests drive the cell
+loop of a feedback on a hand-built single segment of one-RF-period cells
+(``T_RF = 1`` ns, ``Q_L = 1.29e4``, bias 20 mA) with a random beam current of
+order 0.1 mA and a time constant of eight RF periods. ``RTOL = 1e-12`` covers
+last-digit differences between numba's and NumPy's ``exp`` and complex
+``abs``.
+
+``TestKlystronTimeConstantFromBandwidth``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The conversion of a stated bandwidth into the time constant.
+
+``test_the_pole_loses_the_stated_attenuation_at_the_band_edge``
+    For 1 dB over 5 MHz and 3 dB over 2 MHz, the gain of a single pole with
+    the returned time constant is evaluated at half the bandwidth from the
+    carrier and equals the stated attenuation to 12 decimal places. The
+    bandwidth is the full width; taking it as the half width fails here.
+``test_one_db_at_five_megahertz_is_32_nanoseconds``
+    With the default attenuation, 5 MHz gives 32.39 ns (to 0.01 ns).
+``test_a_non_positive_bandwidth_is_refused``
+    Zero and a negative bandwidth raise ``ValueError``.
+
+``TestTheControllersCarryThePole``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The pole as a constructor argument, on the PI and the P controller.
+
+``test_no_pole_by_default``
+    ``klystron_time_constant`` is 0.
+``test_a_negative_time_constant_is_refused``
+    A negative value raises ``ValueError``.
+``test_the_held_command_round_trips_through_the_scan_state``
+    The last two entries of the scan state are the time constant and the held
+    command, which starts at the bias. A command absorbed from a scan is the
+    one handed to the next.
+
+``TestTheCavitySeesTheKlystronOutput``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The generator-current grid holds the klystron output, not the command. With
+all gains at zero the controller commands its bias on every sample, so a
+segment entered with another current (``35 - 12i`` mA) sees one step of the
+command.
+
+``test_the_grid_is_the_single_pole_step_response``
+    Over 40 cells the grid equals ``I_0 + (I_carried - I_0) exp(-(c + 1) dt /
+    tau)`` to ``RTOL``: for both controllers, on the kernel and the reference
+    path, updating the controller every cell and every fourth. At an interval
+    of four, a klystron that waited for the controller would give a
+    staircase.
+``test_the_cavity_is_driven_by_the_grid``
+    The generator-sourced voltage of the PI run equals, to ``RTOL``, that of
+    the open-loop cavity scan driven by the recorded current grid. A failure
+    means that the cavity is driven by something else than what is recorded,
+    e.g. the command before the pole.
+
+``TestThePoleInTheClosedLoop``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A regulating loop through the pole: 48 cells, one controller update every four
+cells, a two-sample delay.
+
+``test_the_kernel_matches_the_reference_path``
+    Generator current and antenna voltage of the kernel agree with the Python
+    reference to ``RTOL``, for the P controller and for the PI with both
+    anti-windup schemes, without a limit and with one of 20.01 mA, just above
+    the bias.
+``test_the_held_command_carries_across_spans``
+    The segment is tracked as cells 0 to 17 and 18 to 47, a split between two
+    controller samples, where only the held command drives the klystron.
+    Kernel and reference agree to ``RTOL``. The same run with the held
+    command reset to the bias between the spans must differ by more than
+    ``1e-6``, so losing the command does not go unnoticed.
+``test_the_pole_keeps_the_klystron_limit``
+    PI with a proportional gain a hundred times higher (``1e-7``) and a limit
+    of 20.01 mA, for both anti-windup schemes. The magnitude of the klystron
+    output never exceeds the limit (to ``RTOL``) and reaches at least 99 % of
+    it. The clamp comes before the pole, and a low-pass of values inside a
+    circle stays inside it.
+``test_a_zero_time_constant_is_the_loop_without_a_pole``
+    An explicit zero gives exactly the current grid of a controller built
+    without the argument, on both paths and for both controllers.
+
+
+``test_feedforward_table.py``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The precomputed feedforward tables of the cavity feedback. BLonD only receives
+a table; whatever computes it lives outside. Two tables exist. The drive-side
+one, ``generator_current_feedforward`` [A], is added to the generator bias
+inside the control law, before the klystron clamp. The reference-side one,
+``setpoint_feedforward`` [V], is added to the setpoint. Both are indexed on the
+feedback's cell clock, which keeps counting across spans, passages and turns.
+
+``TestFeedforwardTable``
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The table object on its own: values, cells per entry and first cell.
+
+``test_an_entry_covers_its_run_of_cells``
+    With 16 cells per entry, cells 0 and 15 read the first entry, 16 the
+    second and 47 the third.
+``test_outside_the_table_nothing_is_fed_forward``
+    A table starting at cell 8 returns exactly 0 before its first and after
+    its last cell. This differs from a gain schedule, which holds its ends.
+``test_over_cells_is_value_at_cell_by_cell``
+    ``over_cells`` over a span that starts before and ends after the table
+    equals ``value_at`` cell by cell and is ``complex128``.
+``test_the_span_of_cells_it_covers``
+    Five entries of 16 cells report ``n_entries = 5`` and ``n_cells = 80``.
+``test_the_values_are_a_private_read_only_copy``
+    Changing the input array afterwards does not change the table, and
+    writing to ``values`` raises ``ValueError``.
+``test_a_malformed_table_is_refused``
+    An empty table, zero cells per entry and a two-dimensional array raise
+    ``ValueError``.
+
+``TestDriveFeedforwardInTheKernels``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The drive-side term in the compiled scans of both laws, called directly on 32
+cells of a lossless, tuned, beam-free cavity that starts empty, against a
+setpoint of 30 MV. The anti-windup test covers the PI only.
+
+``test_a_zero_table_is_bit_neutral``
+    An array of zeros in place of the default gives the identical current.
+``test_a_uniform_table_is_a_raised_bias``
+    A constant table equals raising the bias of the law by the same complex
+    value, exactly. The current that seeds the first cell is left alone in
+    both runs.
+``test_the_clamp_acts_on_the_sum``
+    A table entry of 0.5 A against a limit of 60 mA: every cell sits on the
+    limit (``rtol = 1e-12``). Adding the table after the clamp would exceed
+    it.
+``test_the_anti_windup_sees_the_sum``
+    The same table keeps the output clamped and the integral exactly at zero,
+    while the run without a table accumulates one.
+``test_it_is_read_on_controller_samples_only``
+    With one controller update every eight cells, a table filled only on the
+    samples acts like a uniform one, and a table filled only between them
+    like none, both exactly. One entry per controller update is therefore
+    enough.
+
+``TestDriveFeedforwardInTheControllers``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The Python controllers take the same term.
+
+``test_a_fed_controller_is_one_with_a_raised_bias``
+    40 random errors through a PI and a P controller with a two-sample delay
+    and a 60 mA limit: feeding a constant forward returns exactly the output
+    of a controller whose bias is higher by that constant.
+
+``TestFeedbackReadsItsTablesOnTheCellClock``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The feedback expanding its tables onto the coarse cells: 24 cells with beam
+current, one controller update every four cells, tables with one entry per
+update. The tables are handed to the constructor of the feedback.
+
+``test_the_tables_are_constructor_knobs_and_off_by_default``
+    A feedback built without tables has ``None`` in both attributes. Handed to
+    the constructor, each table is the object in its attribute, changes the
+    current of the first cell, and gives bit for bit the run of the same table
+    assigned to the attribute afterwards.
+``test_no_table_and_a_zero_table_are_the_same_run``
+    Two tables of zeros leave voltages, current, integral and delay line bit
+    for bit as without tables, on the kernel and the reference path.
+``test_the_drive_table_moves_the_command``
+    A non-zero drive table changes the generator current, so the comparisons
+    around it are not vacuous.
+``test_the_two_paths_agree_with_both_tables``
+    With both tables set, kernel and reference are bit-identical, for the PI
+    and the P law.
+``test_the_tables_follow_the_cell_clock_across_spans``
+    The grid is tracked in spans of 6, 7 and 11 cells, whose boundaries fall
+    between controller samples. For each table and path, a single non-zero
+    entry (the fourth, then the fifth) must first change the current at
+    exactly its own global cell, 12 or 16. A table indexed from the start of
+    each span would act elsewhere or not at all.
+``test_a_drive_table_without_a_controller_is_refused``
+    Without a controller nothing would apply the table, so tracking raises
+    ``ValueError`` naming ``generator_current_feedforward``.
+``test_the_in_feedback_learner_is_gone``
+    The feedback has no attribute or method of a built-in learner
+    (four names, one subtest each): computing a table is the caller's task.
+
+``TestWhatALearnerReadsBack``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The public readouts an external learner needs to place a measurement on the
+cell clock. Same 24-cell grid, on the reference path, with a P controller that
+records every error it is given.
+
+``test_the_cell_clock_is_public_and_counts_tracked_cells``
+    ``cell_clock`` is 0 on a new feedback and 24 after two spans that cover
+    the grid.
+``test_the_standing_grid_is_placed_on_the_clock``
+    ``coarse_grid_first_cell`` is 0 for the first pass over the grid and 24
+    for the second.
+``test_the_error_grid_is_the_error_the_controller_was_handed``
+    ``regulation_error_coarse_grid()``, read at every fourth cell, equals the
+    recorded errors exactly, with and without a setpoint table. Under a
+    phase-loop offset that differs from cell to cell it equals them to
+    ``rtol = 1e-15``, the rounding of the extra rotation.
+``test_the_error_against_the_setpoint_leaves_the_table_out``
+    Run under a phase-loop offset that rises from 0.3 to 1.1 rad over the 24
+    cells. ``error_frame_rotation_coarse_grid()`` is ``exp(+i offset)`` of
+    each cell; the error without the feedforward is the setpoint minus the
+    voltage times that rotation; and the error with it differs by the table
+    times the same rotation (``rtol = 1e-9``). A table left in the kick frame
+    fails the last comparison.
+
+
+``test_beam_loading_feedforward.py``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The reference-side feedforward used against beam loading. A loop that regulates
+to a fixed setpoint spends its authority on the voltage ripple of each bunch
+passage, and once it is clamped the anti-windup also stops the integral. Adding
+the predicted beam-induced voltage to the setpoint, cell by cell, leaves the
+loop only the remaining error. The compiled PI scan is called directly, except
+for the last test on a lossless, tuned cavity (propagator exactly 1), so what is
+tested is the control arithmetic, not the cavity.
+
+``TestFeedforwardEntersTheReference``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The term is added to the setpoint. No beam; comparisons are exact.
+
+``test_a_zero_feedforward_is_bit_neutral``
+    A table of zeros gives the current of the run without a table.
+``test_the_feedforward_shifts_the_error_by_its_own_value``
+    A uniform table of 100 kV equals raising the setpoint by 100 kV.
+``test_it_is_read_per_cell_and_not_once_per_span``
+    Eight cells with a table that is non-zero from cell 4 on: the current of
+    cells 0 to 3 is unchanged and that of cell 5 differs.
+
+``TestFeedforwardMakesTheLoopBlindToTheBeam``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+96 cells with a bunch every 32 cells. The span starts with the cavity at its
+setpoint, so the beam is the only source of error. The table is the
+beam-sourced voltage recorded in a first run without one.
+
+``test_feeding_the_beam_voltage_forward_is_exactly_a_beam_free_loop``
+    The beam-sourced component cancels out of the error, so the current equals
+    that of a run without beam, exactly. Without the table the current differs
+    from the beam-free one by more than 1 mA.
+``test_it_takes_the_loop_off_the_clamp``
+    With a limit of 54.8 mA over a bias of 50 mA, the loop without a table is
+    clamped on more than 90 % of the cells; with the table it is clamped on
+    none and keeps a margin everywhere.
+``test_only_the_ripple_belongs_in_the_table_on_a_real_ring``
+    Runs the loop with both tables on a cavity that decays by 1/200 per cell,
+    in periodic steady state under 60 bunches 32 cells apart. The beam lowers
+    the voltage by 20 % on average, and the generator bias is matched to that
+    loaded operating point. Fed only the ripple -- the beam voltage minus its
+    mean -- the loop stays at the bias (``rtol = 1e-9``) and the mean voltage
+    of the last period is the setpoint (9 decimal places). Fed the whole beam
+    voltage, the mean settles below the setpoint by the mean beam voltage (6
+    decimal places of their ratio): the bias already replaces it, and the
+    table tells the loop not to.
 
 
 ``test_envelope_kernel.py``
@@ -1994,11 +2352,10 @@ driven with plain numbers.
 The numba coarse-envelope kernel (``envelope_pi_scan``) must reproduce the
 pure-Python coarse recursion bit-for-bit. Each test drives both paths with
 identical inputs and asserts exact equality across the regimes the kernel must
-cover. The compared snapshot covers the whole coarse state: the two
-source-split component grids (``antenna_voltage_gen_coarse_grid`` and
-``antenna_voltage_beam_coarse_grid``) alongside the composed demodulation-frame
-sum, the generator-current grid and, when a controller is attached, its
-integral and delay line.
+cover, except where the klystron clamp fires. The compared snapshot covers the
+whole coarse state: the two source-split component grids
+(``antenna_voltage_gen_coarse_grid`` and ``antenna_voltage_beam_coarse_grid``)
+alongside the composed antenna voltage, the generator-current grid and, when a controller is attached, its integral and delay line.
 
 ``test_no_beam_constant_current``
     Backfill-style segment: no beam, no controller.
@@ -2009,7 +2366,21 @@ integral and delay line.
 ``test_forward_pi_with_delay``
     PI controller with a two-sample loop delay (the delay line).
 ``test_forward_pi_saturating``
-    PI controller hitting the klystron clamp (the anti-windup path).
+    PI controller hitting the klystron clamp, with the conditional
+    anti-windup. Compared to ``SATURATED_RTOL = 1e-12`` instead of bit for
+    bit: once the clamp fires, numba's and NumPy's complex ``abs`` may differ
+    in the last digits.
+``test_forward_pi_saturating_directional``
+    The same case with ``anti_windup="directional"``, to the same tolerance.
+``test_the_saturating_case_tells_the_schemes_apart``
+    On that case the two anti-windup schemes give different integrals and
+    currents in the kernel. Without this, the agreement above would also hold
+    if both paths ignored the argument.
+``test_saturating_segment_is_not_deferred_to_python``
+    Counts the calls of the Python cell loop while the kernel path runs the
+    saturating case: none. The result agrees with the reference to
+    ``SATURATED_RTOL``, and at least one cell reaches the limit. A segment
+    handed back to Python would give the right answer at the per-cell cost.
 ``test_forward_pi_one_sample_delay``
     PI controller with a one-sample loop delay, below the klystron clamp.
 ``test_detuned_pi``
@@ -2020,8 +2391,8 @@ integral and delay line.
     but every later cell from the reset-bias grid; a kernel that held the
     carried value for all cells would diverge.
 ``test_split_components_with_frame_rotations``
-    Both carried components plus non-unit frame rotations -- the live
-    multi-section / phase-loop condition: the generator and beam
+    Both carried components plus non-unit frame rotations, as under a
+    phase-loop offset: the generator and beam
     components carry distinct nonzero state and the per-passage
     rotations are away from unity (``exp(-0.37j)`` / ``exp(0.21j)``),
     so the kernel's composition
@@ -2029,16 +2400,16 @@ integral and delay line.
     reference multiply bit-for-bit.
 ``test_split_components_pi_with_frame_rotations``
     The same configuration with an active PI controller: the regulation
-    of the kick-frame sum under non-unit rotations is bit-identical.
+    of the composed sum under non-unit rotations is bit-identical.
 ``test_multi_section_backfill_then_forward``
     A two-segment (backfill + forward) run is bit-identical.
 ``test_multi_section_carried_state_off_trivial``
     Two segments with off-bias / nonzero carried state, reproducing the
     live multi-section turn >= 1 condition end to end.
 ``test_multi_section_per_cell_backfill_rotations``
-    The ramped multi-section condition: each of the 20 backfill cells
-    carries its own generator and kick frame rotation (phases
-    ``linspace(0, 0.28, 20)``), the forward span the passage's (``0.3``
+    The condition of a clocked phase loop: each of the 20 backfill cells
+    carries its own generator and PI-error rotation (offsets
+    ``linspace(0, 0.28, 20)`` rad), the forward span the passage's (``0.3``
     rad), under a PI with a two-sample loop delay. The kernel takes the
     rotations as per-cell arrays and the reference reads them cell by
     cell; the two must agree bit-for-bit. Non-vacuous: the regulated
@@ -2048,32 +2419,24 @@ integral and delay line.
 ``TestUndrivenGeneratorComponentNeedsNoGate``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The source split used to carry a ``_generator_active`` gate: while
-nothing could source the generator component -- no controller, zero bias,
-no carried generator current and no carried generator-sourced voltage
-(which an initial or pre-fill voltage seeds) -- its update, the kernel's
-write of its grid and every composition multiply were skipped, so that an
-undriven feedback stayed bit-identical to the former single-state
-recursion. It was never a physics switch: with nothing driving it the
-component is identically zero, and ``0 * rotation`` and ``x + 0`` are
-exact in IEEE double. These tests pin that property on both paths and the
-gate itself gone. The frame rotation is deliberately away from unity
-(``exp(-0.7j)``), which is what the skipped multiply used, so the
-equality is not an artefact of a trivial rotation.
+An undriven generator component -- no controller, zero bias, no carried
+generator current and no carried generator-sourced voltage -- needs no special
+case: it is identically zero, and ``0 * rotation`` and ``x + 0`` are exact in
+IEEE double, so the sum is the beam component. These tests pin that on both
+paths. The frame rotation is deliberately away from unity (``exp(-0.7j)``), so
+the equality is not an artefact of a trivial rotation.
 
 ``test_the_feedback_has_no_generator_active_gate``
-    The attribute is absent, before any tracking, on both paths.
+    No attribute ``_generator_active`` switches the component off, on either
+    path.
 ``test_undriven_generator_component_is_exactly_zero``
     Zero drive propagated from a zero seed gives exact zeros -- the
     premise everything else rests on.
 ``test_undriven_sum_is_exactly_the_beam_component``
     The composed sum equals the beam component bit-for-bit although the
-    rotation is not unity, which is the equality the gate used to assign
-    by branch. Non-vacuous: the beam component itself is nonzero.
+    rotation is not unity. Non-vacuous: the beam component itself is nonzero.
 ``test_undriven_paths_stay_bit_identical``
-    Kernel and reference agree byte-for-byte on the undriven segment,
-    which is where the two implementations of the gate could have
-    diverged.
+    Kernel and reference agree byte-for-byte on the undriven segment.
 
 ``TestControllerUpdateInterval``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2109,6 +2472,26 @@ re-phasing at each segment boundary.
     Two six-cell spans at an interval of four update at global cells 0, 4
     and 8 -- local cell 2 of the second span. A clock that restarted per
     span would update six times in twelve cells rather than three.
+
+``TestPerSegmentCoarseStep``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All cells of a segment after the first use one step, the spacing of the first
+two centres, so the propagator is evaluated once per segment. The first cell
+uses the step across the segment boundary. The fixture is a 64-cell beam-free
+segment whose centres are moved off the uniform grid by up to ``1e-13 t_rf``:
+inside the uniformity tolerance, but enough for cell-by-cell steps to change
+the voltage.
+
+``test_the_grid_really_jitters``
+    The premise: the differences between the centres are not all equal.
+``test_every_cell_after_the_first_steps_by_the_bulk_step``
+    The expected grid is built with the per-cell ``cavity_response``: the first
+    centre plus the previous segment's residual of 0.2 ``t_rf``, then the bulk
+    step for every cell. Kernel and reference path reproduce it bit for bit.
+``test_a_non_uniform_segment_is_refused``
+    One centre moved by 0.3 ``t_rf`` makes both paths raise ``AssertionError``
+    (``not uniform``) instead of tracking the segment with a wrong step.
 
 ``TestDegenerateCoarseSteps``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2158,9 +2541,8 @@ non-PI implementation with no compiled scan, over one 32-cell forward segment.
 
 ``test_non_pi_controller_runs_on_the_default_path``
     The default (kernel) path steps the controller once per cell and
-    produces finite voltage and current. Reaching for PI-only attributes
-    on the compiled path used to break every other implementation of the
-    interface.
+    produces finite voltage and current, so the compiled path reads no
+    attribute that only the PI has.
 ``test_non_pi_controller_matches_the_python_path``
     A controller without a compiled scan still reproduces the pure-Python
     reference exactly (``np.array_equal`` on both coarse grids).
@@ -2203,13 +2585,38 @@ closes the loop around it.
     propagate the one shared cavity model.
 
 
+``test_coarse_grid_coverage.py``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``reset_arrays`` sizes the three coarse antenna-voltage grids (the sum and its
+generator- and beam-sourced components) for a new passage without initialising
+them, because the backfill replay and the forward span together write every
+cell. The tests check that on a tracked ring: two stations, two turns, constant
+63 GeV, harmonic 2590. The grids are filled with NaN right after they are sized
+and the remaining NaN are counted after each passage. The bunch lies inside the
+profile window, so the forward span has a charged cell.
+
+``TestEveryAntennaCellIsWrittenEachPassage``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``test_every_cell_is_written``
+    No NaN is left after any of the four passages, on the kernel and the
+    reference path, with and without a PI controller. At least one passage
+    must have replayed a backfill span, and on every passage the beam-sourced
+    voltage must step by more than ``1e-3`` of the design voltage on the
+    forward span. A failure means that uninitialised memory can reach the
+    voltage.
+``test_the_harness_finds_cells_left_unwritten``
+    Self-check: with the backfill replay skipped, at least every backfill cell
+    of all three grids is reported as unwritten.
+
+
 ``test_station_readout_edge_cases.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Three station-readout behaviours that were added or changed without a test
-pinning them. Nothing here is about the cavity physics: it is the boundary
-between a feedback and the station (or observable) that consumes its
-correction.
+Four behaviours of the station readout. Nothing here is about the cavity
+physics: it is the boundary between a feedback and the station (or observable)
+that consumes its correction.
 
 ``TestZeroParentVoltageGuard``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2220,10 +2627,12 @@ voltage.
 
 ``test_zero_voltage_gives_a_zero_correction_not_nan``
     With the parent reporting no voltage the correction is finite and
-    exactly zero.
+    exactly zero, although the fine-grid voltage is not.
 ``test_non_zero_voltage_still_divides``
-    The guard must not disturb the ordinary path: a nonzero voltage still
-    gives the plain ``raw / V``, reproducibly and non-vacuously.
+    The guard must not disturb the ordinary path: the correction is the
+    magnitude of the fine-grid voltage over the station voltage (``rtol =
+    1e-14``). The bunch in the window makes it vary by more than ``1e-4``
+    from bin to bin, so a constant correction fails.
 
 ``TestMultipleFeedbackGridWarning``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2242,9 +2651,8 @@ say so -- once, not every turn.
 ``TestTotalVoltageGridResolution``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``InducedVoltageObservationCR.total_voltage`` now *includes* the feedback
-correction instead of refusing the configuration, so all three grids it can
-meet are pinned.
+``InducedVoltageObservationCR.total_voltage`` includes the feedback correction,
+so all three grids it can meet are pinned.
 
 ``test_no_feedback_uses_the_plain_rf_drive``
     Without a feedback the uncorrected gap voltage is recorded.
@@ -2254,6 +2662,24 @@ meet are pinned.
     A differing grid is interpolated onto the wakefield's grid (checked on a
     straight line, so the assertion is about the grid and not about
     interpolation error) and reported exactly once over four turns.
+
+``TestReadoutPhaseReference``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``phase_correction`` is taken relative to the phase of the station voltage,
+one number: 0 for a positive voltage and pi for a negative one. The readout is
+called again on a tracked feedback. The bunch lies inside the profile window
+and its beam loading turns the fine-grid phase from bin to bin; both tests
+require a spread of more than ``1e-3`` rad, so a readout that ignores the
+envelope fails.
+
+``test_a_negative_voltage_is_referenced_to_exactly_pi``
+    With the parent reporting ``-V_design``, the correction is the fine-grid
+    phase minus exactly ``np.pi``, with coarse grids of 2590 and of 150 000
+    cells. An average of that many copies of pi can miss it by rounding.
+``test_a_positive_voltage_is_referenced_to_zero``
+    With the design voltage the correction is the fine-grid phase itself,
+    exactly.
 
 
 ``test_closed_loop_stability.py``
@@ -2287,20 +2713,16 @@ time (see the module docstring).
     damps below ``-3e-3`` per turn and net-decays.
 ``test_detuning_sign_changes_the_damping_rate``
     Flipping the detuning sign costs at least ``3e-3`` per turn of damping --
-    the check is sensitive to loop stability, not vacuous. Replaces
-    ``test_perturbed_dipole_grows`` and
-    ``test_perturbed_grows_measurably_more_than_nominal``, which asserted that
-    the perturbed dipole GROWS; that was retired on 2026-09-02 because the
-    perturbed envelope beats with a ~``200``-turn period and net-decays over
-    ``400`` turns, so its fitted sign was an artefact of where the horizon
-    stopped.
+    the check is sensitive to loop stability, not vacuous. The test compares
+    the two rates and does not ask that the flipped sign grows: that envelope
+    beats with a ~``200``-turn period and net-decays over the ``400`` turns.
 
 
 ``test_generator_power_conservation.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Energy/power self-consistency of the generator drive and the beam-loading
-compensation.
+compensation, and the energy balance of a ramped ring.
 
 ``TestBeamLoadingCompensationSustainsSetpoint``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2346,6 +2768,51 @@ the implementation.
 ``test_current_to_power_to_current_is_identity``
     Current to power back to current returns the same amps.
 
+``TestGeneratorEnergyBalanceOnAMultiSectionRamp``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+What the generator delivers is stored in the cavity or given to the beam. Per
+passage and per cavity, ``int (P_for - P_refl) dt = dU + E_beam``, with ``U =
+|V|^2 / (2 omega (R/Q))`` taken from the last cell of the previous passage to
+the last cell of this one, so over the backfill and the forward span. The beam
+energy is taken from the wave the station kicks with, not from the envelope.
+The balance closes only if the beam- and the generator-driven part of the
+voltage ring at one frequency.
+
+``test_balance_closes_on_every_passage``
+    Five turns of the ring of ``ramped_ring.py`` on its linear ramp, with a PI
+    loop: two sections with one beam, and four sections with two
+    counter-rotating beams. On every passage but a station's first the balance
+    closes to ``1e-5`` of the generator's net energy, and the beam takes more
+    than 5 J per cavity, so the generator does feed it. At least four passages
+    per station must have a backfill span.
+
+
+``test_beam_voltage_vs_lab_frame_sum.py``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The applied beam-induced voltage on a multi-section ramp, compared with a sum
+over all earlier deposits that uses nothing of the feedback but the recorded
+bunch profiles.
+
+``TestBeamVoltageMatchesLabFrameSum``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The cavities are undriven, so the station applies the beam-induced voltage
+alone. In the reference every deposit rings at the design RF of the ring segment
+the beam is in, plus the constant detuning, so between two passages its phase
+advances by ``sum_k omega_k T_k``. The segments come from the energy programme
+(``DesignClock`` in ``ramped_ring.py``).
+
+``test_curved_ramp``
+    Five turns on a ramp whose energy gain per turn grows, for two sections
+    with one beam and four sections with two counter-rotating beams, each on
+    resonance and detuned by -2 kHz. The passage times agree with the design
+    clock to ``rtol = 1e-12``, and on every passage of every station the
+    largest voltage error is below ``1e-5`` of the reference's peak. The
+    curvature makes a wrong frequency in one segment visible, which a linear
+    ramp can hide.
+
 
 ``test_backend_equivalence_numba_vs_cuda.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -2388,78 +2855,8 @@ feedback kernel to compare against. What is pinned is the closed loop
     voltage): each must agree between the backends to below ``TOLERANCE``.
 
 
-Modules and classes not yet described here
-------------------------------------------
-
-The inventory above predates these; each line is the module's or class's
-own docstring, and the test files are the reference for the details.
-
-``mucol/test_feedforward_table.py`` -- the whole-run feedforward tables
-    ``TestFeedforwardTable`` (the table: entries on the cell clock, nothing
-    outside them), ``TestDriveFeedforwardInTheKernels`` (the drive-side
-    term in both compiled laws), ``TestDriveFeedforwardInTheControllers``
-    (the Python twins take the same term), ``TestFeedbackReadsItsTablesOnTheCellClock``
-    (the feedback expands the tables; the clock runs across spans),
-    ``TestWhatALearnerReadsBack`` (where the grid sits on the clock, and
-    the error). 23 tests.
-``mucol/test_klystron_pole.py`` -- the klystron pole of both controllers
-    ``TestKlystronTimeConstantFromBandwidth``, ``TestTheControllersCarryThePole``
-    (off by default), ``TestTheCavitySeesTheKlystronOutput``,
-    ``TestThePoleInTheClosedLoop`` (both paths, across spans). 12 tests.
-``mucol/test_beam_loading_feedforward.py`` -- the reference-side beam-loading feedforward
-    ``TestFeedforwardEntersTheReference`` (the per-cell term is added to the
-    setpoint), ``TestFeedforwardMakesTheLoopBlindToTheBeam``. 6 tests.
-``test_envelope_inputs_kernel.py`` -- the compiled per-cell frame rotations
-    ``TestUnitPhasors``: ``exp(sign * i * phase)``, exactly ``1 + 0j`` at a
-    zero phase. 3 tests.
-``mucol/test_coarse_grid_coverage.py`` -- every cell of the coarse antenna grids is written on every passage
-    ``TestEveryAntennaCellIsWrittenEachPassage``. 2 tests.
-``test_station_phase_loop.py`` -- classes beyond ``TestStationPhaseLoop``
-    ``TestGainSchedule`` and ``TestScheduledGain`` (gains read off the cell
-    clock), ``TestOffsetProgramme`` (a phase programme added to the loop's
-    output), ``TestIntegral`` (the integral term). ``TestStationPhaseLoop``
-    also pins that a loop never acts at its own measurement's cell and
-    that loops sharing a record keep each delay on their own clock.
-``test_fine_grid_initialization.py`` -- ``TestFineGridInitialization``
-    The fine-grid seed is propagated to the window start (see below).
-``mucol/test_pi_feedback_full_tracking.py`` -- classes added after this inventory
-    ``TestPhaseLoopMeasuresTheBunchItKicks`` (the bunch cell is the charged
-    forward cell; escaped particles do not move the centroid), and in
-    ``TestPhaseStepKeepsTheBeamInducedFieldInPlace`` a ``phi_rf_design``
-    step besides the ``phi_rf_loop`` one.
-
-Further classes inside described modules -- ``TestDirectionalAntiWindup``,
-``TestPerSegmentCoarseStep``, ``TestClockedPhaseStepInsideTheWindowKeepsTheFieldInPlace``,
-``TestReadoutPhaseReference``, ``TestGridIsConcatenatedOncePerGeneration``,
-``TestFeedbackHistogramsItsOwnProfile``, most of
-``test_generator_current_p_controller.py`` and the reflected-power tests of
-``test_generator_current_pi_feedback.py`` -- are documented only in their
-docstrings.
-
 Shared feedback-machinery tests
 -------------------------------
-
-``test_fine_grid_initialization.py`` checks the physical timestamps of the
-coarse-to-fine handoff against analytic decay, detuning, constant drive and
-a generator pulse entirely before the profile. It also checks the
-zero-exponent limit, actuator limiting and frame rotation, one-time cavity
-scaling, overlapping empty windows, localized charge's half-bin self-kick,
-that the coarse voltages of the span being resolved never enter the fine
-solve, and that the carried seed is composed in the forward passage's
-generator frame -- the one factor no other test in the tree keeps
-alongside a non-zero seed. The integration case exercises the handoff after
-``circuit_track`` has computed the coarse response. Both fine solver orders
-are exercised.
-
-Two time origins are in play, and the module pins them apart. The seed is
-the *carried* state, timestamped at the centre that would precede the
-forward span -- one coarse step ahead of its first centre, which is what
-lets the first cell carry its own charge -- so free evolution is referenced
-there. The generator drive keeps the first centre as its origin, because
-the command held over the step into that cell is the carried one. A single
-fixture constant, ``seed_time``, states the first of the two; a test that
-starts to fail by exactly one coarse step of decay is reporting a change of
-seeding, not a numerical tolerance.
 
 The modules below live one directory *above* the accelerator packages::
 
@@ -2467,13 +2864,14 @@ The modules below live one directory *above* the accelerator packages::
 
 They carry no accelerator in their name, but they unit-test exactly the
 production modules this page is about -- ``cavity_feedback.py``,
-``rf_center_grid.py`` and ``rf_center_segment.py`` under
-``blond/physics/feedbacks/``. The mucol package holds the physics and
-integration half of that feature; these hold the unit half, and several
-invariants the mucol suites lean on (the ">= 2 centres per segment" rule,
-the per-segment residual, the coarse-cell step sizing) are pinned *only*
-here. Documenting them on this page, rather than only pointing at them, is
-the honest split: a reader chasing a mucol failure needs both halves.
+``rf_center_grid.py``, ``rf_center_segment.py``, ``envelope_inputs_kernel.py``
+and ``station_phase_loop.py`` under ``blond/physics/feedbacks/``. The mucol
+package holds the physics and integration half of that feature; these hold the
+unit half, and several invariants the mucol suites lean on (the ">= 2 centres
+per segment" rule, the per-segment residual, the coarse-cell step sizing) are
+pinned *only* here. Documenting them on this page, rather than only pointing
+at them, is the honest split: a reader chasing a mucol failure needs both
+halves.
 
 Two things differ from the mucol package: there is no ``conftest.py`` at
 this level, so these tests are **not** marked ``backend_mutation`` (the ones
@@ -2482,28 +2880,98 @@ absolute imports instead of the package-relative ``stubs`` / ``support``
 helpers.
 
 
+``test_fine_grid_initialization.py``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The handoff from the coarse to the fine grid, compared with analytic
+envelopes at the histogram bin centres.
+
+``TestFineGridInitialization``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A 1 ns window of 100 bins, by default starting at 101 ns, on a hand-built grid
+of 200 coarse centres 1 ns apart, the first at 0.5 ns (``omega = 2 pi 1e9``
+rad/s, ``R/Q = 1``, ``Q_L = 100``, initial voltage 1 V, zero bias). The fine
+solve is called directly, except in the last test.
+
+Two time origins are in play. The seed is the *carried* state, timestamped at
+the centre that would precede the forward span, one coarse step before its
+first centre (``seed_time = -0.5`` ns here); this lets the first cell carry its
+own charge, and free evolution counts from there. A drive written onto the
+grid starts to act at the first centre, because the command held over the step
+into the first cell is the carried one. A test that fails by exactly one
+coarse step of decay points to a change of the seed time, not to a numerical
+tolerance.
+
+``test_decay_and_detuning_use_actual_sample_times``
+    The undriven voltage at every bin centre is ``exp((-omega / (2 Q_L) + i
+    delta_omega) (t - seed_time))``, for windows starting at 0.5, 1 and 101 ns,
+    without detuning and with ``2e7`` rad/s. Tolerance ``1e-9`` for the
+    second-order fine solver and ``1e-5`` for the first-order one.
+``test_carried_seed_is_composed_in_the_forward_frame``
+    With zero drive the carried generator component is all there is. For a
+    generator frame rotation of 1 and of ``i`` the fine voltage is the
+    rotation times the decay (``1e-9``). This is the only test of the module
+    with both a non-zero seed and a rotation away from 1.
+``test_current_changes_in_gap_use_applied_history``
+    A rectangular generator pulse on cells 10 to 19, long before the window,
+    into an empty cavity: the fine voltage is the analytic response to the
+    pulse, decayed since its end (``1e-9``).
+``test_gap_drive_respects_frame_limit_and_cavity_count``
+    Commands of 0.1 A against a limit of 0.01 A, a frame rotation of ``i`` and
+    three cavities, starting empty: the result is three times the response to
+    a drive of ``0.01i`` from the first centre on (``1e-9``). The controller's
+    update raises if it is called, so the reconstruction must not step the
+    loop.
+``test_window_translation_preserves_overlapping_samples``
+    Two empty windows starting half a nanosecond apart agree on the 50 bins
+    they share (``1e-9``).
+``test_first_bin_has_half_bin_self_loading``
+    Charge in the first bin of an empty cavity: the voltage at that bin's
+    centre is the beam loading of half a bin, to ``1e-4`` relative, for both
+    solver orders.
+``test_span_coarse_voltages_never_enter_the_fine_solve``
+    Setting all three coarse voltage grids of the span to ``1e9i`` leaves the
+    fine voltage exactly unchanged. Two checks keep this from being vacuous:
+    the fine voltage is not zero, and changing the carried seed changes it.
+``test_localized_charge_has_no_early_kick_and_is_counted_once``
+    Lossless cavity, charge in bin 0 or 50, both solver orders: zero before
+    the charged bin, half the kick at its centre and the full kick after it
+    (``rtol = 1e-14``).
+``test_zero_exponent_has_finite_driven_limit``
+    A lossless, tuned cavity with constant drive: the voltage is the seed
+    plus a linear rise from the first centre (``1e-14``), where dividing by
+    the zero exponent would give NaN.
+``test_circuit_track_hands_off_at_the_physical_seed_time``
+    The full ``circuit_track`` over the 200 cells, detuned by ``2e7`` rad/s,
+    without a drive, with a carried voltage and one charge that lies in one
+    fine bin and in the first coarse cell. The fine voltage must be the
+    carried voltage, propagated from its own time to the bin centres, plus
+    that one deposit (``1e-6`` relative). A seed read from the first coarse
+    centre would contain the deposit already and count it twice; the test
+    checks that the coarse voltage there does contain it.
+
+
 ``test_cavity_feedback.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-What is left of the original cavity-feedback test module after the grid
-builder and the segment value class moved out (to ``test_rf_center_grid.py``
-and ``test_rf_center_segment.py``): the multi-harmonic-station support,
-the coarse-cell step sizing and two attribute contracts (documented under
-`Mixin host contract`_ and `Attribute visibility contracts`_). The
-diagnostic-switch tests documented next moved on 2026-09-11, with the
-switches, to ``tests/unittests/testing/test_cavity_feedback.py``. The
-full-tracking tests use a tiny ring (harmonic 5, circumference 5 m, one
-station plus one ``DriftSimple``) at 63 GeV/c.
-``TestIQCavityFeedbackObservationClass`` is an empty placeholder and
-collects nothing.
+The multi-harmonic-station support of the timing class, the coarse-cell step
+sizing, the per-harmonic refusal of an RF-frequency offset, the profile the
+feedback fills for itself, and attribute contracts (documented under `Mixin
+host contract`_ and `Attribute visibility contracts`_). The grid builder and
+the segment value class have modules of their own, below. The diagnostic
+switches documented next are tested in
+``tests/unittests/testing/test_cavity_feedback.py``. The full-tracking tests
+use a tiny ring (harmonic 5, circumference 5 m, one station plus one
+``DriftSimple``) at 63 GeV/c.
 
 ``TestProductionFeedbackHasNoDiagnosticSwitches``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 (``tests/unittests/testing/test_cavity_feedback.py``, like the three classes
 after it.) The switches ``debug``, ``validate_grid_each_turn`` and
-``grid_only_no_correction`` are consumed only by tests, so since 2026-09-11
-they live on the test variant
+``grid_only_no_correction`` are consumed only by tests, so they live on the
+test variant
 ``blond.testing.cavity_feedback.DiagnosticIQCavityFeedbackCoarseGrid``
 and not on ``IQCavityFeedbackCoarseGrid``. The module's helper ``_track``
 tracks one or two turns of an undriven, beam-loading-free cavity
@@ -2524,9 +2992,8 @@ voltage correction ~6) from the neutral one (exactly 1 with zero phase).
 ``TestDiagnosticsDoNotDisableTheFeedback``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Only ``grid_only_no_correction`` switches the physics off. The three
-switches were once a single ``debug`` flag that did all three things, so
-asking for diagnostics silently turned the feedback off.
+Only ``grid_only_no_correction`` switches the physics off; asking for
+diagnostics does not.
 
 ``test_default_applies_a_real_correction``
     With no switch set the variant's readout is not the neutral one.
@@ -2608,7 +3075,7 @@ parent carrying per-harmonic arrays is assigned directly
 The physics anchor of the multi-harmonic support. A two-harmonic station whose
 second harmonic has zero voltage *is* a single-harmonic station, so a feedback
 regulating slot 0 must reproduce the equivalent ``SingleHarmonicRFStation``
-run. Both three-turn runs are built once in ``setup_class`` and compared at
+run. Both three-turn runs are built once in ``setUpClass`` and compared at
 ``rtol = 1e-12``.
 
 ``test_antenna_voltage_matches``
@@ -2625,7 +3092,7 @@ run. Both three-turn runs are built once in ``setup_class`` and compared at
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A feedback attached *only* at a non-zero slot must run end to end. Slot 0 stays
-empty, so every former ``cavity_feedback_list[0]`` hardcode in
+empty, so a ``cavity_feedback_list[0]`` hardcoded in
 ``MultiHarmonicRFStation`` would crash with ``'NoneType' object has no
 attribute 'profile'``.
 
@@ -2681,6 +3148,21 @@ these tests set up, and what the attach path cannot see.
     A parent whose ``cavity_feedback_list`` does not contain this feedback at
     all (an identity check) raises, naming ``cavity_feedback_list``.
 
+``TestRfFrequencyOffsetRefusalIsPerHarmonic``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The feedback refuses a station RF-frequency offset, but only at its own
+harmonic; an offset on another harmonic does not reach it. A feedback is
+attached to harmonic 1 of a two-harmonic station and the refusal is called
+directly. The refusal during a tracked run is covered by
+``TestRfFrequencyOffsetIsRefused`` in ``test_pi_feedback_full_tracking.py``.
+
+``test_offset_on_another_harmonic_is_not_refused``
+    50 rad/s on harmonic 0 passes.
+``test_offset_on_the_own_harmonic_is_refused``
+    50 rad/s on harmonic 1 raises ``NotImplementedError`` naming
+    ``delta_omega_rf``.
+
 ``TestCoarseCellStepSizing``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -2699,14 +3181,14 @@ Per-cell step sizing of the coarse recursion, driven on hand-built grids with
     point (with the ``double taking of rf_centers value`` warning) instead of
     tripping the hard assertion. A coincident *first* cell has no predecessor
     in the grid, so the state it duplicates is the value carried over the
-    turn boundary -- and tracking still completes for the next cell.
+    turn boundary, and tracking completes for the next cell.
 ``test_coincident_centers_warn_and_duplicate_previous``
     A duplicated ``rf_centers`` value carries zero elapsed time, so the
     correct voltage there is exactly the previous cell's. The cell is
-    **duplicated** -- it is no longer left at the zeros prefill, which would
-    restart the envelope from ``V = 0`` -- so the following cell advances
-    from the carried voltage; pinned against ``_advance_coarse_voltage`` and
-    against the pure drive term the old propagate-from-zero behaviour gave.
+    **duplicated** rather than left at the zeros prefill, which would
+    restart the envelope from ``V = 0``, so the following cell advances from
+    the carried voltage; pinned against ``_advance_coarse_voltage`` and
+    against the pure drive term a restart from zero would give.
 ``test_coincident_last_cell_does_not_poison_the_next_turn``
     ``reset_arrays`` carries the last coarse cell into the next turn, so a
     coincident *last* cell must hold the real voltage and current, not the
@@ -2716,13 +3198,12 @@ Per-cell step sizing of the coarse recursion, driven on hand-built grids with
     **last commanded** generator current, not the feedforward bias: the
     interval they replay has already elapsed, and the klystron ran through it
     at whatever the controller last issued. Every tracked configuration runs
-    a matched bias at ``delta_omega_cavity_resonance = 0``, where held and bias coincide --
-    which is why nothing caught this -- so the fixture deliberately makes
-    them differ, and the cells past the backfill must still be the bias.
+    a matched bias at ``delta_omega_cavity_resonance = 0``, where held and
+    bias coincide, so the fixture deliberately makes them differ. The cells
+    past the backfill must be the bias.
 ``test_without_backfill_cells_the_grid_is_all_bias``
     The default (no backfill segments this turn) leaves the whole grid on the
-    bias, keeping a constant-current run without a controller bit-identical
-    to the pre-hold behaviour.
+    bias.
 ``test_vectorised_first_turn_step_matches_reference_path``
     ``_coarse_step_sizes``, the vectorised twin, reproduces the first-turn
     single-cell fallback step.
@@ -2736,32 +3217,38 @@ Per-cell step sizing of the coarse recursion, driven on hand-built grids with
     empty span (proceeding would index a zero-length step array) and leave
     the grids untouched.
 
+``TestFeedbackHistogramsItsOwnProfile``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The feedback fills its own profile before reading it. The check of where
+profiles are placed on a two-beam ring exempts such a profile on the strength
+of the attribute ``histograms_own_profile``, so the attribute and the behaviour
+are both pinned.
+
+``test_the_feedback_declares_it``
+    ``histograms_own_profile`` is ``True``.
+``test_the_demodulation_histograms_the_passing_beam_first``
+    ``calculate_rf_beam_current_partial`` is stopped at its frame check, the
+    step before the demodulation. By then the profile has been tracked exactly
+    once, with the beam that was passed in.
+
 
 ``test_rf_center_grid.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Coarse-grid (``rf_centers``) construction for the timing class, moved here
-alongside the ``RFCenterGridMixin`` extraction. By collected count this is
-the largest module of the whole feedback tree (87 tests), 76 of them
-in the first class, mostly parametrisations of its geometry sweeps --
-re-derive the total whenever tests are added.
-
-``test_rf_center_grid_mixin_self_is_typed_as_timing_class`` (module level)
-    Every function in ``RFCenterGridMixin.__dict__`` must annotate ``self``
-    as ``"IQCavityFeedbackCoarseGrid"``, so the mixin keeps exposing its
-    concrete host type.
+Coarse-grid (``rf_centers``) construction for the timing class, in
+``RFCenterGridMixin``: the grid geometry on tracked rings and the backfill walk
+that reconstructs the elapsed interval. ``TestForwardWalkReverseIndexIsPrivate``
+is described under `Attribute visibility contracts`_.
 
 ``TestIQCavityFeedbackCoarseGrid``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Grid geometry, end to end through a real ``Simulation``. Twelve methods
-expand to 76 collected tests through two shared sweeps:
-``test_data_discontinuity`` (three phase shifts x six
-``(n_rf_periods_per_coarse_grid, Q_L)`` settings, covering integer ``n`` of
-1/2/3 and the sub-stepping cases 0.25/0.4/0.6), and a section-count sweep. The ``Q_L`` values date from the retired forward-Euler
-step-size check (per-step decay ``n * pi / Q_L`` below 1) and are kept
-unchanged: the exact coarse propagator has no such limit, and neither the grid
-geometry nor the matched fixed point depends on ``Q_L``. No RF-frequency
+Grid geometry, end to end through a real ``Simulation``. Two sweeps are shared
+by its tests: three phase shifts x six ``(n_rf_periods_per_coarse_grid, Q_L)``
+settings, covering integer ``n`` of 1/2/3 and the sub-stepping cases
+0.25/0.4/0.6, and a section-count sweep. Neither the grid geometry nor the
+matched fixed point depends on the ``Q_L`` values. No RF-frequency
 offset is switched on (the feedback refuses one), so the distance checks
 compare against the design period.
 
@@ -2770,7 +3257,7 @@ compare against the design period.
     must not emit the ``coupling between loops`` warning.
 ``test_non_integer_n_above_one_still_warns``
     A non-integer number of *whole* RF periods (``n = 1.5``) de-aligns the
-    coarse grid from the RF buckets and must still warn.
+    coarse grid from the RF buckets and must warn.
 ``test_non_positive_n_is_rejected``
     ``n = 0`` raises ``ValueError`` (``must be > 0``).
 ``test_for_discontinuity_distances_single_section_no_acceleration``
@@ -2784,24 +3271,28 @@ compare against the design period.
     Physics extension of the same sweep: on resonance with the generator
     matched to the setpoint, ``V_ss = 2 (R/Q) Q_L I_g`` is the *exact* fixed
     point of the exact coarse step. The design-anchored
-    generator-sourced component must hold ``V_ss`` exactly (phase
-    included) under acceleration, while the composed demodulation-frame
-    sum is that component rotated by the frame rotations of the ramp --
-    so only its ``abs`` is asserted invariant.
+    generator-sourced component must hold ``V_ss`` (phase included) under
+    acceleration (``rtol = 1e-9``), and the magnitude of the summed antenna
+    voltage must hold it too.
 ``test_for_discontinuity_distances_single_section_acceleration``
     The discontinuity sweep again on an accelerating cycle, where the coarse
     step itself changes turn over turn.
 ``test_fine_sectioning_below_two_coarse_cells_raises``
     A walked interval shorter than two coarse cells must surface the
     ">= 2 centres" ``ValueError`` from segment construction rather than
-    silently build a degenerate grid (a single-centre forward segment used to
+    silently build a degenerate grid (a single-centre forward segment would
     disarm the counter-rotating coincidence guard). Ten sections at harmonic
     20 give two RF periods per section, so the turn-0 backfill before station
     0 spans one coarse centre; the message must name both remedies,
     ``reduce n_rf_periods_per_coarse_grid`` and ``fewer/longer sections``.
 ``test_get_slice_of_elements_this_section_cnst_cycle_fwrd``
-    Multi-section static cycle, forward stream (1/4/20 sections): each
-    feedback resolves the correct slice of ring elements for its own section.
+    Static cycle, forward stream (1/4/20 sections): each feedback projects the
+    beam from its own station to the next one. The projected time is one
+    section (``t_rev / n``), the grid has ``harmonic / n`` cells, and the walk
+    stops at the next station. For 4 and 20 sections the elements walked are
+    also checked: three, without the station it stops at. For a single section
+    the next station is the station itself one turn later, and only the time,
+    the grid and the stop element are checked.
 ``test_get_slice_of_elements_this_section_cnst_cycle_reverse``
     The same for the reverse (counter-rotating) element order. Every section
     is kept at ``>= 5`` RF buckets because the turn-0 backfill spans only
@@ -2875,8 +3366,8 @@ when there are no segments at all.
 
 ``test_hand_built_grid_without_segments_uses_live_scalar``
     Documented fall-back: hand-built grids (tests, direct ``circuit_track``
-    callers) carry no segment list and must keep reproducing the historical
-    live-scalar value bit-for-bit.
+    callers) carry no segment list and use the live-scalar value, bit for
+    bit.
 ``test_mid_segment_start_index_on_real_grid_trips``
     A ``start_index`` landing *inside* a segment means the caller sliced the
     grid at a non-segment boundary. Returning the live scalar there would
@@ -2900,16 +3391,15 @@ when there are no segments at all.
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The ``RFCenterSegment`` value class, the flat arrays derived from it, and the
-two per-segment quantities the walks read out of it. ``rf_centers`` are
+frequency and time span the walks read out of it. ``rf_centers`` are
 segment-**local** times, which is what makes all of this delicate.
 
 ``TestRFCenterSegment``
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 Field guards and derived arrays. The flat ``rf_centers`` /
-``rf_centers_lengths`` are now *derived* from the segment list, so length
-consistency holds by construction and only needs a focused check here (it used
-to be reconstructed inside the timing-class integration tests).
+``rf_centers_lengths`` are *derived* from the segment list, so length
+consistency holds by construction and only needs a focused check here.
 
 ``test_rejects_non_positive_omega``
     ``omega <= 0`` raises (``omega must be > 0``).
@@ -2921,9 +3411,9 @@ to be reconstructed inside the timing-class integration tests).
     The residual is the leftover after the segment's last centre, so it must
     lie in ``[0, duration]``.
 ``test_rejects_empty_centers``
-    An empty segment used to carry the previous segment's residual through
-    without adding its own duration to the bridging coarse step; it is now
-    unconstructible. The message names the offending duration (``1e-06``) and
+    An empty segment would carry the previous segment's residual through
+    without adding its own duration to the bridging coarse step, so it cannot
+    be constructed. The message names the offending duration (``1e-06``) and
     both remedies (``reduce n_rf_periods_per_coarse_grid``,
     ``fewer/longer sections``).
 ``test_rejects_single_center``
@@ -2992,120 +3482,13 @@ the forward segment for that difference to be a genuine cell width -- which the
 
 ``test_single_center_forward_segment_is_unconstructible``
     Appending a single-centre forward segment after a 3-centre backfill one
-    used to give a tolerance of ``-2.3 t_rf``, so ``abs(arrival difference) <
-    0.5 * width`` could never fire and the guard was silently disarmed. It
-    now raises (``at least two``).
+    would give a tolerance of ``-2.3 t_rf``, so ``abs(arrival difference) <
+    0.5 * width`` could never fire and the guard would be silently disarmed.
+    It raises (``at least two``).
 ``test_forward_cell_width_is_forward_segment_spacing``
     With the invariant holding, the tolerance is strictly positive and equals
     the forward segment's own cell spacing -- even when that differs from the
     backfill segment's.
-
-``TestAccumulatedPhaseField``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``test_accumulated_phase_defaults_to_zero``
-    A hand-built ``RFCenterSegment`` need not state ``accumulated_phase``;
-    it defaults to ``0.0``.
-``test_rejects_non_finite_accumulated_phase``
-    ``nan`` and ``+-inf`` are rejected at construction.
-
-``TestAccumulatedPhases``
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``accumulated_phases`` computes the phase each backfill segment record
-stores: the carried phase plus the running sum of
-``(omega_carrier - omega_k) T_k``, where ``omega_carrier`` is the
-forward-segment frequency of this station's previous passage -- the carrier
-the envelope carried across the interval was demodulated against.
-
-``test_each_segment_stores_its_running_phase``
-    Every entry equals the carried phase plus the prefix sum of the
-    increments up to that segment.
-``test_last_segment_is_the_passage_total_bit_for_bit``
-    The last entry, which the forward segment inherits and the passage uses,
-    equals ``carried + float(np.sum(increments))`` exactly -- the expression
-    of the former running total -- and the increment is non-zero.
-``test_phase_refers_to_the_previous_carrier``
-    The contract of the reference fix: the increment differs by more than
-    10 % from the former expression, which referred to this passage's
-    carrier with the opposite sign. The two agree exactly for a linear
-    frequency programme, which is what hid the defect, so the fixture puts
-    curvature between them.
-``test_without_a_carrier_every_segment_keeps_the_carried_phase``
-    With no carrier (a first passage, a single-station ring) every entry is
-    the carried phase, exactly ``+0.0`` for a zero carry.
-``test_no_backfill_segments_give_no_phases``
-    An empty backfill yields an empty result.
-
-``TestAccumulatedPhasesAtCenters``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``accumulated_phases_at_centers`` computes the phase at every backfill
-centre, from which the per-cell frame rotations of the backfill span are
-built: a centre at segment-local time ``c`` of segment ``k`` gets
-``phi_start,k + (omega_carrier - omega_k) c``, with ``phi_start,0`` the
-carried phase and ``phi_start,k`` the stored phase of segment ``k - 1``.
-The fixture's segments store the phases ``accumulated_phases`` gives.
-
-``test_one_phase_per_centre_in_grid_order``
-    One entry per backfill centre.
-``test_first_segment_starts_from_the_carried_phase``
-    The first segment's centres get the carried phase plus its rate times
-    their local times, exactly.
-``test_later_segments_start_from_the_stored_phase_before_them``
-    Every later segment starts from the ``accumulated_phase`` of the
-    segment before it, exactly.
-``test_phase_is_the_running_phase_of_the_elapsed_time``
-    Implementation-independent reference: integrating the frequency
-    difference over the absolute time since the start of the span gives
-    the same phases to ``1e-12`` rad, and they move by more than 1 rad
-    across the span.
-``test_a_segment_ends_on_its_stored_phase``
-    Carrying a segment's last centre over its ``residual`` lands on the
-    phase the segment stores (to ``1e-12`` rad) -- for the last segment,
-    the phase the forward segment inherits.
-``test_without_a_carrier_every_centre_keeps_the_carried_phase``
-    With no carrier every centre is the carried phase, exactly ``+0.0``
-    for a zero carry.
-``test_an_unaccelerated_passage_accumulates_exactly_zero``
-    Every segment at the carrier frequency: every centre is exactly
-    ``+0.0``.
-``test_no_segments_give_no_phases``
-    No backfill segments yield an empty result.
-
-``TestSegmentsCarryTheAccumulatedPhase``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The grid sets each segment's accumulated phase, carries it across
-passages and reads the backfill-centre phases off the segment records.
-
-``test_a_new_feedback_carries_no_forward_segment``
-    Before the first passage there is nothing to continue from.
-``test_closing_a_passage_carries_its_forward_segment``
-    ``_close_previous_turn_grid`` keeps the forward segment the passage ended
-    on before clearing the grid.
-``test_backfill_phases_refer_to_the_carried_forward_segment``
-    ``_backfill_accumulated_phases`` continues from the carried segment's
-    ``accumulated_phase`` against its ``omega``.
-``test_single_station_ring_accumulates_nothing``
-    On a single-station ring the phase stays exactly ``+0.0``, which keeps
-    single-section runs bit-identical.
-``test_first_passage_accumulates_nothing``
-    Without a carried segment every backfill segment stores ``0.0``.
-``test_forward_segment_inherits_the_last_backfill_phase``, ``test_forward_segment_without_backfill_keeps_the_carried_phase``, ``test_forward_segment_of_a_first_passage_is_zero``
-    The forward segment adds no increment of its own: it takes the last
-    backfill segment's phase, the carried phase without backfill, and
-    ``0.0`` on a first passage.
-``test_backfill_centre_phases_continue_the_carried_forward_segment``
-    ``_backfill_center_phases`` equals ``accumulated_phases_at_centers``
-    over the backfill segments (``_segments[:-1]``), continued from the
-    carried segment's ``accumulated_phase`` against its ``omega``.
-``test_single_station_ring_centre_phases_are_zero``
-    On a single-station ring every backfill centre is exactly ``+0.0``.
-``test_first_passage_centre_phases_are_zero``
-    Without a carried segment every backfill centre is ``0.0``.
-``test_a_grid_without_backfill_has_no_centre_phases``
-    A grid holding only a forward segment yields no centre phases.
 
 ``TestBackfillSpanWalksSegments``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3119,11 +3502,7 @@ backfill generation appends exactly one segment per elapsed frequency span,
 and the forward generation then appends exactly one more. The fixture holds
 three backfill segments at different frequencies (the middle one at the
 two-centre minimum) plus the forward one, with ``circuit_track`` recorded
-instead of executed. The class inherits ``unittest.TestCase`` and uses its
-assertions throughout. Its five registration-phase tests, which drove the
-feedback's former running total directly, were replaced on 2026-09-11 by
-``TestAccumulatedPhases`` and ``TestSegmentsCarryTheAccumulatedPhase``, when
-the phase moved onto the segment records.
+instead of executed.
 
 ``test_replay_walks_backfill_segments_only``
     ``_replay_backfill_span`` makes exactly one no-beam pass per backfill
@@ -3132,70 +3511,239 @@ the phase moved onto the segment records.
     an exact list of ``(omega, start, end, no_beam)`` tuples.
 ``test_replay_is_a_no_op_without_backfill_centers``
     The gate: a passage that generated no backfill centre must not walk
-    anything (a stale frequency list used to re-run the whole grid).
+    anything.
+
+``TestGridIsConcatenatedOncePerGeneration``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The flat grid is the concatenation of all segments' centres. Rebuilding it
+after every appended segment costs quadratically in the number of segments, so
+a batch is appended in one step. The rebuilds are counted.
+
+``test_a_batch_is_concatenated_once_and_equals_single_appends``
+    Appending three segments as a batch rebuilds the arrays once and gives the
+    same centres and lengths as three single appends; ``_validate_grid``
+    passes.
+``test_the_backfill_generation_concatenates_once``
+    ``calculate_rf_centers_for_backfill`` over three spans of 40 RF periods at
+    different frequencies creates three segments with one rebuild.
+
+
+``test_envelope_inputs_kernel.py``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The compiled function that turns one phase per coarse cell, such as the
+phase-loop offset, into unit phasors. The kernel and the Python path of the coarse recursion are compared
+bit for bit elsewhere, so this function must equal its NumPy expression
+exactly.
+
+``TestUnitPhasors``
+~~~~~~~~~~~~~~~~~~~
+
+``unit_phasors(phases, sign)`` returns ``exp(sign i phase)``.
+
+``test_bit_identical_to_the_numpy_expression``
+    Equal to ``np.exp(sign * 1j * phases)`` without tolerance for both signs,
+    on 10 000 phases in ``[-pi, pi)``, 5000 positive and 5000 negative ones
+    with magnitudes from ``1e-12`` to ``1e4``, and 50 each of ``0.0`` and
+    ``-0.0``.
+``test_a_zero_phase_is_exactly_one_with_a_positive_zero``
+    With ``sign = -1`` both zeros give a real part of 1 and an imaginary part
+    of ``+0.0``, so an unrotated run keeps the sign of its zeros.
+``test_outputs_are_complex128_shaped_like_the_phases``
+    Five phases give a ``complex128`` array of five entries.
 
 
 ``test_station_phase_loop.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Unit tests for the station knob ``phi_rf_loop`` and the per-station
-``StationPhaseLoop`` element (``blond.physics.feedbacks.station_phase_loop``),
-on a stub beam and a station whose ``omega_rf_design`` is set by hand; the
-tracked behaviour is in ``test_pi_feedback_full_tracking.py`` above.
+Unit tests for the station attribute ``phi_rf_loop`` and for
+``StationPhaseLoop`` (``blond.physics.feedbacks.station_phase_loop``), the beam
+phase loop attached to a cavity feedback. The feedback is replaced by a mock
+with a free ``phase_loop`` slot, since the loop never calls it; the tracked
+behaviour is in ``test_pi_feedback_full_tracking.py`` above.
 
 ``TestPhiRfLoopEntersTheStationPhase``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``test_default_is_zero_and_bit_neutral``
-    A fresh station has ``phi_rf_loop == 0.0`` and ``phi_rf`` equals the
-    design phase to the bit.
+    A new station has ``phi_rf_loop == 0.0``, and ``phi_rf`` equals
+    ``phi_rf_design + delta_phi_rf`` exactly.
+``test_the_station_does_not_carry_the_loop``
+    The station has no ``phase_loop`` attribute: the loop belongs to the
+    feedback that clocks it, and the station only holds the resulting offset.
 ``test_offset_adds_to_the_actual_phase``
-    Writing the offset moves ``phi_rf`` by exactly that amount.
+    An offset of 0.1 rad moves ``phi_rf`` by that amount and leaves
+    ``phi_rf_design`` unchanged.
 
 ``TestStationPhaseLoop``
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-The loop's own arithmetic, without a feedback: passages are recorded
-through ``measure`` and the output sampled through ``offsets_for_n_coarse_cells``
-at a controller update interval of four cells.
+The loop's own arithmetic: passages are recorded through ``measure`` and the
+output is read through ``offsets_for_n_coarse_cells``, with one controller
+sample every four cells unless stated otherwise.
 
 ``test_attaches_to_its_feedback_once``
-    Construction sets the station's ``phase_loop``; a second loop on the
-    same station raises ``ValueError``.
+    Construction sets the feedback's ``phase_loop``; a second loop on the same
+    feedback raises ``ValueError``.
+``test_the_station_is_the_feedbacks_own``
+    ``loop.station`` is the parent station of the feedback it is attached to.
 ``test_negative_latency_is_refused``
     ``n_delay < 0`` raises ``ValueError``.
 ``test_measure_records_the_passage``
     Time, cell, wrapped error and the applied offset land in the record.
 ``test_error_is_wrapped_into_the_principal_range``
     A centroid a full RF period plus 0.1 rad from the reference is a
-    0.1 rad error.
+    0.1 rad error; ``wrap_phase(pi + 0.1)`` is ``-pi + 0.1``.
 ``test_output_steps_on_samples_and_holds_between``
-    Over cells 0-11 the output changes on cells 0, 4 and 8 only, to
-    ``-gain`` times the newest measurement at least ``n_delay`` samples
-    old, and the carried value holds until the first sample.
+    Over cells 0-11 with one sample of latency, a measurement at cell 1 is
+    too recent at samples 0 and 4 and sets the output to ``-gain`` times its
+    error from sample 8 on. A run that starts between two samples holds the
+    carried value.
 ``test_latency_counts_controller_samples``
     Two samples of latency are eight cells: a measurement qualifies from
-    the sample eight cells after it, whichever bunch left it.
+    the first sample at least eight cells after it, whichever bunch left it.
 ``test_zero_latency_acts_from_the_next_sample``
-    ``n_delay = 0`` acts on the first sample after the passage.
+    With ``n_delay = 0`` a measurement at cell 2 acts from sample 4 on.
+``test_zero_latency_never_acts_at_its_own_cell``
+    A measurement stamped on a sample cell (cell 4) acts from sample 8, not
+    from 4. The offset at the bunch's cell is the one this bunch is kicked
+    with, so acting there would kick it with its own measurement.
 ``test_any_bunch_is_a_passage``
-    The record is the station's: a second passage supersedes the first
-    at the next sample.
+    The record belongs to the loop, not to a bunch: a second passage
+    supersedes the first at the next sample.
 ``test_record_arrays_are_time_ordered``
     ``as_arrays`` sorts by time also when appended out of order, and
     ``newest_at_or_before`` finds the newest old-enough cell.
+``test_a_shared_record_keeps_each_loops_delay_on_its_own_clock``
+    Two loops write to one record, both at cell 100 of their own feedback's
+    clock. With a delay of three samples, one per cell here, each loop acts on
+    its own measurement and not on the later one of the other loop. The record
+    still lists both passages.
+
+``TestGainSchedule``
+~~~~~~~~~~~~~~~~~~~~
+
+``GainSchedule``, a piecewise-constant gain table read on the cell clock: three
+gains of eight cells each.
+
+``test_each_entry_spans_its_own_run_of_cells``
+    Cells 0, 7, 8, 15 and 16 read the entry that covers them.
+``test_it_holds_its_ends``
+    Before the table the first gain applies and after it the last one, unlike
+    a feedforward table, which is zero outside.
+``test_it_starts_where_it_is_told``
+    With ``first_cell = 100`` the second entry starts at cell 108.
+``test_an_empty_or_unspanned_table_is_refused``
+    An empty table or zero cells per entry raises ``ValueError``.
+``test_it_is_built_from_a_sequence_of_any_kind``
+    A NumPy array is accepted and stored as a tuple of floats.
+
+``TestScheduledGain``
+~~~~~~~~~~~~~~~~~~~~~
+
+The loop reading its proportional gain from a schedule, at zero latency.
+
+``test_the_schedule_overrides_the_constant_gain``
+    With a schedule attached the output follows its two entries over 16 cells;
+    the constant gain passed as well has no effect.
+``test_one_span_steps_the_gain_cell_by_cell``
+    A run of 12 cells across three entries takes each entry's gain on the
+    cells it covers. A loop that read the gain once per run would apply one
+    value throughout, which is wrong for a backfill span.
+``test_gain_at_reports_what_acts``
+    ``gain_at`` returns the scheduled gain, while ``gain`` still returns the
+    constant one.
+``test_without_a_schedule_the_constant_gain_acts``
+    ``gain_schedule`` is ``None``, and both ``gain_at`` and the output use the
+    constant gain.
+
+``TestOffsetProgramme``
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A precomputed phase programme (a ``FeedforwardTable``) added to the loop's
+output: 0.01, -0.02 and 0.03 rad, one entry per controller sample of four
+cells.
+
+``test_it_is_off_by_default``
+    Without a programme the attribute is ``None`` and a loop that has measured
+    nothing returns zeros.
+``test_alone_it_is_the_output_sample_by_sample``
+    At zero gain the output is the programme exactly, and zero after its end.
+``test_it_is_read_on_samples_and_held_between``
+    A run starting at cell 2 holds the carried 0.7 rad until cell 4 and
+    follows the programme from there.
+``test_it_adds_to_the_loops_own_output``
+    With a gain and one measurement, the output minus that of the same loop
+    without programme is the programme (``atol = 1e-16``).
+``test_it_can_be_attached_later``
+    Assigning ``offset_programme`` after construction takes effect.
+``test_a_phase_is_real``
+    A programme with an imaginary part raises ``ValueError``.
+
+``TestIntegral``
+~~~~~~~~~~~~~~~~
+
+The optional integral term. A static RF phase offset moves the bunch's fixed
+point by minus itself, so the sign that damps the oscillation is positive
+feedback on a static error: the proportional term alone holds the bunch ``1 /
+(1 - gain)`` times as far off. The integral adds the running sum of the errors
+with the opposite sign.
+
+``test_it_is_off_by_default``
+    ``integral_gain`` is 0, the integral stays 0 after a measurement, and the
+    output is the proportional one.
+``test_each_passage_adds_its_error_times_the_integral_gain``
+    Errors of 0.2 and -0.1 rad at an integral gain of 0.25 give sums of 0.05
+    and 0.025 rad.
+``test_it_enters_with_the_opposite_sign_to_the_proportional_term``
+    Gains of 0.5 and 0.25 on an error of 0.2 rad give ``-0.1 + 0.05`` rad from
+    the next sample on.
+``test_it_obeys_the_latency``
+    With two samples of latency each sample uses the sum as it stood after the
+    measurement that acts, not the newest sum.
+``test_a_schedule_is_read_at_the_passage``
+    With an integral gain schedule each passage is weighted with the gain at
+    its own cell; the constant integral gain has no effect.
+``test_every_passage_leaves_its_sum_in_the_record``
+    One recorded sum per passage. With errors of 0.2, 0 and -0.1 rad and an
+    integral gain of 0.25 the record is 0.05, 0.05 and 0.025 rad; without an
+    integral gain it is three zeros.
+``test_the_proportional_term_alone_drags_a_static_error``
+    The loop is closed over 400 passages on a model bunch that sits at ``error
+    - offset``. At a gain of 0.3 a static error of 0.1 rad settles at ``0.1 /
+    0.7`` rad (9 decimal places).
+``test_the_integral_term_removes_the_static_error``
+    With an integral gain of 0.05 the same error settles at 0 and the integral
+    at 0.1 rad, both to 6 decimal places.
+
 
 ``test_beam_feedback.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Two guards on the shared ``BeamFeedbackBase``. Both answer the same question
--- "does this RF station carry a cavity feedback?" -- and neither may answer
-it with the main-harmonic-only accessor ``get_main_harmonic_cavity_feedback``:
-a cavity feedback may be attached to a **non-main** harmonic of a
-``MultiHarmonicRFStation``, in which case the main-harmonic slot is ``None``
-while a feedback is regulating. The module was previously a stub. A minimal
-concrete subclass supplies the two abstract per-turn hooks as no-ops and the
-guards are called directly, so nothing is tracked.
+The constructor options of ``BeamFeedbackBase`` and two of its guards. Both
+guards answer the same question -- "does this RF station carry a cavity
+feedback?" -- and neither may answer it with the main-harmonic-only accessor
+``get_main_harmonic_cavity_feedback``: a cavity feedback may be attached to a
+**non-main** harmonic of a ``MultiHarmonicRFStation``, in which case the
+main-harmonic slot is ``None`` while a feedback is regulating. For the guards
+a minimal concrete subclass supplies the two abstract per-turn hooks as no-ops
+and the guards are called directly, so nothing is tracked.
+
+``TestBeamFeedbackBase``
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The constructor, checked on the four machine-specific beam controls (LHC, PS,
+PSB and SPS, one subtest each).
+
+``test___init___forwards_section_index_and_name``
+    ``section_index`` and ``name`` reach the base class.
+``test___init___stores_documented_options``
+    ``delay``, ``window_coefficient``, ``time_offset`` and ``sample_de`` are
+    stored.
+``test___init___rejects_unknown_kwargs``
+    A misspelt option (``dealy``) raises ``TypeError`` instead of being
+    ignored.
 
 ``TestCavitySumPhaseGuard``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3203,14 +3751,14 @@ guards are called directly, so nothing is tracked.
 ``cavity_sum_phase`` must not skip its own ``NotImplementedError``. Coupling
 the phase loop to the cavity feedback is a deliberate non-goal -- the two must
 not couple at all -- so the raise is the permanent contract whenever a station
-carries any cavity feedback, not a stub awaiting an implementation. The message
-is pinned on every raise but the later-station scan case: it must still name
-both APIs involved (``I_BEAM_COARSE``, ``antenna_voltage_coarse_grid``) and
-carry the ``open design task`` phrasing, which predates that ruling.
+carries any cavity feedback, not a stub awaiting an implementation. The message is
+checked on every raise but the later-station scan case: it must say ``not
+supported``, name both APIs involved (``I_BEAM_COARSE``,
+``antenna_voltage_coarse_grid``) and point to ``StationPhaseLoop``.
 
 ``test_raises_for_feedback_on_a_non_main_harmonic``
-    The silent skip that motivated the guard: with the feedback on slot 1 the
-    main-harmonic accessor returns ``None`` and the phase loop used to run as
+    With the feedback on slot 1 the main-harmonic accessor returns ``None``,
+    so a guard that asks only that accessor would let the phase loop run as
     if no cavity feedback existed at all.
 ``test_raises_for_feedback_on_the_main_harmonic``
     Slot 0 raises as well.
@@ -3219,7 +3767,7 @@ carry the ``open design task`` phrasing, which predates that ruling.
 ``test_raises_when_only_a_later_station_carries_a_feedback``
     The scan must not stop at the first feedback-free station.
 ``test_silent_without_any_cavity_feedback``
-    Anti-regression, as subtests over a multi-harmonic and a single-harmonic
+    Subtests over a multi-harmonic and a single-harmonic
     station: the LHC and SPS beam controls call ``cavity_sum_phase``
     unconditionally every turn, and a station without a cavity feedback is a
     normal supported setup, so the call must return ``None`` quietly.
@@ -3234,9 +3782,8 @@ feedback model`` fragment.
 ``test_no_warning_when_no_station_has_a_feedback``
     All-bare is a uniform setup, not a mixture.
 ``test_no_warning_when_every_station_has_a_feedback``
-    The regression: the second station's feedback sits on a *non-main*
-    harmonic, which the main-harmonic-only accessor reported as "no
-    feedback".
+    The second station's feedback sits on a *non-main* harmonic, which the
+    main-harmonic-only accessor reports as "no feedback".
 ``test_no_warning_for_a_single_station_with_a_feedback``
     A single covered station is not a mixture either.
 ``test_warns_when_only_some_stations_have_a_feedback``
@@ -3257,10 +3804,8 @@ left for the reader to reconstruct from the attribute accesses.
 
 ``test_every_method_annotates_self_as_the_host``
     Every method of ``RFCenterGridMixin`` and ``GeneratorRegulationMixin``
-    annotates its ``self`` as ``IQCavityFeedbackCoarseGrid``. Parametrised
-    over both mixins, so neither can drift from the other -- which is exactly
-    what had happened: the grid mixin carried the annotation and the
-    regulation mixin did not.
+    annotates its ``self`` as ``IQCavityFeedbackCoarseGrid``, one subtest per
+    mixin, so neither can drift from the other.
 ``test_host_is_not_imported_at_runtime``
     The annotation stays type-checking-only. The host inherits from these
     mixins, so a runtime import of it would be a cycle; the test asserts the
@@ -3270,25 +3815,29 @@ left for the reader to reconstruct from the attribute accesses.
 Neighbouring modules in the same directory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-These sit beside the four module sections above but test different code, so
-they are named here rather than documented:
+These sit beside the module sections above but test different code, so they
+are only listed here:
 
 ``test_base.py``
-    ``TestLocalFeedbackBase`` and ``TestGlobalFeedbackBase`` -- parent-station
-    conformance and the cavity list of ``blond.physics.feedbacks.base``.
+    ``TestLocalFeedbackBase``: a parent that is not an RF station is refused
+    (``test_error_throwing_on_non_conformant_parent_cavity``) and a station is
+    stored (``test_set_partent_rf_station_working``).
+    ``TestGlobalFeedbackBase``: the cavity list of a global feedback holds
+    every station of the ring (``test_cavities_in_list``). The code is
+    ``blond.physics.feedbacks.base``.
 ``test_helpers.py``
-    ``TestLowPass``, ``TestIQ`` and ``TestACSSparseModel`` -- the LHC-side
-    first-order solver and I/Q helpers. The module it was named after,
-    ``blond.physics.feedbacks.helpers``, no longer exists: its re-export
-    shims were dissolved, so these tests now import ``low_pass_filter``
-    from ``blond.physics.feedbacks.beam_current``,
-    ``cavity_response_sparse_matrix`` from
-    ``blond.physics.feedbacks.cavity_solvers`` and the I/Q conversions from
-    ``blond.physics.feedbacks.iq``. (The mucol suite's own
-    ``test_helpers.py`` under ``accelerators/mucol/`` is a different module.)
+    Helpers of the LHC-side feedbacks. ``TestLowPass`` (``test_1``) compares
+    the low-pass filter with a stored value; ``TestIQ`` checks the I/Q
+    conversions against cosine and sine (``test_1``, ``test_2``) and as round
+    trips (``test_3``, ``test_4``); ``TestACSSparseModel``
+    (``test_acs_model_vs_euler_forward_no_beam``) compares the sparse-matrix
+    cavity response with a forward-Euler loop. ``TestRFBeamCurrent``
+    (``test_setup`` and four numbered tests) is skipped as a whole. (The mucol
+    suite's own ``test_helpers.py`` under ``accelerators/mucol/`` is a
+    different module.)
 ``test_cavity_feedback_requires.py``
-    One module-level test,
-    ``test_timing_on_run_simulation_carries_own_requires``: the timing class
+    ``TestTimingClassRequires``
+    (``test_timing_on_run_simulation_carries_own_requires``): the timing class
     overrides ``on_run_simulation`` without calling ``super()``, so the
     decorated base method is dead code and the override that actually runs
     must carry its own ``requires`` metadata
@@ -3322,8 +3871,7 @@ The profile-window-versus-span guard
 Shared infrastructure, not mucol code: ``ProfileBaseClass.profile_duration``
 (the outer-edge span ``cut_right - cut_left``, exactly
 ``n_bins * hist_step``) and ``ProfileBaseClass.check_fits_in_span``, which
-**raises** ``ValueError`` with a one-``hist_step`` tolerance. It replaced two
-separate guards that used to disagree by one bin. The mucol-side consumer --
+**raises** ``ValueError`` with a one-``hist_step`` tolerance. The mucol-side consumer --
 the coarse-grid re-binning in ``rf_beam_current`` -- is covered on this page
 under ``TestRfBeamCurrentDownsampling``.
 
@@ -3347,7 +3895,7 @@ deposited twice. Both destroy charge, so the guard raises for both.
     The window is the **outer-edge** span: ``cut_left``/``cut_right`` sit
     half a bin outside the first/last centre, so the duration is
     ``n_bins * hist_step`` -- exactly one ``hist_step`` more than the
-    first-to-last-centre distance the deleted module-level guard used.
+    first-to-last-centre distance.
 ``test_raises_when_window_longer_than_span``
     A window longer than the span raises, naming the span.
 ``test_accepts_window_shorter_than_span``
@@ -3360,7 +3908,7 @@ deposited twice. Both destroy charge, so the guard raises for both.
     bin centres, so an equality case can miss by a fraction of a bin through
     float arithmetic) and stays silent.
 ``test_raises_when_overshoot_exceeds_the_tolerance``
-    Beyond the one-bin slack the guard still fires.
+    Beyond the one-bin slack the guard fires.
 ``test_message_names_both_durations_and_the_consumer``
     The message carries both numbers and the consumer's name -- a
     per-passage consumer has no ``span_description`` meaningful to the user,
@@ -3392,8 +3940,7 @@ holds the beam at all. ``beam._dt.histogram`` drops every particle outside
 *whole* beam -- so missing charge surfaces as a quietly wrong induced
 voltage rather than an error. ``ProfileBaseClass._warn_if_beam_not_captured``
 therefore warns from ``_track``, where the window and the histogram are both
-in hand. It previously lived in ``rf_beam_current``, which gave the feedback
-path the check and left every other consumer of a profile without it.
+in hand, and so covers every consumer of a profile.
 
 ``test_no_warning_when_every_particle_is_inside``
     A window holding the whole beam is silent.
@@ -3407,6 +3954,10 @@ path the check and left every other consumer of a profile without it.
     ``test_coincident_passage_warns_only_once_per_solver`` below. The
     condition is a property of the window, not of the turn, so ten tracked
     turns of one mistake give one message instead of burying it.
+``test_check_runs_on_power_of_two_passages``
+    The check needs the histogram sum on the host, so it runs on passages 1,
+    2, 4, 8, ... only. A beam that leaves the window at passage 3 is reported
+    at passage 4.
 ``test_a_second_profile_warns_independently``
     The latch is per instance, so a multi-section ring still reports every
     profile that is affected -- once each.
@@ -3432,9 +3983,8 @@ one, including the depositing beam's rotation tag.
 ``test_profile_wider_than_the_passage_interval_raises``
     Stored past profiles are shifted by ``delta_t`` every passage, so a
     profile covering more time than that overlaps the *same beam's* previous
-    window and the same charge is summed twice into the induced voltage.
-    Nothing detected this before (the only clock check was ``delta_t > 0``).
-    It raises rather than warns: the false-positive sweep over
+    window and the same charge is summed twice into the induced voltage. It
+    raises rather than warns: the false-positive sweep over
     ``tests/unittests/physics/`` found the widest genuine window/span ratio
     to be 0.075, with every larger ratio belonging to the deliberate boundary
     pins in this class.
@@ -3457,8 +4007,7 @@ one, including the depositing beam's rotation tag.
 ``test_profile_shorter_than_the_passage_interval_stays_silent``
     The ordinary case -- a bunch far shorter than a passage.
 ``test_passage_equal_to_the_window_is_accepted``
-    Pins the threshold against the one-bin ambiguity the unified guard
-    removed: with the window defined as the outer-edge span, a ``delta_t``
+    Pins the threshold to the bin: with the window defined as the outer-edge span, a ``delta_t``
     equal to it places the new deposit exactly after the previous one.
 ``test_coincident_passage_does_not_add_a_span_failure``
     ``allow_delta_t_zero=True`` already warns at construction that the kicks
@@ -3527,9 +4076,8 @@ asserts that nothing was attached (``any_feedback_not_none`` is false).
     ``-1`` passes the ``> n_rf - 1`` bound check and would write to the LAST
     slot, so it raises ``ValueError`` naming ``harmonic_index``.
 ``test_integral_float_harmonic_index_is_coerced``
-    A float ``2.0`` used to reach the list assignment and die there with
-    ``list indices must be integers or slices, not float``; it is coerced
-    to the plain ``int`` slot 2.
+    A float ``2.0`` is coerced to the plain ``int`` slot 2; as a list index it
+    would fail with ``list indices must be integers or slices, not float``.
 ``test_fractional_harmonic_index_raises``
     ``1.5`` raises ``ValueError`` naming the value: there is nothing
     meaningful to round a fractional list slot to.
@@ -3543,8 +4091,8 @@ asserts that nothing was attached (``any_feedback_not_none`` is false).
     slot 0 with its ``harmonic_index`` overwritten to 0 -- a mismatch
     cannot survive the attach.
 ``test_feedback_without_harmonic_index_still_attaches``
-    Duck-typed feedbacks that never declare a harmonic keep working exactly
-    as before -- and do not have one grafted on.
+    Duck-typed feedbacks that never declare a harmonic attach, and do not
+    have one grafted on.
 ``test_matching_feedback_harmonic_index_attaches``
     A matching pair attaches (and stays matched).
 ``test_list_path_sets_feedback_harmonic_index_from_position``
@@ -3555,48 +4103,65 @@ asserts that nothing was attached (``any_feedback_not_none`` is false).
     The matching whole-list form attaches.
 
 
+Gapped profiles are refused
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``TestCavityFeedbackSparseProfileIntegration``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+(``tests/unittests/physics/test_rf_station.py``) The feedback's fine grid is
+one uniform window, while the time axis of a multi-bunch profile has gaps
+between the filled buckets.
+
+``test_a_gapped_profile_is_refused``
+    Building the feedback on an ``EquidistantMultiProfile`` with a pattern of
+    two filled and two empty buckets raises ``AssertionError`` (``require
+    static profiles``). The criterion is the profile's class: anything but a
+    ``StaticProfile`` is refused.
+
+
 Attribute visibility contracts
 ------------------------------
 
-An audit of every attribute of the feedback classes (171 attributes, ten
-modules) found six whose declared visibility no longer matched their real
-consumers -- the three coarse-grid accessors, the reverse walk index, the
-recorder width and the solver circumference -- plus
-``GeneratorCurrentPIController.n_delay``, demoted the same way in the mucol
-controller suite and outside the audit's count. The moves are pinned so they
-cannot silently regress, and one deletion is pinned beside them.
+Which attributes of the feedback classes are public, read-only or private is
+pinned where a wrong access would corrupt a run silently, and some names are
+pinned absent.
 
 ``TestCoarseGridAccessorsAreStatedPublic``
-    (``tests/unittests/physics/feedbacks/test_cavity_feedback.py``) The
-    coarse grid was read across a class boundary through private names:
-    ``IQCavityFeedbackObservation`` computed the forward offset from the
-    feedback's ``_rf_centers`` and ``_rf_centers_lengths``. That made them
-    public API in everything but name, so the class now exposes read-only
-    ``rf_centers``, ``rf_centers_lengths`` and ``forward_offset``
-    properties. The storage stays private and unrenamed deliberately: the
-    flat arrays are derived from ``_segments`` (the grid's source of
-    truth), so a writable accessor could desync them. The tests pin that
-    each property returns the stored value, that ``forward_offset`` equals
-    the expression it replaced, and that all three reject assignment.
+    (``tests/unittests/physics/feedbacks/test_cavity_feedback.py``)
+    ``IQCavityFeedbackObservation`` needs the flat grid and the offset of the
+    forward segment, so the feedback exposes ``rf_centers``,
+    ``rf_centers_lengths`` and ``forward_offset`` as read-only properties. The
+    storage stays private because the flat arrays are derived from
+    ``_segments``, and a write would desync them. On a grid of 8 backfill and
+    4 forward cells the first two return the stored arrays themselves
+    (``test_rf_centers_returns_the_stored_array``,
+    ``test_rf_centers_lengths_returns_the_stored_array``), and
+    ``forward_offset`` is the grid length minus the last segment's, 8
+    (``test_forward_offset_equals_the_open_coded_expression``), as a NumPy
+    integer (``test_forward_offset_is_a_numpy_integer``). Before the first
+    passage there is no segment and it raises ``IndexError``
+    (``test_forward_offset_raises_before_the_grid_is_built``). Assigning any
+    of the three raises ``AttributeError``
+    (``test_accessor_rejects_assignment``).
 ``TestForwardWalkReverseIndexIsPrivate``
-    (``tests/unittests/physics/feedbacks/test_rf_center_grid.py``)
-    ``reference_index_until_tracked_reverse`` was a missed underscore --
-    its sibling ``_reference_index_until_tracked`` is assigned two lines
-    earlier and was already private, and the only reader is the backfill
-    walk's own start-index selection. Writing it between the forward
-    projection and the backfill would start the counter-rotating walk at
-    the wrong element. The test pins the private name and that the old
-    public one is gone.
+    (``tests/unittests/physics/feedbacks/test_rf_center_grid.py``) The index
+    at which the counter-rotating backfill walk starts is written by the
+    forward projection and read only by that walk. A write in between would
+    start the walk at the wrong element. After a forward projection over a
+    ring of three elements the walk has stopped at the third one, index 2 in
+    ring order and 0 in the reversed order
+    (``test_forward_walk_writes_the_private_reverse_index``), and no public
+    attribute of that name exists (``test_public_reverse_index_name_is_gone``).
 ``test_len_coarse_max_is_readable_but_not_assignable``
     (``tests/unittests/handle_results/test_observables.py``) The recorder
     width is derived once in ``on_run_simulation`` and the buffers are
     allocated from it, so a later write would disagree with the arrays
-    already in memory. It is now private storage behind a read-only
-    property.
+    already in memory. It is private storage behind a read-only property.
 ``test_on_wakefield_init_stores_circumference_privately``
     (``tests/unittests/physics/impedances/test_solvers.py``)
     ``MultiPassResonatorSolver.circumference`` is derived late-init state
-    with a single in-class reader, now ``_circumference``. It has no
+    with a single in-class reader, stored as ``_circumference``. It has no
     ``__init__`` default on purpose: the attribute exists only once the
     wakefield-init hook has run, so a hand-wired solver that never got
     that hook fails loudly instead of retuning against a silent ``None``.
@@ -3604,27 +4169,24 @@ cannot silently regress, and one deletion is pinned beside them.
     (``tests/.../mucol/test_generator_current_controller.py``, documented
     with its module above) ``GeneratorCurrentPIController.n_delay`` is read
     exactly once, inside ``__init__``, to size the delay-line buffer, so a
-    post-construction write was silently ignored. The read-only property
-    makes that mistake raise.
+    later write would have no effect. The read-only property makes that
+    mistake raise.
 ``TestVestigialPhaseOffsetsStayDeleted``
     (``tests/unittests/physics/feedbacks/test_cavity_feedback.py``) The
-    deletion contract rather than a visibility move:
-    ``_phase_offset_frwrd`` and ``_phase_offset_frwrd_next`` were
-    write-only vestige -- every statement that ever mentioned them stored
-    exactly ``0`` and nothing read them back. They were deleted once
-    before and a later branch merge silently resurrected both writes, so
-    absence is now pinned twice: as an absent *instance attribute* (which
-    catches a restored constructor declaration) and as an absent *name in
-    the module source* (which catches a write reintroduced anywhere else,
-    ``on_run_simulation`` being where the merge put the second one).
-``TestRegistrationPhaseRunningTotalStaysDeleted``
-    (``tests/unittests/physics/feedbacks/test_cavity_feedback.py``) The
-    feedback keeps no registration-phase bookkeeping of its own since the
-    accumulated phase moved onto the segment records
-    (``RFCenterSegment.accumulated_phase``). The former running total, the
-    method that advanced it and the held copy of the previous passage's
-    carrier are pinned absent, as instance attributes and as names in the
-    module source, so the phase cannot again be tracked in two places.
+    feedback tracks no phase offset under the names ``_phase_offset_frwrd``
+    and ``_phase_offset_frwrd_next``. A new instance has neither
+    (``test_phase_offset_frwrd_is_not_an_instance_attribute``,
+    ``test_phase_offset_frwrd_next_is_not_an_instance_attribute``), and the
+    module source does not contain them
+    (``test_module_source_never_mentions_the_names``), which also catches a
+    write outside the constructor.
+``TestNoPhaseBetweenBeamAndGeneratorHistories``
+    (``tests/unittests/physics/feedbacks/test_cavity_feedback.py``) The beam-
+    and the generator-driven voltage ring at the same frequency, so the
+    feedback keeps no phase between them. Seven names of such a phase, of its
+    bookkeeping and of a rotation into the kick frame are absent from an
+    instance (``test_feedback_has_none_of_the_removed_names``) and from the
+    module source (``test_module_source_never_mentions_the_removed_names``).
 
 
 Support modules
@@ -3647,6 +4209,16 @@ themselves.
     complex antenna-voltage envelope back to the real lab frame as
     ``-Im[V_ant exp(i omega_rf t)]``, the ``+pi/2`` demodulation convention
     of ``rf_beam_current``; it takes no convention argument).
+``ramped_ring.py``
+    A ramped muon ring with cavity feedbacks and its independent design
+    clock, for ``test_beam_voltage_vs_lab_frame_sum.py`` and
+    ``test_generator_power_conservation.py``. ``DesignClock`` computes the
+    time of every station visit and the design RF of every ring segment from
+    the energy programme alone. ``track_ramped_ring`` tracks one beam or two
+    counter-rotating ones and returns a ``RampedRing`` with one ``Passage``
+    record per station passage; ``lab_frame_beam_voltage`` sums all earlier
+    deposits of such a record. The ring has a circumference of 5990 m and
+    harmonic 25896 and ramps from 63 GeV by 14.76 GeV per turn.
 ``mucol_cav_fdbk.py``
     Not a ``pytest`` module: a standalone driver for the full muon-collider
     RCS cavity-feedback simulation. ``setup_and_run`` builds an RCS
@@ -3656,8 +4228,7 @@ themselves.
     from the working point, optionally matches the beam with the
     ``SemiEmpiricMatcher`` (``match_beam``) and runs the cycle. Run directly,
     it compares the wake and feedback runs interactively (plots from
-    ``plotting.py``). The single-turn fine-grid versus resonator benchmark it
-    used to carry is covered, with assertions, by
+    ``plotting.py``). The single-turn fine-grid versus resonator benchmark is in
     ``TestFineGridResonatorBenchmark``.
 ``plotting.py``
     Interactive/diagnostic plotting helpers for the driver's observations:
@@ -3666,8 +4237,7 @@ themselves.
     cavity-feedback voltage per station) and
     ``plot_generator_power_and_voltage`` (klystron power and antenna-voltage
     swing of a PI-feedback run) and ``plot_antenna_voltage`` (coarse-grid
-    antenna-voltage evolution of a feedback instance; moved here from the
-    timing class, where it was an unused debug method). Not a test module.
+    antenna-voltage evolution of a feedback instance). Not a test module.
 ``conftest.py``
     Loaded automatically by ``pytest``; it pins the backend for the whole
     package. The mucol suites are written against the import-time default
@@ -3691,13 +4261,15 @@ themselves.
 Data and assets
 ---------------
 
-``fdbk_testing/init_distr_convol_RCS1_n_stations_1.npz``
+``accelerators/mucol/fdbk_testing/init_distr_convol_RCS1_n_stations_1.npz``
     Cached matched initial beam distribution (``dt``/``dE`` arrays) for the
     single-station RCS1 setup, loaded by ``mucol_cav_fdbk.setup_and_run`` (via
     ``load_beam_coordinates_from_file``) to skip the expensive beam matching.
-    The ``fdbk_testing/`` directory is not tracked by git; on a fresh checkout
-    run ``setup_and_run(..., MTW=True, force_rematch=True)`` once to (re)create
-    the cache before using the default ``force_rematch=False``.
+    The directory lies next to ``mucol_cav_fdbk.py``, whatever the working
+    directory of the run, and is not tracked by git. A run with ``MTW=True``
+    creates the file if it is missing and rewrites it with
+    ``force_rematch=True``; a run with ``MTW=False`` only reads it, so on a
+    fresh checkout run ``setup_and_run(..., MTW=True)`` first.
 ``energy_kick_over_time.png``
     Not written by default. The opt-in debug plot in
     ``test_energy_gain_ind_voltage_vs_nondriven_feedback.py``
