@@ -185,9 +185,11 @@ The sign table and the field-symmetry rationale are in the design RST
   raises `TypeError` with a migration message — deliberately not a
   pass-through alias, because the meaning changed with the name.
 - The internal attribute is `_shunt_impedances_counter_witness` (user
-  directive); the MultiPole solver guard's `getattr` string, `EX_28` and the
-  direct test accesses were swept together, so no old-name attribute
-  survives.
+  directive); the MultiPole solver guard, `EX_28` and the direct test accesses
+  were swept together, so no old-name attribute survives.
+- `blonder` has the same sign convention since 2026-12-22 (blond/BLonD!779)
+  under the **old** name `shunt_impedances_counter_rotating`. One of the two
+  names has to go before anything that touches it is merged there.
 - `|R_CR|` must equal `|R|` — enforced in `Resonators.__init__` as a
   `raise ValueError` (converted from a bare `assert`, which `python -O`
   strips). Only the sign is free.
@@ -2616,9 +2618,21 @@ The effect on emittance growth is far below the seed spread on all four.
   long-term drift between feedback and solver (slope < 0.005 pp/turn,
   endpoint < 0.05 %).
 - **MultiPole raises on a missing `R_CR`**, like MultiPass. The guard was
-  added on this feature branch in `2235e519c` (2026-07-10), not taken over
-  from `origin/blonder`; mechanism in
+  added on this feature branch in `2235e519c` (2026-07-10) and is on `blonder`
+  since blond/BLonD!779; mechanism in
   `CONTEXT_counter_rotating_rcr_guard.md`.
+- **RF phase slip: elapsed time, not the design period** (2026-12-23).
+  `blonder` adds `2 pi h delta_omega / omega_rf_design` per turn
+  (`ff7e30be2`), this branch integrates `delta_omega_rf` over the reference
+  time that passed. Both give `blonder`'s PSB reference (13654.946559005346)
+  and agree with one station. With several stations on a ramp the design-period
+  form drifts from the exact phase: -3.4e-4 rad after 200 turns with 4
+  stations at 0.57 -> 0.60 GeV/c, -5.0e-3 rad with 16; the elapsed-time form
+  stays at 1e-15.
+- **Elements refer weakly to what owns them** (from `blonder`,
+  `blond/core/offenders.py`): `_ring`, `_simulation`, `_beam_feedback` and
+  `_parent_wakefield` raise `ReferenceError` once the owner is freed. A test
+  that builds such a stand-in keeps it alive with `hold_strongly`.
 
 ---
 
@@ -2672,16 +2686,23 @@ Outside the package: `blond/physics/rf_station.py` (the stations,
 
 ## 5. Verification status
 
-Full runs of 2026-12-22 on the current tree, uncommitted changes of §6 and the
-one-resonance model included:
+Runs of 2026-12-23 on the merge of `origin/blonder` (`7ed3ca8d2`), on a machine
+without CuPy, `xsuite` and `marimo`:
 
 | scope | result |
 |---|---|
-| `tests/unittests`, `-n 8 -m "not mpi"` | 1875 passed, 81 skipped, 1 xfailed, 0 failed |
-| `tests/integration`, `-n 6 -m "not mpi"` | 45 passed, 35 skipped, 1 xfailed, 0 failed |
-| outer `tests/` | 973 passed, 14 failed, 2 skipped; eight are environment and calibration failures, six (`test_frequency_response.py`) called a kernel with the removed argument and pass since the script was adapted |
-| Sphinx build with `-W` | clean |
+| `tests/unittests`, `-m "not mpi"` | 2203 passed, 93 skipped, 1 xfailed; 29 failed, all `interfaces/xsuite`, the same ones as on plain `blonder` here |
+| `tests/integration`, `-m "not mpi"` | 50 passed, 37 skipped, 1 xfailed; 25 failed and 14 errors, all for the missing `xsuite` (24) or `marimo` (15) |
+| outer `tests/` | 977 passed, 10 failed, 2 skipped; eight are environment and calibration failures, two are limits that depend on the particle sample (below) |
+| Sphinx build with `-W` | one warning besides unreachable links, `ScheduledValueType_co`, which plain `blonder` gives too |
 | CUDA, MPI | not run |
+
+Tracking is unchanged by the merge: from identical beams, the per-station means
+of RCS1 (16 turns), RCS2 (6) and RCS3 (4) are bit-identical and the widths
+agree to 2e-12. A beam from `SemiEmpiricMatcher` differs: `blonder` interpolates
+the potential well more finely, which moves the bunch length and energy spread
+by up to 0.25 % and reshuffles the particles. The two outer tests cross their
+limits for that reason.
 
 Counts of earlier states are in the §2 entries.
 
@@ -2689,21 +2710,9 @@ Counts of earlier states are in the §2 entries.
 
 ## 6. Commit status
 
-As of 2026-12-22:
-
-- The tip is `f9f77d4ee`, 13 commits ahead of
-  `origin/blonder_feature/mucol_feedbacks` (`e4185cf8c`). **Not pushed**,
-  while the outer repo already pins it.
-- Against `origin/blonder` (`9ea44c92a`): 356 commits behind.
-  `git merge-tree` reports 28 conflicted files. The merge and merge-request
-  plan is in the outer open-work document.
-- **Uncommitted:** the one-resonance model (§2.41) in the feedback package and
-  `solvers.py`, with its tests; `TestRfFrequencyOffsetRefusalIsPerHarmonic` in
-  `test_cavity_feedback.py`; the removal of this branch's fused
-  beam-statistics kernel from all backends, with `BunchObservationMetaParams`
-  reading `beam._dt.mean()` / `.std()`, the same for `beam._dE`, and
-  `beam.rms_emittance`; further test and documentation clean-up. Check
-  `git status`.
+As of 2026-12-23: `0c9cb2a7c` is pushed. The merge of `origin/blonder`
+(`7ed3ca8d2`) is on top of it, **local only**. What is left, with the
+merge-request plan, is in the outer open-work document.
 
 **For anyone bisecting:** `15315271` holds the first, defective version of the
 design-gain ledger (§2.14) and `064305e3` the fixed one. In

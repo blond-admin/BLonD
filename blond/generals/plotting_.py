@@ -6,4 +6,7 @@
 # submit itself to any jurisdiction.
 # Project website: http://blond.web.cern.ch/
 
-"""Beam physics classes for interfacing XSuite."""
+"""Shared defaults for BLonD's plotting functions."""
+
+DEFAULT_CMAP = "turbo"
+"""Colormap used by BLonD's 2D plots when the caller does not pass one."""

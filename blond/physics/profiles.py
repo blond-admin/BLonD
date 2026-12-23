@@ -93,7 +93,9 @@ class ProfileBaseClass(BeamPhysicsRelevant):
         #: Passages seen by that check, which runs on passages 1, 2, 4, 8, ...
         self._n_capture_check_passages: int = 0
 
-        self._beam_spectrum_buffer: dict[int, NumpyArray] = {}
+        self._beam_spectrum_buffer: dict[
+            int | None, NumpyArray | CupyArray
+        ] = {}
 
         # Set by `_set_window`, see `ProfileGeometry`.
         self._geometry: ProfileGeometry | None = None
@@ -174,7 +176,7 @@ class ProfileBaseClass(BeamPhysicsRelevant):
         *,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Validate histogram arrays at run start.
@@ -191,7 +193,7 @@ class ProfileBaseClass(BeamPhysicsRelevant):
         super().configure_run(beam=beam, n_turns=n_turns, **kwargs)
         assert self._geometry is not None
 
-    def plot(self, **kwargs_plot: dict[str, Any]) -> list[Any]:
+    def plot(self, **kwargs_plot: Any) -> list[Any]:
         """
         Plot the current histogram.
 
@@ -518,10 +520,6 @@ class ProfileBaseClass(BeamPhysicsRelevant):
         beam
             Beam class to interact with this element.
         """
-        if beam.is_distributed:
-            raise NotImplementedError(
-                "Implement histogram on distributed array"
-            )
         geometry = self._geometry
         if beam.common_array_size > 0:
             beam._dt.histogram(  # MPI aware histogram calculation
@@ -820,7 +818,7 @@ class DynamicProfile(ProfileBaseClass):
         simulation: Simulation,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.run_simulation` is called.
@@ -843,7 +841,7 @@ class DynamicProfile(ProfileBaseClass):
         *,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Update histogram limits from the beam at run start.
@@ -922,8 +920,7 @@ class DynamicProfileConstCutoff(DynamicProfile):
         beam
             Simulation `Beam` object.
         """
-        cut_left = beam.dt_min  # TODO caching of attribute access
-        cut_right = beam.dt_max  # TODO caching of attribute access
+        cut_left, cut_right = beam._dt.min_max()  # one MPI collective
         n_bins = _n_bins_covering(cut_right - cut_left, self.timestep)
         self._set_window(cut_left=cut_left, cut_right=cut_right, n_bins=n_bins)
 
@@ -975,8 +972,7 @@ class DynamicProfileConstNBins(DynamicProfile):
         beam
             Simulation `Beam` object.
         """
-        cut_left = beam.dt_min  # TODO caching of attribute access
-        cut_right = beam.dt_max  # TODO caching of attribute access
+        cut_left, cut_right = beam._dt.min_max()  # one MPI collective
         self._set_window(
             cut_left=cut_left, cut_right=cut_right, n_bins=self.n_bins
         )

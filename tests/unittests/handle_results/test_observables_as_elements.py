@@ -251,6 +251,7 @@ class TestBunchObservationMetaParams(BLonDTestCase):
         observed_beam = Mock(BeamBaseClass)
         observed_beam.reference = Mock(ReferenceCoordinates)
         observed_beam.reference.total_energy = 11.0
+        observed_beam.reference.time = 0.0
         observed_beam.intensity = 1.0
         observed_beam._dt = DistributedArray(np.arange(4, dtype=float))
         observed_beam._dE = DistributedArray(np.arange(4, dtype=float))
@@ -287,6 +288,7 @@ class TestBunchObservationMetaParamsStatistics(BLonDTestCase):
         passing = Mock(BeamBaseClass)
         passing.reference = Mock(ReferenceCoordinates)
         passing.reference.total_energy = 11.0
+        passing.reference.time = 0.0
         passing.intensity = 2.0e12
         passing._dt = Mock(DistributedArray, global_size=4)
         passing._dt.mean.return_value = 1.0
@@ -323,6 +325,7 @@ class TestBunchObservationMetaParamsStatistics(BLonDTestCase):
         passing = Mock(BeamBaseClass)
         passing.reference = Mock(ReferenceCoordinates)
         passing.reference.total_energy = 11.0
+        passing.reference.time = 0.0
         passing.intensity = 0.0
         passing._dt = DistributedArray(np.zeros(0))
         passing._dE = DistributedArray(np.zeros(0))

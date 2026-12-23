@@ -9,7 +9,13 @@ import sympy
 from scipy.constants import c
 from scipy.constants import speed_of_light as c0
 
-from blond import Beam, Simulation, momentum_compaction_factor, proton
+from blond import (
+    Beam,
+    Simulation,
+    momentum_compaction_factor,
+    mu_plus,
+    proton,
+)
 from blond.core.backends.backend import Numpy64Bit, backend
 from blond.core.base import DynamicParameter
 from blond.core.beam.base import BeamBaseClass
@@ -116,7 +122,7 @@ class TestDriftSimple(BLonDTestCase):
 
         beam = Mock(BeamBaseClass)
         beam.reference = Mock()
-        beam.common_array_size = 1
+        beam.n_macroparticles_partial.return_value = 1
         beam.reference.time = 0.0
         beam.reference.gamma = 1.0
         beam.reference.velocity = 0.5
@@ -131,8 +137,6 @@ class TestDriftSimple(BLonDTestCase):
         self.drift_simple.track(beam=beam)
 
     def test_error_throwing_on_unscheduled(self):
-        from types import SimpleNamespace
-
         simulation = Mock(Simulation)
         simulation.turn_counter = SimpleNamespace(value=0)
         self.drift_simple = DriftSimple(
@@ -167,7 +171,6 @@ class TestDriftSimple(BLonDTestCase):
         )
 
     def test_on_init_simulation(self):
-        from types import SimpleNamespace
 
         from blond.core.simulation.simulation import Simulation
 
@@ -182,7 +185,7 @@ class TestDriftSimple(BLonDTestCase):
 
         beam = Mock(BeamBaseClass)
         beam.reference = Mock(ReferenceCoordinates)
-        beam.common_array_size = 1
+        beam.n_macroparticles_partial.return_value = 1
         beam.reference.time = float(0)
         beam.reference.beta = 0.5
         beam.reference.velocity = float(beam.reference.beta * c0)
@@ -311,7 +314,7 @@ class TestDriftExact(BLonDTestCase):
     def test_track(self):
         beam = Mock(BeamBaseClass)
         beam.reference = Mock(ReferenceCoordinates)
-        beam.common_array_size = 1
+        beam.n_macroparticles_partial.return_value = 1
         beam.reference.time = float(0)
         beam.reference.beta = 0.5
         beam.reference.velocity = float(beam.reference.beta * c0)
@@ -326,7 +329,7 @@ class TestDriftExact(BLonDTestCase):
         )  # delta t in s
         beam.write_partial_dt.return_value = beam.dt
         beam.read_partial_dE.return_value = beam.dE
-        self.drift_exact._turn_counter = DynamicParameter(1)
+        self.drift_exact.turn_counter = DynamicParameter(1)
 
         self.drift_exact.schedule(
             "higher_order_alpha",
@@ -337,15 +340,16 @@ class TestDriftExact(BLonDTestCase):
         self.drift_exact.track(beam=beam)
 
     def test_track_empty_beam_skips_drift(self):
+
         beam = Mock(BeamBaseClass)
         beam.reference = Mock(ReferenceCoordinates)
-        beam.common_array_size = 0
+        beam.n_macroparticles_partial.return_value = 0
         beam.reference.time = float(0)
         beam.reference.beta = 0.5
         beam.reference.velocity = float(0.5 * c0)
         beam.reference.gamma = float(np.sqrt(1 - 0.25))
         beam.reference.total_energy = float(938)
-        self.drift_exact._turn_counter = DynamicParameter(1)
+        self.drift_exact.turn_counter = DynamicParameter(1)
         self.drift_exact.schedule(
             "higher_order_alpha",
             np.array([[1.49, 23], [1.49, 24]]),
@@ -366,7 +370,7 @@ class TestDriftExact(BLonDTestCase):
         )
         beam = Mock(BeamBaseClass)
         beam.reference = Mock(ReferenceCoordinates)
-        beam.common_array_size = 1
+        beam.n_macroparticles_partial.return_value = 1
         beam.reference.time = float(0)
         beam.reference.beta = 0.5
         beam.reference.velocity = float(beam.reference.beta * c0)
@@ -1424,97 +1428,57 @@ class TestDriftSubstepped(BLonDTestCase):
         self.assertAlmostEqual(phi_untracked, np.pi, places=9)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestDecayDuringTracking(BLonDTestCase):
-    """Every ``track`` that makes time pass decays an active muon beam.
+    INTENSITY = 2.7e12
 
-    The hook sits in ``SimulationElementBase.track`` and reads the
-    reference time before and after ``_track``; a drift advances it by
-    ``orbit_length / velocity``, so one ``track`` must scale the
-    intensity by ``exp(-that * rate / gamma)``, and an element that does
-    not move the clock must not touch it.
-    """
-
-    def _beam(self, particle_type, gamma: float) -> Beam:
-        beam = Beam(intensity=2.7e12, particle_type=particle_type)
+    def _beam(self, particle_type) -> Beam:
+        beam = Beam(intensity=self.INTENSITY, particle_type=particle_type)
         beam.setup_beam(
-            dt=np.zeros(1000),
-            dE=np.zeros(1000),
-            reference_total_energy=gamma * particle_type.mass,
+            dt=backend.zeros(10),
+            dE=backend.zeros(10),
+            reference_total_energy=1000.0 * particle_type.mass,
         )
         return beam
 
-    def _drift(self, orbit_length: float) -> DriftSimple:
-        return DriftSimple.headless(
-            momentum_compaction_factor=1e-3,
-            orbit_length=orbit_length,
-            section_index=0,
+    def _drift(self, orbit_length=5990.0, drift_type=DriftSimple):
+        return drift_type.headless(
+            momentum_compaction_factor=1e-3, orbit_length=orbit_length
         )
 
-    def test_one_drift_decays_by_its_transit_time(self):
-        from blond import mu_plus
+    def test_drifts_decay_by_their_transit_time(self):
+        n_turns = 50
+        for drift_type in (DriftSimple, DriftExact):
+            with self.subTest(drift_type=drift_type.__name__):
+                beam = self._beam(mu_plus.with_decay_active())
+                drift = self._drift(drift_type=drift_type)
+                for _ in range(n_turns):
+                    drift.track(beam)
+                transit_time = drift.orbit_length / beam.reference.velocity
+                expected = self.INTENSITY * np.exp(
+                    -n_turns
+                    * transit_time
+                    * mu_plus.user_decay_rate
+                    / beam.reference.gamma
+                )
+                self.assertAlmostEqual(
+                    beam.intensity / expected, 1.0, places=10
+                )
+                self.assertLess(beam.intensity, 0.7 * self.INTENSITY)
 
-        particle = mu_plus.with_decay_active(True)
-        beam = self._beam(particle, gamma=1000.0)
-        drift = self._drift(orbit_length=5990.0)
-        transit = drift.orbit_length / beam.reference.velocity
-        time_before = beam.reference.time
-        drift.track(beam)
-        self.assertAlmostEqual(
-            beam.reference.time - time_before, transit, delta=1e-15
-        )
-        expected = 2.7e12 * np.exp(
-            -transit * particle.user_decay_rate / beam.reference.gamma
-        )
-        self.assertAlmostEqual(beam.intensity / expected, 1.0, places=12)
-        # Non-vacuous: 20 us at gamma 1000 against a 2.2 us lifetime is a
-        # 0.9 % loss per turn, well above any rounding.
-        self.assertLess(beam.intensity, 0.995 * 2.7e12)
-        self.assertGreater(beam.intensity, 0.985 * 2.7e12)
-
-    def test_many_turns_compound_exponentially(self):
-        from blond import mu_plus
-
-        particle = mu_plus.with_decay_active(True)
-        beam = self._beam(particle, gamma=1000.0)
-        drift = self._drift(orbit_length=5990.0)
-        for _ in range(50):
-            drift.track(beam)
-        elapsed = beam.reference.time
-        expected = 2.7e12 * np.exp(
-            -elapsed * particle.user_decay_rate / beam.reference.gamma
-        )
-        self.assertAlmostEqual(beam.intensity / expected, 1.0, places=10)
-        self.assertEqual(beam.common_array_size, 1000)
-
-    def test_inactive_muon_beam_keeps_its_intensity(self):
-        from blond import mu_plus
-
-        beam = self._beam(mu_plus, gamma=1000.0)
-        drift = self._drift(orbit_length=5990.0)
-        for _ in range(5):
-            drift.track(beam)
+    def test_decay_not_switched_on(self):
+        beam = self._beam(mu_plus)
+        self._drift().track(beam)
         self.assertGreater(beam.reference.time, 0.0)
-        self.assertEqual(beam.intensity, 2.7e12)
+        self.assertEqual(beam.intensity, self.INTENSITY)
 
-    def test_element_that_does_not_advance_time_does_not_decay(self):
-        from blond import mu_plus
+    def test_elements_that_take_no_time_do_not_decay(self):
+        inactive_drift = self._drift()
+        inactive_drift.active = False
+        for element in (self._drift(orbit_length=0.0), inactive_drift):
+            beam = self._beam(mu_plus.with_decay_active())
+            element.track(beam)
+            self.assertEqual(beam.intensity, self.INTENSITY)
 
-        beam = self._beam(mu_plus.with_decay_active(True), gamma=1000.0)
-        # A zero-length drift moves nothing, so the hook must see dt == 0.
-        self._drift(orbit_length=0.0).track(beam)
-        self.assertEqual(beam.reference.time, 0.0)
-        self.assertEqual(beam.intensity, 2.7e12)
 
-    def test_inactive_element_does_not_decay(self):
-        from blond import mu_plus
-
-        beam = self._beam(mu_plus.with_decay_active(True), gamma=1000.0)
-        drift = self._drift(orbit_length=5990.0)
-        drift.active = False
-        drift.track(beam)
-        self.assertEqual(beam.reference.time, 0.0)
-        self.assertEqual(beam.intensity, 2.7e12)
+if __name__ == "__main__":
+    unittest.main()

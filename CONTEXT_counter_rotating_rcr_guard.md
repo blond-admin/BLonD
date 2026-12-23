@@ -4,7 +4,7 @@ Date: 2026-07-15
 Branch: `blonder_feature/mucol_feedbacks` (BLonD submodule)
 
 > **Status: superseded working note — kept deliberately as a session log.**
-> Re-verified 2026-12-22 (`f9f77d4ee`).
+> Re-verified 2026-12-23, after merging `origin/blonder` (`7ed3ca8d2`).
 >
 > The *conclusions* of this note are published in two class docstrings in
 > `blond/physics/impedances/solvers.py` and are the canonical statements:
@@ -29,11 +29,14 @@ Branch: `blonder_feature/mucol_feedbacks` (BLonD submodule)
 >   sign-convention change** (the CR-4 flip). The old name is now a trapped
 >   kwarg raising `TypeError` in `Resonators.__init__`. Passages below that
 >   still name the old spelling are quoting the state of the tree in July.
+>   `blonder` took over the sign change on 2026-12-22 (blond/BLonD!779) but
+>   **kept the old name**, so the same name means the new convention there and
+>   is refused here.
 >
 > Attribution: the MultiPole guard and its regression test were added on
 > this feature branch in `2235e519c` (2026-07-10), five days before the date
 > above. They did not come in with the merge of `origin/blonder`
-> (`b047e972`), and `origin/blonder` does not contain that commit.
+> (`b047e972`). `blonder` has the guard itself since blond/BLonD!779.
 
 ## Task
 
@@ -101,8 +104,8 @@ superset.
 *Canonical description: the `MultiPoleSparseSolve` `Notes` in
 `blond/physics/impedances/solvers.py`. In the code, the two sites are
 `MultiPoleSparseSolve._finalize_solver` (which sets
-`_any_source_missing_shunt_cr` from a `getattr(source,
-"_shunt_impedances_counter_witness", None)` probe) and the track/kernel
+`_any_source_missing_shunt_cr` for every `Resonators` source without `R_CR`;
+other sources state their cross signs in `get_vectorfit`) and the track/kernel
 dispatch in `calc_induced_voltage` (which raises `RuntimeError` on
 `beam.is_counter_rotating and self._any_source_missing_shunt_cr`); both carry
 their own rationale comments.*
@@ -129,14 +132,14 @@ Run from the BLonD checkout root with the outer repo's shared venv,
 `../.venv_312/bin/python` on Linux/macOS. There is no venv inside `BLonD/`,
 and the outer `.venv` has no pytest. `MPLBACKEND` need not be set.
 Both tests live in `tests/unittests/physics/impedances/test_solvers.py`
-(verified present 2026-12-22):
+(verified present 2026-12-23), in `TestCounterRotatingBeamKickSymmetry`:
 
-- `test_counter_rotating_without_shunt_cr_raises_both_solvers` — added
-  with the guard in `2235e519c`; both solvers must raise on
+- `test_two_beams_without_counter_rotating_shunt_raise` — `blonder`'s version
+  of the test added with the guard in `2235e519c`; both solvers must raise on
   counter-rotating + `Resonators` without `R_CR`.
-- `test_single_beam_never_consults_the_counter_rotating_shunt` — pre-existing;
-  a lone counter-rotating beam with `R_CR` unset must **not** raise on
-  MultiPass (the precision property above).
+- `test_single_beam_never_consults_the_counter_rotating_shunt` — a lone
+  counter-rotating beam with `R_CR` unset must **not** raise on MultiPass (the
+  precision property above), and `R_CR = +-R` must not change its wake.
 
 ## Verification — HISTORICAL
 

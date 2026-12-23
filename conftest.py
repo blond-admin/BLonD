@@ -48,21 +48,16 @@ def _pin_fast_test_backends():
 @pytest.fixture(autouse=True)
 def _close_matplotlib_figures():
     """
-    Close any figures a test left open.
-
-    Figures are held by a process-global registry, so without this a full
-    run accumulates every figure every test ever drew -- memory that grows
-    monotonically, plus matplotlib's "More than 20 figures" warning
-    drowning the log.
+    Close figures a test left open, so they do not pile up.
 
     Yields
     ------
     None
-        Control returns to the test; the figures are closed afterwards.
+        Control returns to the test; figures are closed afterwards.
     """
     yield
-    # Imported here, not at module scope: the backend is selected
-    # above and importing pyplot is what locks it in.
-    import matplotlib.pyplot as plt
+    import sys
 
-    plt.close("all")
+    pyplot = sys.modules.get("matplotlib.pyplot")
+    if pyplot is not None:
+        pyplot.close("all")

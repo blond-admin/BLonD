@@ -1,5 +1,5 @@
 <div align="center">
-<img src="BLonD2_centered.png" alt="drawing" width="300"/>
+<img src="resources/BLonD3_centered.png" alt="drawing" width="300"/>
 </div>
 
 [![Pipeline Status](https://gitlab.cern.ch/blond/BLonD/badges/blonder/pipeline.svg)](https://gitlab.cern.ch/blond/BLonD/-/commits/blonder) [![Coverage Report](https://gitlab.cern.ch/blond/BLonD/badges/blonder/coverage.svg)](https://gitlab.cern.ch/blond/BLonD/-/commits/blonder) [![Latest Release](https://gitlab.cern.ch/blond/BLonD/-/badges/release.svg)](https://gitlab.cern.ch/blond/BLonD/-/releases) [![PyPi](https://img.shields.io/pypi/v/blond.svg)](https://pypi.org/project/blond/) [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](https://www.python.org) [![Documentation Pages](https://img.shields.io/badge/docs-sphinx-blue)](https://blond-code.docs.cern.ch/)
@@ -40,7 +40,7 @@ blond/                        BLonD beam dynamics software.
 ├── cycles/                   Module to manage and describe the ramp of the magnets and other cycles.
 ├──── noise_generators/       Module for noise generators.
 ├── examples/                 Overview of BLonD input files as a starting point for new simulations..
-├──── notebooks/              Helpful jupyter notebooks that are presented on the website.
+├──── notebooks/              Helpful marimo/jupyter notebooks that are presented on the website.
 ├──── scripts/                Overview of BLonD input files as a starting point for new simulations..
 ├── experimental/             Untested/unstable code that might be changed in the future.
 ├──── acc_math/               Helpers for math to deal with the output of simulations.
@@ -253,11 +253,52 @@ export BLOND_FORCE_TEST_ALL_BACKENDS=True
 python3 -m pytest -v tests/unittests/
 ```
 
+To run the suite in parallel, use pytest-xdist (part of the `dev` extra),
+as CI does for every non-MPI run. With CuPy, all workers share the GPU.
+
+```bash
+python3 -m pytest -n 4 --dist loadfile tests/unittests/
+```
+
+All `BLOND_*` environment variables that BLonD reads are listed with a short
+description in `pyproject.toml` under `[tool.blond] env-vars`. When you add,
+rename or remove one, update that list: the `check-env-vars` pre-commit hook
+fails if a variable used in `blond/` is missing there, or a listed one is no
+longer used.
+
 The tests with distributed computing (MPI) can be executed via
 ```bash
 export MPLBACKEND=Agg  # Prevent matplotlib deadlock
 mpirun -n 2 python3 -m pytest -v tests/unittests/ -m "mpi"
 ```
+CI runs them on 2 and on 3 ranks, so write MPI tests for any number of
+ranks: take it from `MPI_SIZE`, not from a hard-coded 2.
+
+To run a simulation with MPI, launch it through mpi4py's runner:
+```bash
+mpirun -n 4 python -m mpi4py my_simulation.py
+```
+All ranks take part in BLonD's collectives (sums, histograms, sizes). If
+one rank raises, the others keep waiting in the next collective, and the
+job hangs until its wall-clock limit. `python -m mpi4py` calls
+`MPI_Abort` on an uncaught exception instead, which ends every rank and
+prints the traceback. Use it in cluster job scripts too.
+
+BLonD only initialises MPI when it detects an MPI launcher (Open MPI,
+PMIx, PMI/PMI2 or MVAPICH environment variables). If your launcher is not
+detected, set `BLOND_LOAD_MPI=True`; `BLOND_LOAD_MPI=False` disables MPI.
+
+With the CUDA backend, each MPI rank of a node uses its own GPU
+(node-local rank modulo the number of visible GPUs). A launcher that sets
+`CUDA_VISIBLE_DEVICES` per rank works too. By default, GPU arrays are
+summed across ranks via a pinned host copy, which works with any MPI
+library. If your MPI is CUDA-aware, `BLOND_MPI_CUDA_AWARE=True` passes
+GPU memory to MPI directly and skips the copies. CUDA-awareness is a
+property of the MPI library and of the build of `mpi4py` against it,
+not of a Python package, and it cannot be detected at runtime. Setting
+the variable with an MPI that is not CUDA-aware crashes the run. For
+Open MPI, `ompi_info --parsable --all | grep cuda_support` shows whether
+it was built with CUDA support.
 
 ---
 
@@ -303,6 +344,42 @@ python3 dev_tools/copy_copyright_to_all_files.py
 
 ---
 
+## Known Issues
+### 1. Pylance Can't Resolve BLonD Imports in VSCode (Windows)
+
+If VSCode underlines your `BLonD` imports even though the code runs fine, Pylance simply can't find the package. This guide shows how to fix it in a minute.
+
+#### Why This Happens
+
+Your virtual environment doesn't actually contain `BLonD`. It only holds a pointer to wherever `BLonD` lives on your machine. On Windows, Pylance often fails to follow that pointer, so it reports the imports as unresolved.
+
+The fix is to tell Pylance the folder location directly using the `python.analysis.extraPaths` setting.
+
+#### Choose Where to Apply the Setting
+
+| | **Applies to** | **Choose if** |
+|---|---|---|
+| User Settings | Every project you open as this user | `BLonD` is in the same place for all your projects |
+| Workspace Settings | Only the folder(s) open in the current VSCode window | Different projects use different `BLonD` folders |
+
+
+#### Steps
+
+1. Press `Ctrl+Shift+P` to open the Command Palette, then choose one of:
+   - **Preferences: Open User Settings (JSON)**
+   - **Preferences: Open Workspace Settings (JSON)**
+
+2. Add the path to your `BLonD` folder:
+
+   ```json
+   {
+       "python.analysis.extraPaths": ["C:\\path\\to\\BLonD"]
+   }
+   ```
+
+3. Save the file. Pylance should now recognize your imports.
+
+---
 
 ## Documentation
 > Automatically done in GitLab CI Pipeline
@@ -319,6 +396,59 @@ See [`docs/create_docs.sh`](docs/create_docs.sh) for the full build steps.
 Built files appear in `docs/_build/html/`.
 
 Then, [index.html](docs/_build/html/index.html) can be opened with a web browser
+
+### Notebooks
+
+The notebooks in the docs are [marimo](https://marimo.io) notebooks: edit
+the `.py` files (`marimo edit <notebook>.py`), listed in `NOTEBOOKS` of
+`dev_tools/update_notebook_outputs.py`. Their executed outputs are cached as
+`.ipynb` in an `autogenerated/` folder next to each source, and committed:
+
+```
+blond/examples/notebooks/getting_started.py                    <- edit this
+blond/examples/notebooks/autogenerated/getting_started.ipynb   <- generated
+```
+
+The doc build only reads the cache, it never executes a notebook (some run
+full simulations); it prints a note for every cache older than its source.
+Refresh the cache after changing a notebook, or when a BLonD change should
+show up in the outputs, then commit the `autogenerated/` files:
+
+```bash
+cd docs && bash create_docs.sh --rerun-notebooks       # all, then build
+python dev_tools/update_notebook_outputs.py            # all, no build
+python dev_tools/update_notebook_outputs.py <nb>.py    # just one
+```
+
+On a machine with a GPU, hide it while refreshing
+(`CUDA_VISIBLE_DEVICES= python dev_tools/update_notebook_outputs.py`).
+Otherwise BLonD picks the CUDA backend and its compile log ends up in the
+cached outputs.
+
+#### Math in notebooks
+
+The cached `.ipynb` are also read in GitLab's notebook viewer, which
+renders math far less reliably than the docs site, Jupyter or marimo:
+
+- **Handled for you:** GitLab only finds inline `$...$` right after a
+  space. So the exporter puts two invisible characters (U+200B U+FEFF)
+  before formulas that start a line or follow `(`, `-` and similar.
+  Leave them in the cache; a unit test checks they are there.
+- **Avoid in the sources:**
+  - `\tag{n}`: GitLab renders all math in KaTeX's inline mode, where
+    `\tag` is an error. Write `\qquad (n)` instead.
+  - `*` inside math, as in `p^*`: Markdown takes it for emphasis. Write
+    `\ast`. The same goes for a `_` right after `}` that pairs with a
+    later `_`, as in `\mathcal{H}_\text{sep} \cdot f_\text{cut}`; write
+    `\mathcal H_\text{sep}`.
+  - `$$...$$` inside a list item without blank lines around it.
+  - `$ x $` with spaces inside the delimiters: no renderer takes this as
+    math, the docs site included.
+- **Known GitLab limitations:** math in Markdown tables and headings
+  stays raw LaTeX. GitLab also strips the SVG that KaTeX draws for
+  `\sqrt` (the root sign), `\underbrace`, `\widetilde` and some tall
+  `\left`/`\right` delimiters, so those parts are missing. The docs site
+  shows them correctly, so we do not rewrite formulas to avoid them.
 
 ## Contributing
 

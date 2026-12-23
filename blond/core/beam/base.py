@@ -16,10 +16,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from blond.core.backends.flags import BeamFlags
 from blond.core.backends.mpi_distributed import distributed_array
 from blond.core.backends.mpi_distributed import helpers as dist_help
 from blond.core.base import Preparable
-from blond.core.beam.flags import BeamFlags
 from blond.core.helpers import int_from_float_with_warning
 from blond.core.ordering import requires
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
@@ -28,6 +28,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from typing import Any, Literal, Self
 
     from cupy.typing import NDArray as CupyArray  # type: ignore
+    from matplotlib.collections import QuadMesh
     from numpy.typing import NDArray as NumpyArray
 
     from blond.core.backends.mpi_distributed.distributed_array import (
@@ -51,7 +52,9 @@ class BeamBaseClass(Preparable, ABC):
     is_counter_rotating
         If this is a normal or counter-rotating beam.
     is_distributed
-        Developer option to allow distributed computing.
+        Whether the macro-particles are split across MPI ranks.
+        `Beam` sets it from the MPI run, i.e. when more than one rank is
+        used.
     """
 
     def __init__(
@@ -138,10 +141,10 @@ class BeamBaseClass(Preparable, ABC):
                 f"{self.is_distributed=}, {other.is_distributed=}"
             )
 
-        if self.ratio != other.ratio:
+        if self._ratio != other._ratio:
             raise ValueError(
                 "Beams can only be added if they have the same ratio."
-                f"{self.ratio=}, {other.ratio=}"
+                f"{self._ratio=}, {other._ratio=}"
             )
 
         if self.particle_type != other.particle_type:
@@ -178,16 +181,13 @@ class BeamBaseClass(Preparable, ABC):
         Raises
         ------
         ValueError
-            Raised if the local or global sizes of the `dt` and `dE`
-            arrays do not match.
+            Raised on every rank if the sizes of the `dt` and `dE`
+            arrays differ on any rank.
         """
-        if (dt.local_size != dE.local_size) or (
-            dt.global_size != dE.global_size
-        ):
+        if not distributed_array.local_sizes_match(dt, dE):
             raise ValueError(
-                "The dt and dE array sizes are mismatched"
-                f"{dt.local_size=}, {dE.local_size=}"
-                f"{dt.global_size=}, {dE.global_size=}"
+                "The dt and dE array sizes are mismatched on at least one "
+                f"rank; on this rank: {dt.local_size=}, {dE.local_size=}"
             )
 
         from blond.core.backends.backend import (
@@ -226,7 +226,7 @@ class BeamBaseClass(Preparable, ABC):
         new_ids
             The new particle ids.
         """
-        ratio = self.ratio
+        ratio = self._ratio
 
         self._dt = distributed_array.concatenate(self._dt, new_dt)
         self._dE = distributed_array.concatenate(self._dE, new_dE)
@@ -310,7 +310,7 @@ class BeamBaseClass(Preparable, ABC):
 
         See Also
         --------
-        blond.core.beam.flags.BeamFlags: The available flags.
+        blond.core.backends.flags.BeamFlags: The available flags.
         """
         if self._flags is None:
             raise AttributeError(
@@ -342,7 +342,7 @@ class BeamBaseClass(Preparable, ABC):
         simulation: Simulation,
         beam: BeamBaseClass,
         n_turns: int,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         """
         Lateinit method when `simulation.run_simulation` is called.
@@ -424,6 +424,20 @@ class BeamBaseClass(Preparable, ABC):
         pass
 
     @property
+    def _ratio(self) -> float:
+        """
+        Real particles per macro-particle, for internal use.
+
+        Returns
+        -------
+        ratio
+            Intensity divided by the number of macro-particles.
+        """
+        # Without weights every macro-particle has weight 1, so the sum
+        # of weights is `common_array_size`.
+        return self.intensity / self.common_array_size
+
+    @property
     def particle_type(self) -> ParticleType:
         """
         Type of particles, e.g. protons.
@@ -437,36 +451,30 @@ class BeamBaseClass(Preparable, ABC):
 
     def decay(self, time_elapsed: float) -> None:
         """
-        Reduce the intensity by the particle decay over ``time_elapsed``.
+        Reduce the intensity by the particle decay during `time_elapsed`.
 
-        ``intensity *= exp(-time_elapsed * decay_rate / gamma)`` with the
-        rest-frame ``decay_rate`` of the particle type and the reference
-        Lorentz factor ``gamma`` for the time dilation. The number of
-        macro-particles is unchanged; each simply represents fewer real
-        particles, so every intensity-weighted quantity that reads
-        ``beam.intensity`` when it is used (beam current, induced voltage,
-        beam loading) follows. The multi-turn wake solvers carry each past
-        passage with the intensity it was deposited at. The exception is
-        ``MuSiC``, which reads the intensity once, in ``configure_run``, so
-        its wake does not decay.
+        The number of macroparticles is unchanged, each one represents
+        fewer real particles. Nothing happens unless the decay of the
+        particle type is switched on, see
+        :meth:`~blond.core.beam.particle_types.ParticleType.with_decay_active`.
 
-        Called by :meth:`~blond.core.base.SimulationElementBase.track`
-        with the reference time an element advanced, so it applies to
-        any element that makes time pass. A particle type whose decay is
-        not active (:attr:`~blond.core.beam.particle_types.ParticleType.decay_active`)
-        has ``decay_rate == 0.0`` and returns immediately.
+        Every quantity that reads ``beam.intensity`` when it is used follows
+        the decay. The exception is ``MuSiC``, which reads the intensity
+        once, in ``configure_run``, so its wake does not decay.
 
         Parameters
         ----------
         time_elapsed
-            Laboratory time that passed, in [s]. Must not be negative.
+            Time that passed in the laboratory frame, in [s].
         """
-        rate = self.particle_type.decay_rate
-        if rate == 0.0 or time_elapsed == 0.0:
+        decay_rate = self.particle_type.decay_rate
+        if decay_rate == 0.0 or time_elapsed == 0.0:
             return
         if time_elapsed < 0.0:
-            raise ValueError(f"time cannot run backwards: {time_elapsed=} s")
-        self.intensity *= np.exp(-time_elapsed * rate / self.reference.gamma)
+            raise ValueError(f"Time cannot run backwards: {time_elapsed=} s")
+        self.intensity *= float(
+            np.exp(-time_elapsed * decay_rate / self.reference.gamma)
+        )
 
     @abstractmethod  # pragma: no cover
     def setup_beam(
@@ -477,6 +485,7 @@ class BeamBaseClass(Preparable, ABC):
         reference_time: float | None = None,
         reference_total_energy: float | None = None,
         mpi_mode: Literal["root-distributes", "all-ranks"] = "all-ranks",
+        copy: bool = True,
         **kwargs,
     ) -> None:
         """
@@ -504,10 +513,13 @@ class BeamBaseClass(Preparable, ABC):
               large datasets (e.g., with `np.loadtxt(...)`) and distributing parts of the data
               across ranks.
 
-            - "all-ranks": Each rank independently generates and stores a full copy of the data.
-              While this mode uses more memory, it can be simpler to implement in scenarios where
-              each rank needs to work with its own independent data (e.g., generating separate
-              random distributions with `np.random.randn()`).
+            - "all-ranks": Each rank passes only its own macro-particles, its chunk
+              of the beam; the beam is the union of all chunks. Use this when each rank
+              can generate its share independently (e.g., random distributions drawn
+              with a different random stream on each rank).
+        copy
+            If True, store copies of the passed arrays. If False, take
+            over arrays that already have the right dtype and backend.
         **kwargs
             Keyword arguments to make the non-abstract implementation
             extendable.
@@ -517,12 +529,12 @@ class BeamBaseClass(Preparable, ABC):
     @property  # as readonly attributes
     def is_distributed(self) -> bool:
         """
-        Developer option to allow distributed computing.
+        Whether the macro-particles are split across MPI ranks.
 
         Returns
         -------
         is_distributed
-            Developer option to allow distributed computing.
+            True if every rank holds only its share of the particles.
         """
         return self._is_distributed
 
@@ -539,8 +551,16 @@ class BeamBaseClass(Preparable, ABC):
         return self._is_counter_rotating
 
     @abstractmethod  # pragma: no cover
-    def plot_hist2d(self) -> None:
-        """Plot 2D histogram of beam coordinates."""
+    def plot_hist2d(self) -> QuadMesh | None:
+        """
+        Plot 2D histogram of beam coordinates.
+
+        Returns
+        -------
+        image
+            `matplotlib.collections.QuadMesh` object, if the
+            implementation returns one.
+        """
         pass
 
     @property
@@ -793,9 +813,12 @@ class BeamBaseClass(Preparable, ABC):
         from blond.core.backends.backend import (
             backend,  # prevent cyclic import
         )
-        from blond.core.backends.mpi_distributed.helpers import mpi_barrier
 
         n_before_truncation_global = self._dt.global_size
+        if n_before_truncation_global == 0:
+            # Nothing left to purge (the whole beam was lost before). The
+            # global size is the same on every rank, so all ranks return.
+            return
 
         n_after_truncation_local = (
             backend.specials.move_flagged_elements_to_end(
@@ -815,7 +838,7 @@ class BeamBaseClass(Preparable, ABC):
             :n_after_truncation_local
         ]
 
-        mpi_barrier()
+        # reduced on assignment above, on every rank together
         n_after_truncation_global = self._dt.global_size
 
         self.intensity *= (

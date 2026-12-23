@@ -1,4 +1,6 @@
+import contextlib
 import ctypes as ct
+import io
 import os
 import subprocess
 import sys
@@ -13,16 +15,20 @@ from scipy.constants import elementary_charge
 from blond import copy_to_cpu
 from blond.core.backends.backend import (
     INDEX_DTYPE,
+    BackendBaseClass,
     Cupy64Bit,
     CupyBackend,
     Numpy64Bit,
     NumpyBackend,
+    _array_like_to_numpy,
     backend,
 )
 from blond.core.backends.cpp.callables import _get_len, check_index_abi
 from blond.core.beam.flags import BeamFlags
 from blond.generals.exceptions_ import ArrayCastingError
+from blond.generals.warnings_ import PrecisionWarning
 from blond.testing.backend_testing import (
+    ArrayLikeScan,
     BLonDTestCase,
     multi_backend_testcase,
     skip_if_no_cupy,
@@ -67,6 +73,47 @@ class TestBackendBaseClass(BLonDTestCase):
     @pytest.mark.backend_mutation
     def test_autoselect_backend(self) -> None:
         self.backend_base_class.autoselect_backend()
+
+    @pytest.mark.backend_mutation
+    def test_autoselect_backend_prints_consistent_pair(self) -> None:
+        # Without CuPy, autoselect used to print "Changing backend to
+        # `Cupy64Bit`" for the failed attempt, followed by "Set special to
+        # `cpp`" -- a pair that did not match the actual state (#408).
+        self.backend_base_class.verbose = True
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(
+                Cupy64Bit,
+                "__init__",
+                side_effect=ModuleNotFoundError("No module named 'cupy'"),
+            ),
+            contextlib.redirect_stdout(stdout),
+        ):
+            self.backend_base_class.autoselect_backend()
+        selected = self.backend_base_class
+        self.assertEqual(
+            stdout.getvalue(),
+            f"Auto-selected backend `{type(selected).__name__}` "
+            f"with specials `{selected.specials_mode}`\n",
+        )
+        self.assertTrue(selected.verbose)
+
+    @pytest.mark.backend_mutation
+    def test_change_backend_failing_prints_nothing(self) -> None:
+        self.backend_base_class.verbose = True
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(
+                Cupy64Bit,
+                "__init__",
+                side_effect=ModuleNotFoundError("No module named 'cupy'"),
+            ),
+            contextlib.redirect_stdout(stdout),
+            self.assertRaises(ModuleNotFoundError),
+        ):
+            self.backend_base_class.change_backend(new_backend=Cupy64Bit)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIs(type(self.backend_base_class), Numpy64Bit)
 
     @pytest.mark.backend_mutation
     def test_change_backend(self) -> None:
@@ -337,7 +384,7 @@ class TestCupyBackend(BLonDTestCase):
             float_=np.float64, complex_=np.complex128
         )
         with self.assertRaises(ValueError):
-            self.cupy_backend.set_specials("doesnt exist")
+            self.cupy_backend.set_specials("doesnt exist")  # ty: ignore[no-matching-overload]
 
 
 class TestNumpy64Bit(BLonDTestCase):
@@ -372,7 +419,7 @@ class TestNumpyBackend(BLonDTestCase):
             self.skipTest("cpp not available!")
 
     @pytest.mark.backend_mutation
-    def test_set_specials_cpp(self) -> None:
+    def test_set_specials_cpp_single_core(self) -> None:
         try:
             self.numpy_backend.set_specials(mode="cpp_single_core")
         except FileNotFoundError:
@@ -385,7 +432,40 @@ class TestNumpyBackend(BLonDTestCase):
     @pytest.mark.backend_mutation
     def test_set_specials_fails(self):
         with self.assertRaises(ValueError):
-            self.numpy_backend.set_specials("doesnt exist")
+            self.numpy_backend.set_specials("doesnt exist")  # ty: ignore[no-matching-overload]
+
+
+class TestMusicTrackOverrides(BLonDTestCase):
+    def test_music_track_is_abstract(self):
+        """Every backend must decide whether it supports MuSiC."""
+        from blond.core.backends.backend import Specials
+
+        self.assertIn("music_track", Specials.__abstractmethods__)
+
+    def test_cuda_music_track_is_a_method_of_cuda_specials(self):
+        """Parsed from the source, so it runs without CuPy.
+
+        It was once indented into the body of `wake_from_pole_residue`,
+        where it was dead code instead of an override.
+        """
+        import ast
+
+        import blond.core.backends.cuda as cuda_package
+
+        path = os.path.join(cuda_package.__path__[0], "callables.py")
+        with open(path, encoding="utf-8") as file:
+            tree = ast.parse(file.read())
+        (cuda_specials,) = (
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "CudaSpecials"
+        )
+        methods = {
+            node.name
+            for node in cuda_specials.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        self.assertIn("music_track", methods)
 
 
 class TestSpecials(BLonDTestCase):
@@ -3470,7 +3550,7 @@ class TestSpecials(BLonDTestCase):
                 )
 
     @pytest.mark.backend_mutation
-    def test_wake_from_pole_residue(self) -> None:
+    def test_wake_from_pole_residue_states_over_two_calls(self) -> None:
         """All backends must match python, incl. states over two calls."""
         self._assert_wake_matches_python(
             update_on_bin_np=np.array([0], dtype=np.int32),
@@ -3518,6 +3598,20 @@ class TestSpecials(BLonDTestCase):
             update_on_bin_np=np.array([], dtype=np.int32),
         )
 
+    @contextlib.contextmanager
+    def _expect_precision_warning(self, in_dtype):
+        """Assert a `PrecisionWarning` for complex -> float casts only."""
+        if not np.issubdtype(in_dtype, np.complexfloating):
+            yield
+            return
+        # The cast also emits NumPy's ComplexWarning; record both.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            yield
+        self.assertTrue(
+            any(issubclass(w.category, PrecisionWarning) for w in caught)
+        )
+
     @multi_backend_testcase("Numpy64Bit")
     @pytest.mark.backend_mutation
     def test_cast_float_arr_np_only(self):
@@ -3536,7 +3630,10 @@ class TestSpecials(BLonDTestCase):
             np.complex64,
             np.complex128,
         ):
-            cast = backend.cast_arr_float_if_needed(target.astype(in_dtype))
+            with self._expect_precision_warning(in_dtype):
+                cast = backend.cast_arr_float_if_needed(
+                    target.astype(in_dtype)
+                )
             self.assertTrue(cast.dtype == backend.float)
             self.assertIsInstance(cast, backend.ndarray)
             np.testing.assert_array_equal(cast, target)
@@ -3576,7 +3673,8 @@ class TestSpecials(BLonDTestCase):
             # transferring back and forth between cupy and numpy.
             target = backend.array([1, 2, 3], dtype=backend.float)
             to_cast = target.astype(in_dtype)
-            cast = backend.cast_arr_float_if_needed(to_cast)
+            with self._expect_precision_warning(in_dtype):
+                cast = backend.cast_arr_float_if_needed(to_cast)
             self.assertTrue(cast.dtype == backend.float)
             self.assertIsInstance(cast, backend.ndarray)
 
@@ -3607,7 +3705,11 @@ class TestSpecials(BLonDTestCase):
             np.complex64,
             np.complex128,
         ):
-            cast = backend.cast_arr_complex_if_needed(target.astype(in_dtype))
+            # Discard the (zero) imaginary part explicitly, as the cupy
+            # variant of this test does, instead of a lossy astype.
+            cast = backend.cast_arr_complex_if_needed(
+                target.real.astype(in_dtype)
+            )
             self.assertTrue(cast.dtype == backend.complex)
             self.assertIsInstance(cast, backend.ndarray)
             np.testing.assert_array_equal(cast, target)
@@ -3661,6 +3763,72 @@ class TestSpecials(BLonDTestCase):
         target = backend.array([1, 2, 3], dtype=backend.complex)
         unchanged = backend.cast_arr_complex_if_needed(target)
         self.assertTrue(target is unchanged)
+
+    @multi_backend_testcase
+    def test_as_numpy_array(self):
+
+        source_array = np.array([1, 2, 3, 4, 5])
+        for inp_cast in ArrayLikeScan():
+            out_array = backend.as_numpy_array(inp_cast(source_array))
+            np.testing.assert_array_equal(source_array, out_array)
+            self.assertIsNot(source_array, out_array)
+            self.assertIsInstance(out_array, np.ndarray)
+
+    @multi_backend_testcase
+    def test_as_backend_array(self):
+
+        source_array = np.array([1, 2, 3, 4, 5])
+        target_type = type(backend.array([]))
+        for inp_cast in ArrayLikeScan():
+            out_array = backend.as_backend_array(inp_cast(source_array))
+
+            exp = _array_like_to_numpy(source_array)
+            got = _array_like_to_numpy(out_array)
+            np.testing.assert_array_equal(exp, got)
+            self.assertIsNot(source_array, out_array)
+            self.assertIsInstance(out_array, target_type)
+
+    def test_as_backend_array_unknown_backend(self):
+
+        with self.assertRaises(RuntimeError):
+            BackendBaseClass.as_backend_array(object(), [1, 2, 3])
+
+    @skip_if_no_cupy
+    @multi_backend_testcase
+    def test_as_cupy_array(self):
+        source_array = np.array([1, 2, 3, 4, 5])
+        for inp_cast in ArrayLikeScan():
+            out_array = backend.as_cupy_array(inp_cast(source_array))
+
+            exp = _array_like_to_numpy(source_array)
+            got = _array_like_to_numpy(out_array)
+            np.testing.assert_array_equal(exp, got)
+            self.assertIsNot(source_array, out_array)
+            self.assertIsInstance(out_array, cp.ndarray)
+
+    def test_as_cupy_array_no_cupy(self):
+        with mock.patch.dict(sys.modules, {"cupy": None}):
+            with self.assertRaises(RuntimeError):
+                backend.as_cupy_array([1, 2, 3])
+
+    def test_array_like_to_numpy(self):
+
+        source_array = np.array([1, 2, 3, 4, 5])
+        for inp_cast in ArrayLikeScan():
+            out_array = _array_like_to_numpy(inp_cast(source_array))
+            np.testing.assert_array_equal(source_array, out_array)
+            self.assertIsInstance(out_array, np.ndarray)
+
+        for inp_cast in ArrayLikeScan():
+            out_array = _array_like_to_numpy([inp_cast(source_array)])
+            np.testing.assert_array_equal([source_array], out_array)
+            self.assertIsInstance(out_array, np.ndarray)
+
+        source_array = np.array([[[1, 2, 3, 4, 5], [6, 7, 8, 9, 10]]])
+        for inp_cast in ArrayLikeScan():
+            out_array = _array_like_to_numpy([[inp_cast(source_array)]])
+            np.testing.assert_array_equal([[source_array]], out_array)
+            self.assertIsInstance(out_array, np.ndarray)
 
     @pytest.mark.backend_mutation
     def test_sum_1d_array(self) -> None:
@@ -4121,6 +4289,121 @@ class TestSpecials(BLonDTestCase):
             )
 
     @pytest.mark.backend_mutation
+    def test_centred_dot_product_1d_array(self) -> None:
+        """Sum of (x - a)(y - b) matches NumPy on every backend."""
+        dtype = np.float64
+        rng = np.random.default_rng(3)
+        x = rng.random(10_000)
+        y = rng.random(10_000)
+        x_offset, y_offset = 0.4, 0.6
+        expected = np.dot(x - x_offset, y - y_offset)
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            result = backend.specials.centred_dot_product_1d_array(
+                backend.array(x, dtype=backend.float),
+                x_offset,
+                backend.array(y, dtype=backend.float),
+                y_offset,
+            )
+            np.testing.assert_allclose(
+                float(copy_to_cpu(result)),
+                expected,
+                rtol=1e-12,
+                err_msg=f"{special=} {dtype=}",
+            )
+
+    @pytest.mark.backend_mutation
+    def test_centred_dot_product_1d_array_large_offset(self) -> None:
+        """A 1 ms offset on a 0.3 ns spread keeps all significant digits.
+
+        The one-pass form dot(x, x) - n * mean**2 cancels to noise here,
+        so this fails for any kernel that does not subtract the offset
+        per element before multiplying.
+        """
+        dtype = np.float64
+        rng = np.random.default_rng(7)
+        dt = 1e-3 + rng.normal(scale=0.3e-9, size=100_000)
+        mean_dt = float(np.mean(dt))
+        expected = float(np.sum((dt - mean_dt) ** 2))
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            dt_backend = backend.array(dt, dtype=backend.float)
+            result = backend.specials.centred_dot_product_1d_array(
+                dt_backend, mean_dt, dt_backend, mean_dt
+            )
+            np.testing.assert_allclose(
+                float(copy_to_cpu(result)),
+                expected,
+                rtol=1e-9,
+                err_msg=f"{special=} {dtype=}",
+            )
+
+    @pytest.mark.backend_mutation
+    def test_centred_dot_product_1d_array_zero_macroparticles(self) -> None:
+        """`centred_dot_product_1d_array` of empty arrays must equal 0."""
+        dtype = np.float64
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            empty = backend.zeros(0, dtype=backend.float)
+            result = backend.specials.centred_dot_product_1d_array(
+                empty, 1.0, empty, 2.0
+            )
+            self.assertEqual(float(copy_to_cpu(result)), 0.0, msg=special)
+
+    @pytest.mark.backend_mutation
+    def test_count_flag(self) -> None:
+        """`count_flag` counts the entries equal to `flag`."""
+        dtype = np.float64
+        rng = np.random.default_rng(5)
+        flags = rng.choice(
+            np.array(
+                [BeamFlags.ACTIVE.value, BeamFlags.LOST.value, 7],
+                dtype=np.int32,
+            ),
+            size=10_001,
+        )
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            flags_backend = backend.array(flags, dtype=np.int32)
+            for flag in (BeamFlags.ACTIVE.value, BeamFlags.LOST.value, 3):
+                result = backend.specials.count_flag(flags_backend, flag)
+                self.assertEqual(
+                    int(result),
+                    int(np.count_nonzero(flags == flag)),
+                    msg=f"{special=} {flag=}",
+                )
+
+    @pytest.mark.backend_mutation
+    def test_count_flag_zero_macroparticles(self) -> None:
+        """`count_flag` of an empty array must equal 0."""
+        dtype = np.float64
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            empty = backend.zeros(0, dtype=np.int32)
+            result = backend.specials.count_flag(empty, BeamFlags.ACTIVE.value)
+            self.assertEqual(int(result), 0, msg=special)
+
+    @pytest.mark.backend_mutation
     def test_wake_from_pole_residue(self) -> None:
         """Cross-backend parity for `wake_from_pole_residue` voltage output.
 
@@ -4567,10 +4850,16 @@ class TestSpecials(BLonDTestCase):
     @multi_backend_testcase
     @pytest.mark.backend_mutation
     def test_cast_exceptions(self):
-        with self.assertRaises(ArrayCastingError):
+        with (
+            self.assertRaises(ArrayCastingError),
+            self.assertWarns(PrecisionWarning),
+        ):
             backend.cast_arr_float_if_needed(["a", "b", "c"])
 
-        with self.assertRaises(ArrayCastingError):
+        with (
+            self.assertRaises(ArrayCastingError),
+            self.assertWarns(PrecisionWarning),
+        ):
             backend.cast_arr_float_if_needed({1, 2, 3})
 
         with self.assertRaises(ArrayCastingError):
@@ -4689,3 +4978,38 @@ class TestCppGetLen(BLonDTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCastPrecisionWarning(BLonDTestCase):
+    """`PrecisionWarning` only for casts that can lose information."""
+
+    def _precision_warnings(self, function):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            function()
+        return [
+            warning
+            for warning in caught
+            if issubclass(warning.category, PrecisionWarning)
+        ]
+
+    def test_lossless_casts_do_not_warn(self):
+        for cast, values in (
+            (backend.cast_arr_float_if_needed, np.array([1, 2], np.int64)),
+            (backend.cast_arr_float_if_needed, [1, 2]),
+            (backend.cast_arr_complex_if_needed, np.array([1, 2], np.int64)),
+            (backend.cast_arr_complex_if_needed, np.array([1.0, 2.0])),
+        ):
+            # repr: xdist must serialise subTest params (no ndarrays)
+            with self.subTest(cast=cast.__name__, values=repr(values)):
+                self.assertEqual(
+                    self._precision_warnings(lambda: cast(values)), []
+                )
+
+    def test_lossy_cast_warns_at_the_caller(self):
+        values = np.array([1 + 1j, 2 + 0j], dtype=np.complex128)
+        caught = self._precision_warnings(
+            lambda: backend.cast_arr_float_if_needed(values)
+        )
+        self.assertEqual(len(caught), 1)
+        self.assertEqual(caught[0].filename, __file__)

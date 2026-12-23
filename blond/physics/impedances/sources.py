@@ -296,7 +296,8 @@ class Resonators(
     center_frequencies
         Center frequencies of the resonances, in [Hz].
     quality_factors
-        Quality factors (Q) of the resonances, dimensionless.
+        Quality factors (Q) of the resonances, dimensionless. Must be
+        greater than 0.5 (only underdamped resonators are supported).
     shunt_impedances_counter_witness
         Shunt impedances a *counter-rotating* witness experiences from the
         wake of an opposite-direction source, in [:math:`\Omega`]. The
@@ -304,26 +305,14 @@ class Resonators(
         part of this parameter's definition, so with the beam-current signs
         (charge x direction) on the source and kick side:
 
-        Choose the sign by the BEHAVIOUR you require -- that statement is
-        unambiguous, and it is what the solvers implement:
-
-        * ``+R`` -- two counter-rotating beams of the **same charge** drive
-          the mode constructively (add up); opposite-charge beams cancel;
-        * ``-R`` -- two counter-rotating beams of **opposite charge** (the
-          muon-collider pair) add up and receive the same kick, while
-          same-charge beams cancel.
-
-        The sign is a property of the mode, not of fundamental modes in
-        general, and it is set by the parity of the mode's field under
-        reversal of the direction of travel. **This docstring deliberately
-        does not name that parity convention**: the previous wording called
-        ``-R`` "an asymmetric fundamental mode" without saying which field,
-        under which operation, is meant, and the answer differs depending on
-        whether one takes the parity of the scalar ``E_z(s)`` profile or of
-        ``E`` as a polar vector under the mid-plane mirror -- a flat TM010
-        fundamental is even under the first and odd under the second. Until
-        the mode-physics convention is written down, pick the sign from the
-        two behavioural bullets above.
+        * ``+R`` -- symmetric coupling between the directions: two
+          counter-rotating beams of the **same charge** drive the mode
+          constructively (add up), while opposite-charge beams cancel;
+        * ``-R`` -- the behaviour of an **asymmetric mode**: two
+          counter-rotating beams of **opposite charge** (the collider pair)
+          add up and receive the same kick, while same-charge beams cancel.
+          The sign is a property of the mode's field symmetry, not of
+          fundamental modes in general.
 
         .. warning::
 
@@ -357,6 +346,11 @@ class Resonators(
 
     Ensure that all input arrays have the same length, with each entry
     corresponding to a separate resonance.
+
+    References
+    ----------
+    Paper for counter-rotating impedances:
+    https://www.ipac26.org/prepress/pdf/THP4038.pdf
     """
 
     def __init__(
@@ -451,16 +445,18 @@ class Resonators(
                         "resonator), 'no energy conservation' otherwise."
                     )
 
+        # Only the underdamped case Q > 0.5 is implemented. At Q = 0.5
+        # omega_bar = 0 and the wake / vector fit divide by zero; Q < 0.5
+        # would need the overdamped (cosh/sinh, real poles) formulas.
+        # Checked before omega_bar, whose sqrt would warn on Q < 0.5.
+        if backend.sum(self._quality_factors <= 0.5) > 0:  # NOQA PLR2004
+            raise ValueError("All quality factors Q must be greater than 0.5")
+
         # secondary quantities for wake calculation
         # self._omega =
         # self._alpha =
         # self._omega_bar =
 
-        # Test if one or more quality factors is smaller than 0.5.
-        if backend.sum(self._quality_factors < 0.5) > 0:  # NOQA PLR2004
-            raise ValueError(
-                "All quality factors Q must be greater or equal 0.5"
-            )
         if backend.sum(self._center_frequencies < 0) > 0:
             raise ValueError(
                 "All center frequencies must be greater or equal 0"
@@ -706,7 +702,7 @@ class Resonators(
                     # integration direction through the mode field; the
                     # extra direction sign is absorbed here. R_CR = +R then
                     # means two counter-rotating beams of the SAME charge
-                    # add up, and an *asymmetric* fundamental mode (opposite
+                    # add up, and an *asymmetric* mode (opposite
                     # charges add up / receive the same kick) has
                     # R_CR = -R.
                     -self._shunt_impedances_counter_witness[res_ind]
@@ -1003,7 +999,7 @@ class ImpedanceTable(WakeFieldSource):
     @staticmethod
     @abstractmethod  # pragma: no cover
     def from_file(
-        filepath: PathLike, reader: ImpedanceReader
+        filepath: PathLike | str, reader: ImpedanceReader
     ) -> ImpedanceTable:
         """
         Instance table from a file on the disk.
@@ -1045,7 +1041,7 @@ class ImpedanceTableFreq(ImpedanceTable, FreqDomain):
         self._freq_x = backend.array(freq_x)
         self._freq_y = backend.array(freq_y)
 
-        self._cache_impedance = None
+        self._cache_impedance: NumpyArray | CupyArray | None = None
         self._cache_impedance_hash: int | None = None
 
     def get_impedance(
@@ -1054,7 +1050,7 @@ class ImpedanceTableFreq(ImpedanceTable, FreqDomain):
         simulation: Simulation,
         beam: BeamBaseClass,
         hist_step: float | None = None,
-    ) -> NumpyArray:
+    ) -> NumpyArray | CupyArray:
         """
         Return the impedance in the frequency domain.
 
@@ -1090,7 +1086,7 @@ class ImpedanceTableFreq(ImpedanceTable, FreqDomain):
 
     @staticmethod
     def from_file(
-        filepath: PathLike, reader: ImpedanceReader
+        filepath: PathLike | str, reader: ImpedanceReader
     ) -> ImpedanceTableFreq:
         """
         Instance table from a file on the disk.
@@ -1165,7 +1161,7 @@ class ImpedanceTableTime(ImpedanceTable, TimeDomain):
         simulation: Simulation,
         beam: BeamBaseClass,
         n_fft: int,
-    ) -> NumpyArray:
+    ) -> NumpyArray | CupyArray:
         """
         Get impedance equivalent to the partial single-particle-wake in time domain.
 
@@ -1350,6 +1346,29 @@ class TravelingWaveCavity(WakeFieldSource, TimeDomain, FreqDomain):
         impedance_from_wake = backend.fft.rfft(wake, n=n_fft)
         return impedance_from_wake
 
+    @staticmethod
+    def _shape(arg: NumpyArray | CupyArray) -> NumpyArray | CupyArray:
+        """
+        Normalised impedance shape of one TWC sideband.
+
+        Parameters
+        ----------
+        arg
+            ``a_factor * (f -+ f_R)``.
+
+        Returns
+        -------
+        shape
+            ``sinc(arg / 2 pi)**2 - 2j (arg - sin(arg)) / arg**2``, with the
+            limit 1 at ``arg == 0`` instead of 0/0.
+        """
+        # (arg - sin arg) / arg**2 -> arg / 6 -> 0; a dummy denominator
+        # avoids the 0/0 there.
+        safe_arg = backend.where(arg == 0, 1.0, arg)
+        return (backend.sinc(arg * 0.5 / np.pi)) ** 2 - 2j * (
+            arg - backend.sin(arg)
+        ) / safe_arg**2
+
     def get_impedance(
         self,
         freq_x: NumpyArray | CupyArray,
@@ -1383,17 +1402,10 @@ class TravelingWaveCavity(WakeFieldSource, TimeDomain, FreqDomain):
 
         for i in range(0, len(self.R_S)):
             arg2_minus = self.a_factor[i] * (freq_x - self.frequency_R[i])
-            Zminus = self.R_S[i] * (
-                (backend.sinc(arg2_minus * 0.5 / np.pi)) ** 2
-                - 2j * (arg2_minus - backend.sin(arg2_minus)) / arg2_minus**2
-            )
+            Zminus = self.R_S[i] * self._shape(arg2_minus)
 
             arg2_plus = self.a_factor[i] * (freq_x + self.frequency_R[i])
-            Zplus = self.R_S[i] * (
-                (backend.sinc(arg2_plus * 0.5 / np.pi)) ** 2
-                - 2j * (arg2_plus - backend.sin(arg2_plus)) / arg2_plus**2
-            )
-            Zminus[freq_x == self.frequency_R[i]] = self.R_S[i]
+            Zplus = self.R_S[i] * self._shape(arg2_plus)
             imp = Zplus + Zminus
             impedance += imp
         return impedance

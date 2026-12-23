@@ -27,6 +27,7 @@ from copy import copy, deepcopy
 from typing import TYPE_CHECKING
 
 import numpy as np
+from matplotlib import pyplot as plt
 from scipy.constants import elementary_charge as e
 from scipy.fft import next_fast_len
 
@@ -42,7 +43,10 @@ from blond.physics.impedances.base import (
     WakeField,
     WakeFieldSolver,
 )
-from blond.physics.impedances.sources import InductiveImpedance, Resonators
+from blond.physics.impedances.sources import (
+    InductiveImpedance,
+    Resonators,
+)
 from blond.physics.profiles import (
     DynamicProfileConstCutoff,
     DynamicProfileConstNBins,
@@ -85,11 +89,23 @@ class InductiveImpedanceSolver(WakeFieldSolver):
             `Simulation` context manager.
         parent_wakefield
             Wakefield that this solver affiliated to.
+
+        Raises
+        ------
+        TypeError
+            If a source is no `InductiveImpedance`.
         """
         self._parent_wakefield = parent_wakefield
-        assert all(
-            isinstance(o, InductiveImpedance) for o in parent_wakefield.sources
-        )
+        others = [
+            type(source).__name__
+            for source in parent_wakefield.sources
+            if not isinstance(source, InductiveImpedance)
+        ]
+        if others:
+            raise TypeError(
+                "`InductiveImpedanceSolver` only accepts `InductiveImpedance`"
+                f" sources, but got {others}."
+            )
         impedances: tuple[InductiveImpedance, ...] = parent_wakefield.sources
         self._Z_over_n = float(sum(o.Z_over_n for o in impedances))
         self._turn_counter = simulation.turn_counter
@@ -347,8 +363,9 @@ class PeriodicFreqSolver(WakeFieldSolver):
                 self._freq_y += backend.array(freq_y, dtype=backend.complex)
                 # potentially on gpu
             else:
-                raise Exception(
-                    "Can only accept impedance that support `FreqDomain`"
+                raise TypeError(
+                    "Can only accept impedance that support `FreqDomain`,"
+                    f" but got {type(source).__name__}."
                 )
         # Factor relating Fourier transform and DFT
         self._freq_y /= self._parent_wakefield.profile.hist_step
@@ -428,6 +445,30 @@ class PeriodicFreqSolver(WakeFieldSolver):
         return self._induced_voltage_buffer[key][
             : self._parent_wakefield.profile.n_bins
         ]
+
+    def _plot_debug_internal_state(self):  # pragma: no cover
+        plt.subplot(2, 1, 1)
+        plt.ylabel("Impedance")
+        plt.xlabel("Frequency")
+        plt.plot(self._freq_x, self._freq_y, label="Machine")
+        plt.plot(
+            self._freq_x,
+            self._parent_wakefield.profile.beam_spectrum(n_fft=self._n_time),
+            label="Beam",
+        )
+        plt.legend()
+        plt.subplot(2, 1, 2)
+
+        key = self._n_time
+
+        plt.plot(self._induced_voltage_buffer[key])
+        plt.plot(
+            self._induced_voltage_buffer[key][
+                : self._parent_wakefield.profile.n_bins
+            ]
+        )
+        plt.ylabel("Voltage")
+        plt.xlabel("Time")
 
 
 class TimeDomainFftSolver(WakeFieldSolver):
@@ -561,8 +602,9 @@ class TimeDomainFftSolver(WakeFieldSolver):
                     dtype=backend.complex,
                 )
             else:
-                raise Exception(
-                    "Can only accept impedance that support `TimeDomain`"
+                raise TypeError(
+                    "Can only accept impedance that support `TimeDomain`,"
+                    f" but got {type(source).__name__}."
                 )
 
         self._impedance_from_wake_y_needs_update = False
@@ -1692,28 +1734,20 @@ class MultiPassResonatorSolver(WakeFieldSolver):
 
         # Direction-signed charge: the deposited (persisted) gap current of a
         # counter-rotating beam has the same sign as the co-rotating one
-        # (for an asymmetric fundamental mode, R_CR = -R, the loading of
+        # (for an asymmetric mode, R_CR = -R, the loading of
         # both beams then adds constructively) and each beam's self-wake
         # decelerates it. Direction-dependent mode geometry beyond this
         # universal factor is carried per mode by
         # ``shunt_impedances_counter_witness`` (the co/counter wake
         # selection below; the parameter is the shunt the counter-rotating
-        # witness experiences, its direction sign included. Pick that sign
-        # by the behaviour you need -- R_CR = -R makes an opposite-charge
-        # (collider) pair add up, R_CR = +R makes a same-charge pair add
-        # up; the underlying parity convention is NOT defined anywhere in
-        # this code base, and nothing validates the sign. See the warning
-        # on Resonators.shunt_impedances_counter_witness.) Plain particle
-        # charge for co-rotating beams.
-        _charge_per_macroparticle = (
-            -1 * beam.signed_charge_with_direction() * e
-        ) * (
-            beam.intensity
-            * self._parent_wakefield.profile.hist_y_to_density_factor
+        # witness experiences, its direction sign included -- the sign is a
+        # property of the mode's field symmetry, an *asymmetric*
+        # mode has R_CR = -R). Plain particle charge for co-rotating
+        # beams.
+        _factor = self._hist_y_to_intensity_factor(
+            beam=beam, profile=self._parent_wakefield.profile
         )
-        self._past_charge_per_macroparticle.appendleft(
-            _charge_per_macroparticle
-        )
+        self._past_charge_per_macroparticle.appendleft(_factor)
 
         wake_sum = backend.zeros_like(
             self._past_profiles[0], dtype=backend.float
@@ -1775,7 +1809,7 @@ class ContinuousMultiTurnTimeDomainSolver(WakeFieldSolver):
         for source in self._parent_wakefield.sources:
             source: TimeDomain  # type hint what what we expect
             if not hasattr(source, "get_wake"):
-                raise AttributeError(
+                raise TypeError(
                     f"The {source=} should implement `TimeDomain.get_wake`."
                 )
 
@@ -1941,15 +1975,10 @@ class MultiPoleSparseSolve(WakeFieldSolver):
         self._voltage: NumpyArray | CupyArray | None = None
         self.last_reference_time: float | None = None
 
-        self._charge_per_macroparticle: float | None = None  # in Coulomb
-
         # counter rotation feature for muon collider
         self._counterrotating_pole_signs: NumpyArray | CupyArray | None = None
         # Whether any contributing source left its counter-rotating shunt
-        # (R_CR) unset. Such a source silently defaults its per-pole cross
-        # sign to +1; tracking a counter-rotating beam through it would give
-        # a silently-wrong cross-beam coupling, so we fail fast instead (see
-        # calc_induced_voltage). Set once the sources are finalized.
+        # (R_CR) unset. Set once the sources are finalized.
         self._any_source_missing_shunt_cr: bool = False
 
     def on_wakefield_init_simulation(
@@ -1994,14 +2023,12 @@ class MultiPoleSparseSolve(WakeFieldSolver):
             # A source with no counter-rotating shunt (R_CR) reports its cross
             # sign as the +1 default (asymmetric fundamental mode); record it
             # so calc_induced_voltage can refuse a counter-rotating beam
-            # rather than apply that silent default. A source that does not
-            # participate in the R_CR convention at all is treated the same
-            # (its cross sign is likewise undefined for counter-rotation).
-            shunt_cr = getattr(
-                source, "_shunt_impedances_counter_witness", None
-            )
-            if shunt_cr is None:
-                any_source_missing_shunt_cr = True
+            # rather than apply that silent default. Other sources state their
+            # cross signs themselves, in `get_vectorfit`.
+            if isinstance(source, Resonators):
+                shunt_cr = source._shunt_impedances_counter_witness
+                if shunt_cr is None:
+                    any_source_missing_shunt_cr = True
 
             poles.extend(poles_)
             residues.extend(residues_)
@@ -2092,28 +2119,14 @@ class MultiPoleSparseSolve(WakeFieldSolver):
         # the injected gap current of a counter-rotating beam has the same
         # sign as the co-rotating one; per-pole direction geometry is carried
         # by ``counterrotating_pole_signs`` in the kernel.
-        self._charge_per_macroparticle = (
-            -(1 * beam.signed_charge_with_direction() * e)
-            * beam.intensity
-            * self._parent_wakefield.profile.hist_y_to_density_factor
+        _factor = self._hist_y_to_intensity_factor(
+            beam=beam, profile=self._parent_wakefield.profile
         )
 
         # Fail fast on a counter-rotating beam whose sources never defined
-        # their counter-rotating shunt (R_CR): the per-pole cross sign would
-        # silently default to +1 (asymmetric fundamental mode), the
-        # sign-OPPOSITE of the symmetric-mode (R_CR = +R) case, giving a
-        # silently-wrong cross-beam coupling. This mirrors the RuntimeError
+        # their counter-rotating shunt (R_CR). This mirrors the RuntimeError
         # MultiPassResonatorSolver raises for the same misconfiguration.
-        #
-        # Deliberately gated on the CURRENT beam's direction only, so
-        # co-rotating runs (the common case) are unaffected. A lone
-        # counter-rotating beam's own wake is in fact R_CR-independent (the
-        # kernel applies the cross sign at both inject and readout, so it
-        # cancels), but the pole-residue solver bakes the sign array up front
-        # and cannot cheaply tell that case apart from genuine cross-beam
-        # coupling -- so it errs toward failing fast. Setting
-        # shunt_impedances_counter_witness to any sign resolves it (and is
-        # bit-identical for a lone beam).
+
         if beam.is_counter_rotating and self._any_source_missing_shunt_cr:
             raise RuntimeError(
                 "shunt_impedances_counter_witness (R_CR) needs to be set on "
@@ -2135,7 +2148,7 @@ class MultiPoleSparseSolve(WakeFieldSolver):
             voltage=self._voltage,
             voltage_threaded=self._voltage_threaded,
             update_on_bin=self._update_on_bin,
-            factor=self._charge_per_macroparticle,
+            factor=_factor,
         )
         self.last_reference_time = copy(beam.reference.time)
         return self._voltage

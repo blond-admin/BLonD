@@ -75,7 +75,6 @@ from blond import (
     SingleHarmonicRFStation,
     StaticProfile,
     WakeField,
-    copy_to_cpu,
     mu_plus,
 )
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu

@@ -27,11 +27,10 @@ from scipy.constants import (  # type: ignore[import-untyped]
 import blond.generals.formatting_ as formatting
 from blond.generals.exceptions_ import InvalidParticleAttributeError
 
-m_mu = physical_constants["muon mass"][0]
-
-
 if TYPE_CHECKING:
     from typing import Self
+
+m_mu = physical_constants["muon mass"][0]
 
 
 class ParticleType:
@@ -45,17 +44,11 @@ class ParticleType:
     charge : float
         Number of electric charges of the particle, in [].
     user_decay_rate : float, optional
-        Optional user-specified decay rate, in [1/s], in the particle's
-        rest frame. Default is 0.0.
+        Optional user-specified decay rate in the rest frame of the
+        particle, in [1/s]. Default is 0.0.
     decay_active : bool, optional
-        Whether the decay is applied during tracking. Default is False,
-        so that a particle type carrying a decay rate (``mu_plus``,
-        ``mu_minus``) is only metadata until switched on with
-        :meth:`with_decay_active`. When active, every element whose
-        ``track`` advances the reference time by ``dt`` scales the beam
-        intensity by ``exp(-dt * user_decay_rate / gamma)``, ``gamma``
-        being the reference Lorentz factor (time dilation). The number
-        of macro-particles is unchanged; only the charge each carries.
+        Whether the beam intensity decays during tracking.
+        Default is False, see :meth:`with_decay_active`.
     """
 
     def __init__(
@@ -120,8 +113,8 @@ class ParticleType:
         Equality comparison of the particle.
 
         Compares with another ParticleType object to ensure they have
-        the same value.  The values of mass, charge, decay rate, whether
-        the decay is active, and particle radius are compared.
+        the same value.  The values of mass, charge, decay rate and
+        whether the decay is active are compared.
 
         Parameters
         ----------
@@ -218,7 +211,7 @@ class ParticleType:
     @property
     def decay_active(self) -> bool:
         """
-        Whether the decay is applied during tracking.
+        Whether the beam intensity decays during tracking.
 
         Returns
         -------
@@ -230,26 +223,18 @@ class ParticleType:
     @property
     def decay_rate(self) -> float:
         """
-        Decay rate that tracking actually applies, in [1/s].
-
-        ``user_decay_rate`` when the decay is active, ``0.0`` otherwise.
-        This is the single value the tracking consults, so an inactive
-        particle type costs nothing in the main loop.
+        Decay rate that is applied during tracking, in [1/s].
 
         Returns
         -------
         decay_rate
-            Rest-frame decay rate applied during tracking, in [1/s].
+            `user_decay_rate` if the decay is active, 0.0 otherwise.
         """
         return self._user_decay_rate if self._decay_active else 0.0
 
     def with_decay_active(self, active: bool = True) -> ParticleType:
         """
         Copy of this particle type with the decay switched on or off.
-
-        ``ParticleType`` instances are immutable and hashable (the module
-        level ``mu_plus`` is shared by every beam that uses it), so the
-        toggle returns a new instance rather than flipping a flag.
 
         Parameters
         ----------
@@ -259,14 +244,15 @@ class ParticleType:
         Returns
         -------
         particle_type
-            A new instance, equal to this one except for ``decay_active``.
+            A new instance; this one is unchanged, because it is shared by
+            every beam that uses it.
 
         Examples
         --------
         >>> from blond import Beam, mu_plus
         >>> beam = Beam(
         ...     intensity=2.7e12,
-        ...     particle_type=mu_plus.with_decay_active(True),
+        ...     particle_type=mu_plus.with_decay_active(),
         ... )
         """
         return type(self)(

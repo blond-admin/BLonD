@@ -8,29 +8,25 @@ attached to a NON-main harmonic of a `MultiHarmonicRFStation`, and the
 main-harmonic slot is then ``None`` while a feedback is regulating.
 """
 
+import gc
 import unittest
 import warnings
+from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from blond import (
+    Beam,
     MultiHarmonicRFStation,
     Numpy64Bit,
     SingleHarmonicRFStation,
     StaticProfile,
     backend,
+    proton,
 )
-from blond.physics.feedbacks.beam_feedback import BeamFeedbackBase
-from blond.physics.feedbacks.cavity_feedback import (
-    IQCavityFeedbackCoarseGrid,
-)
-
-HARMONIC = 5
-STATION_VOLTAGE = 5e6
-INITIAL_ANTENNA_VOLTAGE = 30.0e6
-CURRENT_THRES = 0.5
-
-
+from blond.core.backends.mpi_distributed.helpers import mpi_is_distributed
+from blond.core.offenders import hold_strongly
 from blond.physics.feedbacks.accelerators.lhc.beam_feedback import (
     LHCBeamControl,
 )
@@ -43,7 +39,16 @@ from blond.physics.feedbacks.accelerators.psb.beam_feedback import (
 from blond.physics.feedbacks.accelerators.sps.beam_feedback import (
     SPSBeamControl,
 )
+from blond.physics.feedbacks.beam_feedback import BeamFeedbackBase
+from blond.physics.feedbacks.cavity_feedback import (
+    IQCavityFeedbackCoarseGrid,
+)
 from blond.testing.backend_testing import BLonDTestCase
+
+HARMONIC = 5
+STATION_VOLTAGE = 5e6
+INITIAL_ANTENNA_VOLTAGE = 30.0e6
+CURRENT_THRES = 0.5
 
 BEAM_CONTROLS = (
     LHCBeamControl,
@@ -378,6 +383,69 @@ class TestMixedCavityFeedbackWarning(BLonDTestCase):
         )
 
         self.assertEqual(len(messages), 1)
+
+
+class TestRadialDifference(BLonDTestCase):
+    MOMENTUM_COMPACTION_FACTOR = 0.027
+    CIRCUMFERENCE = 628.0  # [m]
+    TOTAL_ENERGY = 26e9  # [eV]
+
+    def _radial_difference(self, dE, sample_de):
+        """`PSBeamControl` with `radial_difference` applied to `dE`."""
+        feedback = PSBeamControl(profile=None, sample_de=sample_de)
+        # Nothing else owns the stand-in simulation
+        hold_strongly(feedback, "_simulation")
+        feedback._simulation = Mock(
+            ring=Mock(
+                momentum_compaction_factor=self.MOMENTUM_COMPACTION_FACTOR,
+                circumference=self.CIRCUMFERENCE,
+            )
+        )
+        beam = Beam(intensity=1e10, particle_type=proton)
+        beam.setup_beam(
+            dt=np.zeros(len(dE)),
+            dE=dE,
+            reference_total_energy=self.TOTAL_ENERGY,
+            mpi_mode="root-distributes",
+        )
+        # Free unreferenced stand-ins now, not whenever the GC runs.
+        gc.collect()
+        feedback.radial_difference(beam=beam)
+        return feedback, beam
+
+    def _expected_drho(self, average_de, beam):
+        ring_radius = self.CIRCUMFERENCE / (2 * np.pi)
+        return (
+            self.MOMENTUM_COMPACTION_FACTOR
+            * ring_radius
+            * average_de
+            / (beam.reference.beta**2 * beam.reference.total_energy)
+        )
+
+    def test_radial_difference_uses_every_sample_de_particle(self):
+        if mpi_is_distributed():
+            self.skipTest("Serial values; see the MPI test")
+        feedback, beam = self._radial_difference(
+            dE=np.arange(12.0), sample_de=2
+        )
+        # mean of 0, 2, ..., 10 [eV]
+        self.assertAlmostEqual(feedback.average_de, 5.0)
+        self.assertAlmostEqual(
+            feedback.drho, self._expected_drho(5.0, beam), places=15
+        )
+
+    @pytest.mark.mpi
+    def test_radial_difference_is_global_mean_over_ranks(self):
+        if not mpi_is_distributed():
+            self.skipTest("Only with MPI")
+        # Rank 0 gets 0 eV and the last rank 12 eV particles, so a
+        # rank-local mean would give 0 or 12 there instead of 6.
+        dE = np.concatenate((np.zeros(6), np.full(6, 12.0)))
+        feedback, beam = self._radial_difference(dE=dE, sample_de=1)
+        self.assertAlmostEqual(feedback.average_de, 6.0)
+        self.assertAlmostEqual(
+            feedback.drho, self._expected_drho(6.0, beam), places=15
+        )
 
 
 if __name__ == "__main__":

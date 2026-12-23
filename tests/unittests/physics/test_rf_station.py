@@ -38,6 +38,7 @@ from blond.core.base import DynamicParameter
 from blond.core.beam.base import BeamBaseClass
 from blond.core.beam.beams import ProbeBeam
 from blond.core.beam.particle_types import ParticleType, lead_82, proton
+from blond.core.offenders import hold_strongly
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
 from blond.experimental import PooledInterpolationKick
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
@@ -48,11 +49,16 @@ from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.base import WakeField
 from blond.physics.profiles_sparse import EquidistantMultiProfile
 from blond.physics.rf_station import (
+    ArbitraryRFWaveform,
     MultiHarmonicRFStation,
     RFStationBaseClass,
     SingleHarmonicRFStation,
 )
-from blond.testing.backend_testing import BLonDTestCase, multi_backend_testcase
+from blond.testing.backend_testing import (
+    ArrayLikeScan,
+    BLonDTestCase,
+    multi_backend_testcase,
+)
 from blond.testing.helpers import allclose_tolerances
 
 
@@ -64,7 +70,6 @@ def _fixed_total_energy_cycle(total_energy: float):
     reject. ``headless(magnetic_cycle=...)`` only needs the
     ``get_target_total_energy`` interface.
     """
-
     return SimpleNamespace(get_target_total_energy=lambda **_: total_energy)
 
 
@@ -97,7 +102,7 @@ class TestRFStationBaseClass(BLonDTestCase):
         self.beam.write_partial_dE.return_value = self.beam.dE
         self.beam.signed_charge_with_direction.return_value = proton._charge
 
-        self.beam.common_array_size = len(self.beam.dE)
+        self.beam.n_macroparticles_partial.return_value = len(self.beam.dE)
 
     def test_init_of_feedbacks(self):
         # default init
@@ -216,7 +221,8 @@ class TestRFStationBaseClass(BLonDTestCase):
             beam_feedback=None,
             cavity_feedback=None,
         )
-        other._beam_feedback = Mock(BeamFeedbackBase)
+        loop = Mock(BeamFeedbackBase)  # the station refers to it weakly
+        other._beam_feedback = loop
         shc._update_beam_feedback_presence(ring_with((shc, other), ()))
         self.assertTrue(shc._beam_feedback_in_simulation)
 
@@ -453,7 +459,8 @@ class TestRFStationBaseClass(BLonDTestCase):
         )
 
         mhc._turn_counter = 1
-        mhc._ring = Mock(Ring)
+        ring = Mock(Ring)
+        mhc._ring = ring
         mhc._ring.circumference = 456
 
         simulation = Mock(Simulation)
@@ -510,7 +517,8 @@ class TestRFStationBaseClass(BLonDTestCase):
         )
 
         mhc._turn_counter = 1
-        mhc._ring = Mock(Ring)
+        ring = Mock(Ring)
+        mhc._ring = ring
         mhc._ring.circumference = 456
 
         simulation = Mock(Simulation)
@@ -611,7 +619,8 @@ class TestRFStationBaseClass(BLonDTestCase):
             main_harmonic_idx=0,
             phi_rf=np.array([0, 2]),
         )
-        mhc._ring = Mock(spec=Ring)
+        ring = Mock(spec=Ring)
+        mhc._ring = ring
         mhc._ring.calc_average_eta_0.return_value = 1
 
         def phi_s(beam):
@@ -654,7 +663,8 @@ class TestRFStationBaseClass(BLonDTestCase):
             main_harmonic_idx=0,
             phi_rf=np.array([0, 2]),
         )
-        mhc._ring = Mock(spec=Ring)
+        ring = Mock(spec=Ring)
+        mhc._ring = ring
         mhc._ring.calc_average_eta_0.return_value = 1
 
         def phi_s(beam):
@@ -677,7 +687,8 @@ class TestRFStationBaseClass(BLonDTestCase):
         alpha = 1 / 55.759505**2
         gamma = 450e9 / proton.mass
         eta = alpha - (1 / (gamma**2))
-        mhc._ring = Mock(spec=Ring)
+        ring = Mock(spec=Ring)
+        mhc._ring = ring
         mhc._ring.calc_average_eta_0.return_value = eta
 
         def phi_s(beam):
@@ -854,7 +865,7 @@ class TestCallables(BLonDTestCase):
             )  # Should  raise
 
     @pytest.mark.cupy
-    def test_invalid_purely_real_or_imaginary_array(self):
+    def test_invalid_purely_real_or_imaginary_array_cupy(self):
         try:
             import cupy as cp  # type: ignore
         except ImportError as exc:
@@ -871,33 +882,13 @@ class TestCallables(BLonDTestCase):
 
 class TestMultiHarmonicCavity(BLonDTestCase):
     def setUp(self) -> None:
-        from blond.core.beam.base import BeamBaseClass
-
-        beam = Mock(BeamBaseClass)
-        beam.reference = Mock(ReferenceCoordinates)
-        # `ReferenceCoordinates` carries the pending-gain ledger that
-        # reframing elements fill and the station consumes; a spec'd
-        # Mock hands back a child Mock, which is not summable.
-        beam.reference.pending_rf_energy_gain = 0.0
-        beam.reference.take_pending_rf_energy_gain.return_value = 0.0
-        beam.common_array_size = 1
-        beam.particle_type = proton
-        beam._particle_type = beam.particle_type
-        beam.reference.time = 0
-        beam.reference.beta = 0.5
-        beam.reference.velocity = beam.reference.beta * c0
-        beam.reference.gamma = np.sqrt(1 - 0.25)  # beta**2
-        beam.reference.total_energy = 938
-        beam.reference._total_energy = beam.reference.total_energy
-        beam.dE = backend.linspace(-1e6, 1e6, 10, dtype=backend.float)
-        # delta E  in eV
-        beam.dt = backend.linspace(-1e-6, 1e-6, 10, dtype=backend.float)
-        # delta t in s
-        beam.read_partial_dt.return_value = beam.dt
-        beam.write_partial_dE.return_value = beam.dE
-        beam.signed_charge_with_direction.return_value = proton._charge
-
-        self.beam = beam
+        self.beam = Beam(particle_type=proton, intensity=1)
+        self.beam.setup_beam(
+            dt=np.linspace(-1e-6, 1e-6, 10),
+            dE=np.linspace(-1e6, 1e6, 10),
+            reference_total_energy=42e9,
+            reference_time=0,
+        )
 
         self.multi_harmonic_cavity = MultiHarmonicRFStation.headless(
             section_index=0,
@@ -907,7 +898,7 @@ class TestMultiHarmonicCavity(BLonDTestCase):
             circumference=456,
             local_wakefield=None,
             cavity_feedback=None,
-            magnetic_cycle=_fixed_total_energy_cycle(939),
+            magnetic_cycle=_fixed_total_energy_cycle(43e9),
             main_harmonic_idx=0,
             beam_reference_beta=1,
         )
@@ -1076,7 +1067,7 @@ class TestMultiHarmonicCavity(BLonDTestCase):
     def test_track(self) -> None:
         self.multi_harmonic_cavity.track(beam=self.beam)
 
-        self.assertEqual(self.beam.reference.total_energy, 939)  # incremented
+        self.assertEqual(self.beam.reference.total_energy, 43e9)  # incremented
         self.assertEqual(self.beam.reference.time, 0)  # unchanged
 
         # print(self.beam.dE.tolist())
@@ -1084,24 +1075,24 @@ class TestMultiHarmonicCavity(BLonDTestCase):
             raise TypeError("32 bit backends have been removed.")
 
         np.testing.assert_allclose(  # changer/ test pinned to some value
-            copy_to_cpu(self.beam.dE),
+            copy_to_cpu(self.beam.dE.array_local),
             [
-                -3553222.1295187217,
-                229103.39306234661,
-                -2334151.389566862,
-                -1291443.680401674,
-                1796893.796132672,
-                -1195065.0503718334,
-                1768699.6153487992,
-                2588047.0010012407,
-                -251122.31467230315,
-                3259845.9525205432,
+                -998427874.7069353,
+                -1001709199.692548,
+                -1003250553.902445,
+                -1000077941.9734716,
+                -998756362.8558929,
+                -1000689535.1536587,
+                -999802787.7970611,
+                -997158604.9898542,
+                -998907300.7153974,
+                -1001912168.2723218,
             ],
             rtol=1e-12,
         )
 
         np.testing.assert_allclose(  # unchanged
-            copy_to_cpu(self.beam.dt),
+            copy_to_cpu(self.beam.dt.array_local),
             np.linspace(-1e-6, 1e-6, 10),
         )
 
@@ -1353,7 +1344,6 @@ class TestMultiHarmonicCavity(BLonDTestCase):
         non-zero acceleration to cover the ``Delta E_ref * dt`` term in
         the multi-harmonic Hamiltonian.
         """
-
         dt_s, q_s = sympy.symbols("dt q", real=True)
 
         for ref_energy_change in (-1e5, 0.0, 1e5):
@@ -1452,33 +1442,13 @@ class TestMultiHarmonicCavity(BLonDTestCase):
 
 class TestSingleHarmonicRFStation(BLonDTestCase):
     def setUp(self) -> None:
-        from blond.core.beam.base import BeamBaseClass
-
-        beam = Mock(BeamBaseClass)
-        beam.reference = Mock(ReferenceCoordinates)
-        # `ReferenceCoordinates` carries the pending-gain ledger that
-        # reframing elements fill and the station consumes; a spec'd
-        # Mock hands back a child Mock, which is not summable.
-        beam.reference.pending_rf_energy_gain = 0.0
-        beam.reference.take_pending_rf_energy_gain.return_value = 0.0
-        beam.common_array_size = 1
-        beam.particle_type = proton
-        beam.reference.time = float(0)
-        beam.reference.beta = 0.5
-        beam.reference.velocity = float(beam.reference.beta * c0)
-        beam.reference.gamma = float(np.sqrt(1 - 0.25))  # beta**2
-        beam.reference.total_energy = float(938)
-        beam.dE = backend.linspace(
-            -1e6, 1e6, 10, dtype=backend.float
-        )  # delta E in eV
-        beam.dt = backend.linspace(
-            -1e-6, 1e-6, 10, dtype=backend.float
-        )  # delta t in s
-        beam.read_partial_dt.return_value = beam.dt
-        beam.write_partial_dE.return_value = beam.dE
-        beam.signed_charge_with_direction.return_value = proton._charge
-
-        self.beam = beam
+        self.beam = Beam(particle_type=proton, intensity=1)
+        self.beam.setup_beam(
+            dt=np.linspace(-1e-6, 1e-6, 10),
+            dE=np.linspace(-1e6, 1e6, 10),
+            reference_total_energy=42e9,
+            reference_time=0,
+        )
 
         self.single_harmonic_cavity = SingleHarmonicRFStation.headless(
             section_index=0,
@@ -1488,8 +1458,8 @@ class TestSingleHarmonicRFStation(BLonDTestCase):
             circumference=456,
             local_wakefield=None,
             cavity_feedback=None,
-            magnetic_cycle=_fixed_total_energy_cycle(939.0),
-            beam_reference_beta=beam.reference.beta,
+            magnetic_cycle=_fixed_total_energy_cycle(43e9),
+            beam_reference_beta=self.beam.reference.beta,
         )
         self.single_harmonic_cavity._ring.section_lengths = [1, 2, 3]
 
@@ -1649,31 +1619,31 @@ class TestSingleHarmonicRFStation(BLonDTestCase):
     def test_track(self) -> None:
         self.single_harmonic_cavity.track(beam=self.beam)
 
-        self.assertEqual(939, self.beam.reference.total_energy)  # incremented
+        self.assertEqual(43e9, self.beam.reference.total_energy)  # incremented
         self.assertEqual(self.beam.reference.time, 0)  # unchanged
 
         if backend.float == np.float32:
             raise TypeError("32 bit backends have been removed.")
 
         np.testing.assert_allclose(  # test pinned to some value
-            copy_to_cpu(self.beam.dE),
+            copy_to_cpu(self.beam.dE.array_local),
             [
-                -1003263.8619856804,
-                221697.39838640607,
-                -623504.6270207566,
-                -1327969.3279760184,
-                27701.968069498133,
-                1095854.844844814,
-                124356.9102684273,
-                -414301.0439499994,
-                1055852.7198949838,
-                1950042.1738763654,
+                -1001810728.4507133,
+                -1000010276.6832198,
+                -1001276020.3612214,
+                -999663480.3189315,
+                -1000727028.0066442,
+                -999329964.7671833,
+                -1000165824.2017127,
+                -999007530.7009628,
+                -999594723.8709637,
+                -998693759.0866513,
             ],
             rtol=1e-12,
         )
 
         np.testing.assert_allclose(  # unchanged
-            copy_to_cpu(self.beam.dt),
+            copy_to_cpu(self.beam.dt.array_local),
             np.linspace(-1e-6, 1e-6, 10),
         )
 
@@ -2301,6 +2271,8 @@ class TestCounterRotatingSynchronousPhase(BLonDTestCase):
         ring.add_elements((rf_station, drift), reorder=False, section_index=0)
         simulation = Simulation(ring=ring, magnetic_cycle=cycle)
         _ = simulation  # wires _ring / _magnetic_cycle / _turn_counter
+        # The tests keep the station, not the ring that owns it.
+        hold_strongly(rf_station, "_ring")
         beam = Beam(
             intensity=12,
             particle_type=particle_type,
@@ -2638,6 +2610,193 @@ class TestProbeBeamRefusedByCavityFeedback(BLonDTestCase):
         feedback_track.assert_not_called()
         np.testing.assert_array_equal(probe.dt.copy_as_numpy(), dt_before)
         self.assertEqual(simulation.turn_counter.value, 0)
+
+
+class TestOmegaRfDesignFollowsReference(unittest.TestCase):
+    """``omega_rf_design`` must rescale with the live reference each track.
+
+    Headless stations (``magnetic_cycle=None``) are driven by an external
+    loop (e.g. wrapped for xsuite, which feeds ``beam.reference`` from
+    ``particles.energy0``): the only energy information they receive is the
+    live reference, so ``track_reference`` refreshes the design omega from
+    it on every call. A frozen omega would silently detune the RF during
+    any ramp — the cross-code ramp comparisons run at 450 GeV where
+    delta-beta/beta is ~1e-10 and would not catch it, hence this explicit
+    low-energy pin (beta changes by ~25% between the two energies).
+    """
+
+    CIRCUMFERENCE = 2 * np.pi * 100.0
+    E_LO = 1.5e9
+    E_HI = 4.0e9
+
+    @staticmethod
+    def _beam_at(total_energy: float):
+        from blond import Beam, proton
+
+        beam = Beam(intensity=1.0, particle_type=proton)
+        beam.setup_beam(
+            dt=np.zeros(2),
+            dE=np.zeros(2),
+            reference_total_energy=total_energy,
+        )
+        return beam
+
+    @staticmethod
+    def _beta(total_energy: float) -> float:
+        from blond import proton
+
+        return float(np.sqrt(1.0 - (proton.mass / total_energy) ** 2))
+
+    def _expected_omega(self, harmonic, total_energy: float):
+        return (
+            harmonic
+            * 2.0
+            * np.pi
+            * self._beta(total_energy)
+            * c0
+            / self.CIRCUMFERENCE
+        )
+
+    def test_single_harmonic_omega_follows_reference_energy(self):
+        from blond import SingleHarmonicRFStation
+
+        rf = SingleHarmonicRFStation.headless(
+            section_index=0,
+            voltage=1e3,
+            phi_rf=0.0,
+            harmonic=7,
+            circumference=self.CIRCUMFERENCE,
+            beam_reference_beta=self._beta(self.E_LO),
+            magnetic_cycle=None,
+        )
+        omega_init = float(rf.omega_rf_design)
+        self.assertAlmostEqual(
+            omega_init / self._expected_omega(7, self.E_LO), 1.0, places=12
+        )
+
+        rf.track(beam=self._beam_at(self.E_HI))
+        omega_hi = float(rf.omega_rf_design)
+        # Guards against a frozen omega: at these energies the design
+        # frequency moves by ~25%, far beyond any tolerance.
+        self.assertGreater(abs(omega_hi - omega_init), 1e6)
+        self.assertAlmostEqual(
+            omega_hi / self._expected_omega(7, self.E_HI), 1.0, places=12
+        )
+
+        # And back down: the refresh is per-track, not one-shot.
+        rf.track(beam=self._beam_at(self.E_LO))
+        self.assertAlmostEqual(
+            float(rf.omega_rf_design) / omega_init, 1.0, places=12
+        )
+
+    def test_multi_harmonic_omega_follows_reference_energy(self):
+        from blond import MultiHarmonicRFStation, copy_to_cpu
+
+        harmonics = np.array([7.0, 14.0, 21.0])
+        rf = MultiHarmonicRFStation.headless(
+            section_index=0,
+            voltage=np.array([1e3, 0.0, 0.0]),
+            phi_rf=np.array([0.0, np.pi, 0.0]),
+            harmonic=harmonics,
+            circumference=self.CIRCUMFERENCE,
+            main_harmonic_idx=0,
+            beam_reference_beta=self._beta(self.E_LO),
+            magnetic_cycle=None,
+        )
+        rf.track(beam=self._beam_at(self.E_HI))
+        np.testing.assert_allclose(
+            copy_to_cpu(rf.omega_rf_design),
+            self._expected_omega(harmonics, self.E_HI),
+            rtol=1e-12,
+        )
+
+
+class TestArbitraryRFWaveform(BLonDTestCase):
+    def test_init(self):
+        time = backend.linspace(0, 2e-6, 1024)
+        waveform = backend.linspace(-5e3, 5e3, 1024)
+        gain = 0.5
+
+        arbitrary_waveform = ArbitraryRFWaveform(time, waveform, gain)
+
+        np.testing.assert_array_equal(
+            copy_to_cpu(time), copy_to_cpu(arbitrary_waveform.time)
+        )
+        np.testing.assert_array_equal(
+            copy_to_cpu(waveform), copy_to_cpu(arbitrary_waveform.waveform)
+        )
+        self.assertEqual(gain, arbitrary_waveform.waveform_gain)
+
+        with self.assertRaises(ValueError) as exc:
+            ArbitraryRFWaveform([time], waveform)
+        self.assertIn(
+            "Both time and waveform must be 1 dimensional, but got "
+            f"self.time.shape=(1, 1024) and self.waveform.shape=(1024,).",
+            str(exc.exception),
+        )
+
+        with self.assertRaises(ValueError) as exc:
+            ArbitraryRFWaveform(time, [waveform])
+        self.assertIn(
+            "Both time and waveform must be 1 dimensional, but got "
+            f"self.time.shape=(1024,) and self.waveform.shape=(1, 1024).",
+            str(exc.exception),
+        )
+
+        with self.assertRaises(ValueError) as exc:
+            ArbitraryRFWaveform(time[1:], waveform)
+        self.assertIn(
+            "time and waveform array lengths must match, but they are 1023 and"
+            " 1024 respectively.",
+            str(exc.exception),
+        )
+
+    @multi_backend_testcase
+    def test_track(self):
+
+        beam = Beam(0, proton)
+        beam.setup_beam(
+            backend.linspace(0.1e-6, 1.9e-6, int(1e5)), backend.zeros(int(1e5))
+        )
+
+        time = backend.linspace(0, 2e-6, 1024)
+        waveform = backend.linspace(-5e3, 5e3, 1024)
+        gain = 0.5
+
+        for inp_cast in ArrayLikeScan():
+            arbitrary_waveform = ArbitraryRFWaveform(
+                inp_cast(time), inp_cast(waveform), gain
+            )
+        arbitrary_waveform.track(beam)
+
+        expected = backend.interp(beam.dt.array_local, time, waveform * gain)
+
+        np.testing.assert_array_almost_equal(
+            copy_to_cpu(beam.dE.array_local), copy_to_cpu(expected)
+        )
+
+    def test_discontinuous_and_descending_time(self):
+
+        time = backend.as_backend_array(
+            np.linspace(0, 1e-6, 1024).tolist()
+            + np.linspace(3e-6, 4e-6, 1024).tolist()
+        )
+        waveform = backend.as_backend_array(
+            backend.linspace(-5e3, 5e3, 1024).tolist() * 2
+        )
+        gain = 0.5
+        with self.assertRaises(ValueError) as exc:
+            ArbitraryRFWaveform(time, waveform, gain)
+        self.assertIn(
+            "Continuous time is required, but the bin spacing varies",
+            str(exc.exception),
+        )
+
+        with self.assertRaises(ValueError) as exc:
+            ArbitraryRFWaveform(time[::-1], waveform, gain)
+        self.assertIn(
+            "Time array must be strictly ascending.", str(exc.exception)
+        )
 
 
 if __name__ == "__main__":
