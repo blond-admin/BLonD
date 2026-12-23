@@ -31,7 +31,8 @@ Branch: `blonder_feature/mucol_feedbacks` (BLonD submodule)
 >   still name the old spelling are quoting the state of the tree in July.
 >   `blonder` took over the sign change on 2026-12-22 (blond/BLonD!779) but
 >   **kept the old name**, so the same name means the new convention there and
->   is refused here.
+>   is refused here. `..._counter_witness` stays (decided 2026-12-23); `blonder`
+>   is to be renamed.
 >
 > Attribution: the MultiPole guard and its regression test were added on
 > this feature branch in `2235e519c` (2026-07-10), five days before the date

@@ -188,8 +188,9 @@ The sign table and the field-symmetry rationale are in the design RST
   directive); the MultiPole solver guard, `EX_28` and the direct test accesses
   were swept together, so no old-name attribute survives.
 - `blonder` has the same sign convention since 2026-12-22 (blond/BLonD!779)
-  under the **old** name `shunt_impedances_counter_rotating`. One of the two
-  names has to go before anything that touches it is merged there.
+  under the **old** name `shunt_impedances_counter_rotating`. Decided
+  2026-12-23: `..._counter_witness` stays, so the merge request that brings the
+  retuned resonator renames it in `blonder` too.
 - `|R_CR|` must equal `|R|` — enforced in `Resonators.__init__` as a
   `raise ValueError` (converted from a bare `assert`, which `python -O`
   strips). Only the sign is free.
@@ -2686,14 +2687,14 @@ Outside the package: `blond/physics/rf_station.py` (the stations,
 
 ## 5. Verification status
 
-Runs of 2026-12-23 on the merge of `origin/blonder` (`7ed3ca8d2`), on a machine
-without CuPy, `xsuite` and `marimo`:
+Runs of 2026-12-23 on the merge of `origin/blonder` (`7ed3ca8d2`), with xsuite
+0.59.7 and marimo 0.26.1, without CuPy:
 
 | scope | result |
 |---|---|
-| `tests/unittests`, `-m "not mpi"` | 2203 passed, 93 skipped, 1 xfailed; 29 failed, all `interfaces/xsuite`, the same ones as on plain `blonder` here |
-| `tests/integration`, `-m "not mpi"` | 50 passed, 37 skipped, 1 xfailed; 25 failed and 14 errors, all for the missing `xsuite` (24) or `marimo` (15) |
-| outer `tests/` | 977 passed, 10 failed, 2 skipped; eight are environment and calibration failures, two are limits that depend on the particle sample (below) |
+| `tests/unittests`, `-m "not mpi"` | 2230 passed, 93 skipped, 1 xfailed |
+| `tests/integration`, `-m "not mpi"` | 89 passed, 37 skipped, 1 xfailed |
+| outer `tests/` | 1037 passed |
 | Sphinx build with `-W` | one warning besides unreachable links, `ScheduledValueType_co`, which plain `blonder` gives too |
 | CUDA, MPI | not run |
 
@@ -2701,8 +2702,8 @@ Tracking is unchanged by the merge: from identical beams, the per-station means
 of RCS1 (16 turns), RCS2 (6) and RCS3 (4) are bit-identical and the widths
 agree to 2e-12. A beam from `SemiEmpiricMatcher` differs: `blonder` interpolates
 the potential well more finely, which moves the bunch length and energy spread
-by up to 0.25 % and reshuffles the particles. The two outer tests cross their
-limits for that reason.
+by up to 0.25 % and reshuffles the particles. Two outer tests whose limits were
+tighter than that scatter were corrected.
 
 Counts of earlier states are in the §2 entries.
 
