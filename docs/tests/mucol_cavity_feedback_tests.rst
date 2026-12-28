@@ -1305,13 +1305,14 @@ values were produced by driving the pre-merge ``rf_beam_current_partial`` (the
 timing-class forward-pass variant that was folded into ``rf_beam_current``) on
 this exact fixture -- mid-window Gaussian, 1024 bins -- with ``dT`` and
 ``carrier_phase_offset`` both nonzero. The unified function must
-reproduce them byte-exactly, pinning the merged coarse path (bin-centre offset
-``sampling_time / 2``, carrier-phase rotation, downsampling loop, remainder
-handling) to the pre-merge behaviour.
+reproduce them up to rounding, pinning the merged coarse path (bin-centre
+offset ``sampling_time / 2``, carrier-phase rotation, downsampling loop,
+remainder handling) to the pre-merge behaviour.
 
 ``test_unified_coarse_path_matches_recorded_partial_output``
-    Exact equality (no tolerance) against the recorded outputs: the fine-grid
-    complex sum, absolute sum and centre sample, plus the full recorded
+    Relative tolerance 1e-12 against the recorded outputs, since the last
+    digit depends on the NumPy build and the CPU: the fine-grid complex sum,
+    absolute sum and centre sample, plus the full recorded
     8-cell coarse grid.
 
 

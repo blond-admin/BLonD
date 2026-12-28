@@ -1296,8 +1296,8 @@ class TestRfBeamCurrentCounterRotating(BLonDTestCase):
 
 @unittest.skipIf(
     os.environ.get("BLOND_BACKEND_MODE", "").lower() == "cuda",
-    "byte-identity pin: the reference values were recorded on the host "
-    "backend, and CuPy's linspace/reductions differ from NumPy's by 1-2 ULP",
+    "the reference values were recorded on the host backend; CuPy's linspace "
+    "differs from NumPy's in the last digit, which can move a boundary bin",
 )
 class TestUnifiedRfBeamCurrentMigrationPin(BLonDTestCase):
     """
@@ -1307,20 +1307,25 @@ class TestUnifiedRfBeamCurrentMigrationPin(BLonDTestCase):
     ``rf_beam_current_partial`` (the timing-class forward-pass variant that
     was folded into ``rf_beam_current``) on this exact fixture, with ``dT``
     and ``carrier_phase_offset`` both nonzero and the first-coarse-cell
-    guard active. The unified function must reproduce them byte-exactly:
+    guard active. The unified function must reproduce them up to rounding:
     this pins the merged coarse path (bin-centre offset
     ``sampling_time / 2``, carrier-phase rotation, downsampling loop,
     remainder handling) to the pre-merge behaviour.
 
-    The pin is host-only by construction: the recorded values came from the
-    NumPy backend, and the profile's bin centres are built with
+    Not bit for bit: ``exp``, ``cos`` and ``sin`` round differently in the
+    last digit between NumPy builds and CPUs. The tolerance is far below
+    the effect of one fine bin in the wrong coarse cell, which changes the
+    tail cells 0 and 2 by factors of 4 to 9.
+
+    The pin is host-only: the profile's bin centres are built with
     ``backend.linspace``, whose CuPy result differs from NumPy's in ~16 % of
-    the bins by up to 2.2e-16 relative. That propagates through
-    ``cos``/``sin(omega_c t)`` into 1-2 ULP differences (measured max 6.3e-15
-    relative over the whole fine grid) -- benign rounding, but fatal to an
-    exact-equality pin, so the GPU validation run skips it rather than
-    reporting a failure that is not a defect.
+    the bins by up to 2.2e-16 relative, so a bin on a cell boundary may
+    fall into the neighbouring cell there.
     """
+
+    # The Gaussian's tail is exp(-470): a relative error of 1e-16 in the
+    # exponent grows to about 5e-14 there.
+    rtol = 1e-12
 
     def setUp(self):
         """Set up the recorded fixture: mid-window Gaussian, 1024 bins."""
@@ -1340,7 +1345,7 @@ class TestUnifiedRfBeamCurrentMigrationPin(BLonDTestCase):
         self.profile = profile
 
     def test_unified_coarse_path_matches_recorded_partial_output(self):
-        """The unified function reproduces the recorded outputs exactly."""
+        """The unified function reproduces the recorded outputs."""
         charges_fine, charges_coarse = rf_beam_current(
             beam=StubBeam(self.intensity),
             profile=self.profile,
@@ -1352,17 +1357,20 @@ class TestUnifiedRfBeamCurrentMigrationPin(BLonDTestCase):
         )
 
         # Fine-grid checksums, recorded from the pre-merge partial path.
-        self.assertEqual(
-            complex(np.sum(charges_fine)),
+        np.testing.assert_allclose(
+            np.sum(charges_fine),
             complex(-5.859266402363611e-07, 6.272885835455287e-07),
+            rtol=self.rtol,
         )
-        self.assertEqual(
-            float(np.sum(np.abs(charges_fine))),
+        np.testing.assert_allclose(
+            np.sum(np.abs(charges_fine)),
             8.651753823599999e-07,
+            rtol=self.rtol,
         )
-        self.assertEqual(
-            complex(charges_fine[512]),
+        np.testing.assert_allclose(
+            charges_fine[512],
             complex(-1.71594303215507e-08, 1.8541071115626816e-08),
+            rtol=self.rtol,
         )
 
         # Full coarse grid (8 cells), re-recorded after the per-bin
@@ -1384,7 +1392,9 @@ class TestUnifiedRfBeamCurrentMigrationPin(BLonDTestCase):
                 0.0 + 0.0j,
             ]
         )
-        np.testing.assert_array_equal(charges_coarse, recorded_coarse)
+        np.testing.assert_allclose(
+            charges_coarse, recorded_coarse, rtol=self.rtol
+        )
 
 
 if __name__ == "__main__":
