@@ -130,8 +130,8 @@ class TestBiGaussian(BLonDTestCase):
             )
             prepared.append(
                 (
-                    np.asarray(beam.read_partial_dt()).copy(),
-                    np.asarray(beam.read_partial_dE()).copy(),
+                    copy_to_cpu(beam.read_partial_dt()),
+                    copy_to_cpu(beam.read_partial_dE()),
                 )
             )
         (dt_plus, dE_plus), (dt_minus, dE_minus) = prepared

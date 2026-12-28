@@ -257,8 +257,9 @@ class TestBunchObservationMetaParams(BLonDTestCase):
         observed_beam.reference.total_energy = 11.0
         observed_beam.reference.time = 0.0
         observed_beam.intensity = 1.0
-        observed_beam._dt = DistributedArray(np.arange(4, dtype=float))
-        observed_beam._dE = DistributedArray(np.arange(4, dtype=float))
+        coordinates = backend.arange(4, dtype=backend.float)
+        observed_beam._dt = DistributedArray(coordinates)
+        observed_beam._dE = DistributedArray(coordinates)
         observed_beam.rms_emittance = 1.0
 
         for turn_i in range(5):
@@ -403,8 +404,8 @@ class TestBunchObservationMetaParamsStatistics(BLonDTestCase):
         passing.reference.total_energy = 11.0
         passing.reference.time = 0.0
         passing.intensity = 0.0
-        passing._dt = DistributedArray(np.zeros(0))
-        passing._dE = DistributedArray(np.zeros(0))
+        passing._dt = DistributedArray(backend.zeros(0, dtype=backend.float))
+        passing._dE = DistributedArray(backend.zeros(0, dtype=backend.float))
 
         observation.track(passing)
 
@@ -443,8 +444,12 @@ class TestBunchObservationMetaParamsPlacement(BLonDTestCase):
         real.reference.total_energy = 63.0e9
         real.intensity = 2.7e12
         # Distributed arrays, as a real beam holds its coordinates.
-        real._dt = DistributedArray(np.array([0.0, 1.0, 2.0, 3.0]) * 1e-12)
-        real._dE = DistributedArray(np.array([-1.0, 0.0, 1.0, 2.0]) * 1e6)
+        real._dt = DistributedArray(
+            backend.array([0.0, 1.0e-12, 2.0e-12, 3.0e-12], backend.float)
+        )
+        real._dE = DistributedArray(
+            backend.array([-1.0e6, 0.0, 1.0e6, 2.0e6], backend.float)
+        )
         real.rms_emittance = 1.0e-6
         return real
 
@@ -590,13 +595,13 @@ class TestInducedVoltageObservationCR(BLonDTestCase):
         voltage is 100 V without a feedback and 90 V with one, so the
         total says which branch was taken.
         """
-        grid = np.linspace(0.0, 1e-9, 16)
+        grid = backend.linspace(0.0, 1e-9, 16)
         wake_field = Mock(WakeField)
         wake_field._profile = Mock(StaticProfile)
         wake_field._profile.hist_x = grid
         wake_field.profile = wake_field._profile
-        wake_field.profile.hist_y = np.ones(16)
-        wake_field.induced_voltage = np.full(16, 5.0)
+        wake_field.profile.hist_y = backend.ones(16)
+        wake_field.induced_voltage = backend.full(16, 5.0)
         wake_field._parent_rf_station = parent
 
         observation = InducedVoltageObservationCR(
@@ -619,7 +624,7 @@ class TestInducedVoltageObservationCR(BLonDTestCase):
         return observation
 
     def _station(self, feedback_list) -> Mock:
-        grid = np.linspace(0.0, 1e-9, 16)
+        grid = backend.linspace(0.0, 1e-9, 16)
         station = Mock()
         station.cavity_feedback_list = feedback_list
         station.any_feedback_not_none = any(
@@ -629,9 +634,9 @@ class TestInducedVoltageObservationCR(BLonDTestCase):
             if feedback is not None:
                 feedback.profile.hist_x = grid
         station.calc_gap_voltage_without_feedbacks.side_effect = lambda ts: (
-            np.full(len(ts), 100.0)
+            backend.full(len(ts), 100.0)
         )
-        station.calc_gap_voltage_with_feedbacks.return_value = np.full(
+        station.calc_gap_voltage_with_feedbacks.return_value = backend.full(
             16, 90.0
         )
         return station
