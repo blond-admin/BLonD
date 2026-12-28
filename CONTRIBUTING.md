@@ -324,6 +324,12 @@ needed, and the version is identical on Linux, macOS and Windows. When editing
 C++/CUDA in an IDE, point it at that same version (`pip install
 clang-format==<rev in .pre-commit-config.yaml>`) to avoid format ping-pong.
 
+`clang-tidy` (checks in [`.clang-tidy`](.clang-tidy)) lints the lines of the
+C++ and CUDA backends that you commit. It needs `g++`, and is skipped with a
+message if there is none; on macOS the CUDA sources are skipped. The CI job
+`clang-tidy` always checks every line your merge request changes. To run it
+by hand, see `python dev_tools/run_clang_tidy.py --help`.
+
 An optional check of the code can be done using the command
 ```bash
 ruff check
