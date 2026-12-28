@@ -17,6 +17,8 @@ Usage::
     python dev_tools/run_clang_tidy.py               # both backends
     python dev_tools/run_clang_tidy.py --diff blonder  # lines changed since
 
+The pre-commit hook `clang-tidy` runs it with `--diff HEAD`.
+
 Exits non-zero if any finding is reported.
 """
 
@@ -178,6 +180,11 @@ def main() -> int:
         action="store_true",
         help="fail instead of skipping CUDA when no CUDA headers are found",
     )
+    parser.add_argument(
+        "--skip-without-gxx",
+        action="store_true",
+        help="skip the lint instead of failing when `g++` is not installed",
+    )
     args = parser.parse_args()
 
     tidy_args = [args.clang_tidy, "--quiet"]
@@ -187,6 +194,10 @@ def main() -> int:
             print(f"No C++/CUDA backend changes since {args.diff}.")
             return 0
         tidy_args.append("--line-filter=" + json.dumps(line_filter))
+
+    if args.skip_without_gxx and shutil.which("g++") is None:
+        print("g++ not found, skipping clang-tidy. CI still runs it.")
+        return 0
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         compiler_flags = COMPILER_FLAGS + omp_include_dir(Path(tmp_dir))

@@ -61,6 +61,29 @@ repos:
         # verbatim copy of an external project, keep it diffable upstream
         exclude: ^blond/interfaces/rf_noise_cpp/varigen\.h$
 
+  # Lints the C++ and CUDA backends (checks in .clang-tidy), only the lines
+  # that differ from HEAD: the backends still have older findings. With
+  # `--all-files` on a clean checkout it therefore checks nothing, the CI
+  # job `clang-tidy` covers the whole MR. Keep the pins in sync with
+  # pyproject.toml and that job.
+  - repo: local
+    hooks:
+      - id: clang-tidy
+        name: clang-tidy on the changed C++/CUDA lines
+        entry: python dev_tools/run_clang_tidy.py --diff HEAD --skip-without-gxx
+        language: python
+        additional_dependencies:
+          - clang-tidy==22.1.8
+          # Headers for the CUDA sources, no GPU needed. Not available for
+          # macOS, where the CUDA sources are skipped.
+          - nvidia-cuda-runtime-cu12==12.9.*; sys_platform != "darwin"
+          - nvidia-cuda-nvcc-cu12==12.9.*; sys_platform != "darwin"
+          - nvidia-cuda-cccl-cu12==12.9.*; sys_platform != "darwin"
+          - nvidia-curand-cu12==10.3.10.*; sys_platform != "darwin"
+        files: ^blond/core/backends/(cpp|cuda)/
+        pass_filenames: false
+        verbose: true  # show when something was skipped
+
   # Check that the copyright notice is there
   - repo: local
     hooks:
