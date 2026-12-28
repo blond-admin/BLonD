@@ -28,6 +28,7 @@ from blond.core.backends.backend import backend
 from blond.core.backends.mpi_distributed.callables import (
     count_active_macroparticles,
     global_sum_array,
+    phase_space_statistics,
 )
 from blond.core.base import MainLoopRelevant
 from blond.core.ring.helpers import requires
@@ -1143,10 +1144,13 @@ class BeamStatisticsOncePerTurn(ObservablesOncePerTurnBase):
         # TODO allow several bunches
 
         # MPI capable
-        self._bunch_position.write(self._beam._dt.mean())
-        self._energy_spread.write(self._beam._dE.std())
-        self._bunch_length.write(self._beam._dt.std())
-        self._mean_dE.write(self._beam._dE.mean())
+        statistics = phase_space_statistics(
+            dt=self._beam._dt, dE=self._beam._dE
+        )
+        self._bunch_position.write(statistics.mean_dt)
+        self._energy_spread.write(statistics.sigma_dE)
+        self._bunch_length.write(statistics.sigma_dt)
+        self._mean_dE.write(statistics.mean_dE)
         self._n_macroparticles.write(self._beam.common_array_size)
         self._n_active_macroparticles.write(
             count_active_macroparticles(self._beam._flags)

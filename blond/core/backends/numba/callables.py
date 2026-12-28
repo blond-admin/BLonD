@@ -141,6 +141,24 @@ sig_dot_product_1d_array = nb_f(nb_f[:], nb_f[:])
 
 sig_centred_dot_product_1d_array = nb_f(nb_f[:], nb_f, nb_f[:], nb_f)
 
+sig_phase_space_sums = numba.types.UniTuple(nb_f, 5)(
+    nb_f[:], nb_f[:], nb_f, nb_f
+)
+
+sig_phase_space_sums_one_bucket = numba.types.UniTuple(nb_f, 6)(
+    nb_f[:], nb_f[:], nb_f, nb_f, nb_f
+)
+
+sig_phase_space_sums_per_bucket = nb_f[:, :](
+    nb_f[:],
+    nb_f[:],
+    numba.int32[:],
+    numba.int64,
+    nb_f,
+    nb_f,
+    numba.int64,
+)
+
 sig_count_flag = numba.int64(numba.int32[:], numba.int32)
 
 sig_drift_simple = void(
@@ -256,6 +274,98 @@ _move_flagged_elements_to_end_nb = njit(sig_move_flagged_elements_to_end)(
     _move_flagged_elements_to_end_py
 )
 _lost = BeamFlags.LOST.value
+
+
+@njit(sig_phase_space_sums, parallel=True, cache=True, fastmath=True)
+def _phase_space_sums_nb(dt, dE, dt_offset, dE_offset):
+    """Accumulate the five phase-space sums in one parallel pass."""
+    sum_x = sum_y = sum_xx = sum_yy = sum_xy = 0.0
+    for idx in prange(dt.shape[0]):
+        x = dt[idx] - dt_offset
+        y = dE[idx] - dE_offset
+        sum_x += x
+        sum_y += y
+        sum_xx += x * x
+        sum_yy += y * y
+        sum_xy += x * y
+    return sum_x, sum_y, sum_xx, sum_yy, sum_xy
+
+
+@njit(
+    sig_phase_space_sums_one_bucket, parallel=True, cache=True, fastmath=True
+)
+def _phase_space_sums_one_bucket_nb(dt, dE, bucket, t_start, t_bucket):
+    """Accumulate the phase-space sums of a single bucket.
+
+    The particles are weighted with 0 or 1 instead of branching, which
+    the compiler can vectorise.
+    """
+    count = sum_x = sum_y = sum_xx = sum_yy = sum_xy = 0.0
+    inv_t_bucket = 1.0 / t_bucket
+    centre = (bucket + 0.5) * t_bucket
+    for idx in prange(dt.shape[0]):
+        t = dt[idx] - t_start
+        position = t * inv_t_bucket
+        inside = 1.0 if bucket <= position < bucket + 1.0 else 0.0
+        x = (t - centre) * inside
+        y = dE[idx] * inside
+        count += inside
+        sum_x += x
+        sum_y += y
+        sum_xx += x * x
+        sum_yy += y * y
+        sum_xy += x * y
+    return count, sum_x, sum_y, sum_xx, sum_yy, sum_xy
+
+
+@njit(
+    sig_phase_space_sums_per_bucket,
+    parallel=True,
+    cache=True,
+    fastmath=True,
+)
+def _phase_space_sums_per_bucket_nb(
+    dt, dE, bucket_slots, n_slots, t_start, t_bucket, n_threads
+):
+    """Accumulate the phase-space sums of the listed buckets.
+
+    Each thread fills a table of its own from a fixed share of the
+    particles; the tables are added in thread order, so the result does
+    not depend on the scheduling. Rows are 8 wide and one row is spare,
+    so that two threads never write to one cache line.
+    """
+    n = dt.shape[0]
+    n_buckets = bucket_slots.shape[0]
+    tables = np.zeros((n_threads, n_slots + 2, 8))
+    inv_t_bucket = 1.0 / t_bucket
+    for thread in prange(n_threads):
+        table = tables[thread]
+        for idx in range(
+            thread * n // n_threads, (thread + 1) * n // n_threads
+        ):
+            t = dt[idx] - t_start
+            position = t * inv_t_bucket
+            slot = -1
+            if 0.0 <= position < n_buckets:
+                bucket = int(position)
+                slot = bucket_slots[bucket]
+            if slot < 0:
+                table[n_slots, 0] += 1.0
+                continue
+            x = t - (bucket + 0.5) * t_bucket
+            y = dE[idx]
+            table[slot, 0] += 1.0
+            table[slot, 1] += x
+            table[slot, 2] += y
+            table[slot, 3] += x * x
+            table[slot, 4] += y * y
+            table[slot, 5] += x * y
+    sums = np.zeros((n_slots + 1, 6))
+    for thread in range(n_threads):
+        for slot in range(n_slots + 1):
+            for column in range(6):
+                sums[slot, column] += tables[thread, slot, column]
+    return sums
 
 
 @njit(sig_count_flag, parallel=True, cache=True)
@@ -683,6 +793,48 @@ class NumbaSpecials(Specials):  # pragma: no cover # NOQA PLR0915 # NOQA: D102
         for idx in prange(array_1.shape[0]):
             acc += (array_1[idx] - offset_1) * (array_2[idx] - offset_2)
         return acc
+
+    @staticmethod
+    def phase_space_sums(  # NOQA: D102
+        dt: NumpyArray,
+        dE: NumpyArray,
+        dt_offset: float,
+        dE_offset: float,
+    ) -> tuple[float, float, float, float, float]:
+        assert len(dt) == len(dE)
+        return _phase_space_sums_nb(dt, dE, FLOAT(dt_offset), FLOAT(dE_offset))
+
+    @staticmethod
+    def phase_space_sums_per_bucket(  # NOQA: D102
+        dt: NumpyArray,
+        dE: NumpyArray,
+        bucket_slots: NumpyArray,
+        n_slots: int,
+        t_start: float,
+        t_bucket: float,
+    ) -> NumpyArray:
+        assert len(dt) == len(dE)
+        if n_slots == 1:
+            # The listed bucket is the last one of the lookup table.
+            sums = np.zeros((2, 6), dtype=FLOAT)
+            sums[0] = _phase_space_sums_one_bucket_nb(
+                dt,
+                dE,
+                FLOAT(len(bucket_slots) - 1),
+                FLOAT(t_start),
+                FLOAT(t_bucket),
+            )
+            sums[1, 0] = len(dt) - sums[0, 0]
+            return sums
+        return _phase_space_sums_per_bucket_nb(
+            dt,
+            dE,
+            bucket_slots,
+            np.int64(n_slots),
+            FLOAT(t_start),
+            FLOAT(t_bucket),
+            numba.get_num_threads(),
+        )
 
     @staticmethod
     def count_flag(flags: NumpyArray, flag: int) -> int:  # NOQA: D102

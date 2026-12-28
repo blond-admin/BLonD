@@ -4362,6 +4362,164 @@ class TestSpecials(BLonDTestCase):
             )
             self.assertEqual(float(copy_to_cpu(result)), 0.0, msg=special)
 
+    def _phase_space_beam(self, n: int = 10_001, dt_mean: float = 1e-9):
+        """Correlated bunch, as host arrays."""
+        rng = np.random.default_rng(3)
+        dt = dt_mean + rng.normal(scale=0.3e-9, size=n)
+        dE = 1e6 + rng.normal(scale=5e8, size=n) + 1e17 * (dt - dt_mean)
+        return dt, dE
+
+    @pytest.mark.backend_mutation
+    def test_phase_space_sums(self) -> None:
+        """All five sums match NumPy on every backend, also far from 0."""
+        dtype = np.float64
+        for dt_mean in (1e-9, 1e-3):
+            dt, dE = self._phase_space_beam(dt_mean=dt_mean)
+            dt_offset, dE_offset = float(dt[0]), float(dE[0])
+            x, y = dt - dt_offset, dE - dE_offset
+            expected = (x.sum(), y.sum(), x @ x, y @ y, x @ y)
+            for special in self.special_modes:
+                try:
+                    self._setUp(dtype=dtype, special_mode=special)
+                except (FileNotFoundError, OSError):
+                    print(f"Could not perform `{special}` test for {dtype}")
+                    continue
+                sums = backend.specials.phase_space_sums(
+                    backend.array(dt, dtype=backend.float),
+                    backend.array(dE, dtype=backend.float),
+                    dt_offset,
+                    dE_offset,
+                )
+                self.assertEqual(len(sums), 5)
+                np.testing.assert_allclose(
+                    sums, expected, rtol=1e-11, err_msg=f"{special} {dt_mean}"
+                )
+
+    @pytest.mark.backend_mutation
+    def test_phase_space_sums_zero_macroparticles(self) -> None:
+        """Sums over no particles are 0."""
+        dtype = np.float64
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            empty = backend.zeros(0, dtype=backend.float)
+            sums = backend.specials.phase_space_sums(empty, empty, 1.0, 2.0)
+            self.assertEqual(tuple(sums), (0.0,) * 5, msg=special)
+
+    @pytest.mark.backend_mutation
+    def test_phase_space_sums_per_bucket(self) -> None:
+        """Each listed bucket gets its own row, everything else is counted.
+
+        Bucket 0 and 3 are listed, in the order 3, 0. Bucket 1 is not
+        listed, and particles lie below bucket 0 and above bucket 3.
+        """
+        dtype = np.float64
+        t_start, t_bucket = 1e-3, 2.5e-9
+        slots = np.array([1, -1, -1, 0], dtype=np.int32)
+        rng = np.random.default_rng(5)
+        numbers = rng.choice([-2, 0, 1, 3, 3, 7], size=20_001)
+        in_bucket = rng.uniform(0.01, 0.99, size=numbers.size)
+        dt = t_start + (numbers + in_bucket) * t_bucket
+        dE = rng.normal(scale=1e8, size=numbers.size)
+        expected = np.zeros((3, 6))
+        for slot, number in enumerate((3, 0)):
+            inside = numbers == number
+            x = (dt[inside] - t_start) - (number + 0.5) * t_bucket
+            y = dE[inside]
+            expected[slot] = (
+                inside.sum(),
+                x.sum(),
+                y.sum(),
+                x @ x,
+                y @ y,
+                x @ y,
+            )
+        expected[2, 0] = np.isin(numbers, (-2, 1, 7)).sum()
+        # Absolute tolerance per column: the first-order sums cancel.
+        scale = np.sqrt(numbers.size) * np.array(
+            [0, t_bucket, 1e8, t_bucket**2, 1e16, t_bucket * 1e8]
+        )
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            sums = backend.specials.phase_space_sums_per_bucket(
+                backend.array(dt, dtype=backend.float),
+                backend.array(dE, dtype=backend.float),
+                backend.array(slots, dtype=np.int32),
+                2,
+                t_start,
+                t_bucket,
+            )
+            self.assertIsInstance(sums, np.ndarray)
+            self.assertEqual(sums.shape, (3, 6), msg=special)
+            deviation = np.abs(sums - expected)
+            self.assertTrue(
+                np.all(deviation <= 1e-9 * scale), msg=f"{special} {deviation}"
+            )
+
+    @pytest.mark.backend_mutation
+    def test_phase_space_sums_single_bucket(self) -> None:
+        """A single bucket gives the row it has among several ones."""
+        dtype = np.float64
+        t_start, t_bucket = 1e-6, 2.5e-9
+        rng = np.random.default_rng(5)
+        dt = t_start + rng.uniform(-1.0, 6.0, size=20_001) * t_bucket
+        dE = rng.normal(scale=1e8, size=dt.size)
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            single, both = (
+                backend.specials.phase_space_sums_per_bucket(
+                    backend.array(dt, dtype=backend.float),
+                    backend.array(dE, dtype=backend.float),
+                    backend.array(np.array(slots, np.int32), dtype=np.int32),
+                    max(slots) + 1,
+                    t_start,
+                    t_bucket,
+                )
+                for slots in ([-1, -1, 0], [-1, -1, 0, 1])
+            )
+            self.assertEqual(single.shape, (2, 6), msg=special)
+            # rtol against the second-order sums: the first-order cancel
+            scale = np.sqrt(dt.size) * np.array(
+                [1, t_bucket, 1e8, t_bucket**2, 1e16, t_bucket * 1e8]
+            )
+            self.assertTrue(
+                np.all(np.abs(single[0] - both[0]) <= 1e-9 * scale),
+                msg=special,
+            )
+            self.assertEqual(single[0, 0] + single[1, 0], dt.size, special)
+
+    @pytest.mark.backend_mutation
+    def test_phase_space_sums_per_bucket_zero_macroparticles(self) -> None:
+        """No particles give a table of zeros."""
+        dtype = np.float64
+        for special in self.special_modes:
+            try:
+                self._setUp(dtype=dtype, special_mode=special)
+            except (FileNotFoundError, OSError):
+                print(f"Could not perform `{special}` test for {dtype}")
+                continue
+            empty = backend.zeros(0, dtype=backend.float)
+            sums = backend.specials.phase_space_sums_per_bucket(
+                empty,
+                empty,
+                backend.array(np.array([0], np.int32), dtype=np.int32),
+                1,
+                0.0,
+                1.0,
+            )
+            np.testing.assert_array_equal(sums, np.zeros((2, 6)), special)
+
     @pytest.mark.backend_mutation
     def test_count_flag(self) -> None:
         """`count_flag` counts the entries equal to `flag`."""

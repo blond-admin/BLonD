@@ -575,6 +575,131 @@ histogram_sparse(const real_t *__restrict__ input, real_t *__restrict__ output,
   }
 }
 
+// Number of sums `phase_space_sums` and `phase_space_sums_per_bucket`
+// accumulate: {count, sum(x), sum(y), sum(x^2), sum(y^2), sum(x * y)} with
+// x = dt - dt_offset and y = dE - dE_offset. Must match
+// `_N_PHASE_SPACE_SUMS` in callables.py.
+#define N_PHASE_SPACE_SUMS 6
+
+// The phase-space sums of the particles with t_low <= dt - t_start < t_high
+// in one pass: the whole beam with an unlimited window, or one bucket.
+// Each block reduces its threads in shared memory
+// (N_PHASE_SPACE_SUMS * blockDim.x reals) and writes its partial sums to
+// one row of `block_sums`; the caller adds the rows. No atomics, so the
+// result does not depend on the order in which the blocks finish.
+extern "C" __global__ void phase_space_sums(
+    const real_t *__restrict__ beam_dt, const real_t *__restrict__ beam_dE,
+    real_t *__restrict__ block_sums, const real_t t_start, const real_t t_low,
+    const real_t t_high, const real_t dt_offset, const real_t dE_offset,
+    const index_t n_macroparticles) {
+  extern __shared__ real_t shared[];
+
+  real_t own[N_PHASE_SPACE_SUMS] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  for (index_t i = particle_loop_start(); i < n_macroparticles;
+       i += particle_loop_stride()) {
+    const real_t t = beam_dt[i] - t_start;
+    if (t < t_low || t >= t_high) {
+      continue;
+    }
+    const real_t x = t - dt_offset;
+    const real_t y = beam_dE[i] - dE_offset;
+    own[0] += real_t(1);
+    own[1] += x;
+    own[2] += y;
+    own[3] += x * x;
+    own[4] += y * y;
+    own[5] += x * y;
+  }
+
+  const int n_threads = static_cast<int>(blockDim.x);
+  const int thread = static_cast<int>(threadIdx.x);
+  for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
+    shared[k * n_threads + thread] = own[k];
+  }
+  __syncthreads();
+
+  // Halving from the next power of two, as in `beam_phase`, so a
+  // `GPU_THREADS` that is not a power of two keeps every slot.
+  int reduction_width = 1;
+  while (reduction_width < n_threads) {
+    reduction_width <<= 1;
+  }
+  for (int s = reduction_width / 2; s > 0; s >>= 1) {
+    if (thread < s && thread + s < n_threads) {
+      for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
+        shared[k * n_threads + thread] += shared[k * n_threads + thread + s];
+      }
+    }
+    __syncthreads();
+  }
+
+  if (thread == 0) {
+    for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
+      block_sums[blockIdx.x * N_PHASE_SPACE_SUMS + k] = shared[k * n_threads];
+    }
+  }
+}
+
+// The phase-space sums of each listed bucket in one pass, for more than one
+// bucket. Bucket k starts at t_start + k * t_bucket, bucket_slots[k] is its
+// row in `sums`, -1 if it is not listed. x is dt relative to the centre of
+// the bucket, y is dE. Row n_slots only counts the particles outside the
+// listed buckets. The rows are written with atomics, so repeated calls can
+// differ in the last digits.
+extern "C" __global__ void phase_space_sums_per_bucket(
+    const real_t *__restrict__ beam_dt, const real_t *__restrict__ beam_dE,
+    const int *__restrict__ bucket_slots, real_t *__restrict__ sums,
+    const index_t n_buckets, const index_t n_slots, const real_t t_start,
+    const real_t t_bucket, const index_t n_macroparticles) {
+  const real_t inv_t_bucket = real_t(1) / t_bucket;
+
+  // Consecutive particles of a thread are often in the same bucket: sum
+  // them up in registers and only add to global memory when it changes.
+  index_t own_slot = n_slots;
+  real_t own[N_PHASE_SPACE_SUMS] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+  for (index_t i = particle_loop_start(); i < n_macroparticles;
+       i += particle_loop_stride()) {
+    const real_t t = beam_dt[i] - t_start;
+    // Range-check in floating point before the conversion to an integer:
+    // converting an out-of-range value is undefined behaviour.
+    const real_t position = t * inv_t_bucket;
+    index_t bucket = 0;
+    index_t slot = -1;
+    if (position >= real_t(0) && position < real_t(n_buckets)) {
+      bucket = static_cast<index_t>(position);
+      slot = bucket_slots[bucket];
+    }
+    if (slot < 0) {
+      slot = n_slots;
+    }
+    if (slot != own_slot) {
+      if (own[0] > real_t(0)) {
+        for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
+          atomicAdd(&sums[own_slot * N_PHASE_SPACE_SUMS + k], own[k]);
+          own[k] = 0.0;
+        }
+      }
+      own_slot = slot;
+    }
+    own[0] += real_t(1);
+    if (slot < n_slots) {
+      const real_t x = t - (real_t(bucket) + real_t(0.5)) * t_bucket;
+      const real_t y = beam_dE[i];
+      own[1] += x;
+      own[2] += y;
+      own[3] += x * x;
+      own[4] += y * y;
+      own[5] += x * y;
+    }
+  }
+  if (own[0] > real_t(0)) {
+    for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
+      atomicAdd(&sums[own_slot * N_PHASE_SPACE_SUMS + k], own[k]);
+    }
+  }
+}
+
 // Apply pole-residue (vector fitting) model to a beam profile to generate
 // induced voltage. Mirrors the CPU/OpenMP implementation in cpp/poles.cpp but
 // is parallelized one thread per pole. The per-pole state evolution is

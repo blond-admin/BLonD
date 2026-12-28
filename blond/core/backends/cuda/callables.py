@@ -108,6 +108,10 @@ _gm_linear_interp_kick_sparse_comp = gpu_module.get_function(
 )
 _loss_box = gpu_module.get_function("loss_box")
 _histogram_sparse = gpu_module.get_function("histogram_sparse")
+_phase_space_sums = gpu_module.get_function("phase_space_sums")
+_phase_space_sums_per_bucket = gpu_module.get_function(
+    "phase_space_sums_per_bucket"
+)
 _wake_from_pole_residue = gpu_module.get_function("wake_from_pole_residue")
 _apply_sr_without_quantum_excitation = gpu_module.get_function(
     "apply_sr_without_quantum_excitation"
@@ -125,6 +129,16 @@ blocks = int(os.environ.get("GPU_BLOCKS", default_blocks))
 threads = int(os.environ.get("GPU_THREADS", default_threads))
 grid_size = (blocks, 1, 1)
 block_size = (threads, 1, 1)
+# Columns of `phase_space_sums`; must match `N_PHASE_SPACE_SUMS` in
+# kernels.cu.
+_N_PHASE_SPACE_SUMS = 6
+# `phase_space_sums` keeps that many reals per thread in shared memory
+# (48 KiB at 1024 threads), so its block is capped at what fits.
+_PHASE_SPACE_SUMS_THREADS = min(
+    threads,
+    max_shared_memory_per_block
+    // (_N_PHASE_SPACE_SUMS * np.dtype(FLOAT).itemsize),
+)
 # Bytes per bin of the shared-memory histogram counters (`block_hist` in
 # kernels.cu), which are `int` wide -- deliberately *not* `index_t`: a
 # 64-bit counter would halve the number of bins that fit in shared memory
@@ -152,6 +166,63 @@ _RF_PARAMS_BATCH_DTYPE = np.dtype(
 # reuse each other's noise a few launches apart. 63 bit: room to count up
 # within `np.uint64`.
 _quantum_excitation_seed_counter = itertools.count(secrets.randbits(63))
+
+
+def _phase_space_sums_in_window(  # noqa: PLR0913
+    dt: CupyArray,
+    dE: CupyArray,
+    t_start: float,
+    t_low: float,
+    t_high: float,
+    dt_offset: float,
+    dE_offset: float,
+) -> NumpyArray:
+    """
+    Sum over the particles with ``t_low <= dt - t_start < t_high``.
+
+    Parameters
+    ----------
+    dt
+        Macro-particle time coordinates, in [s].
+    dE
+        Macro-particle energy coordinates, in [eV].
+    t_start
+        Value subtracted from `dt` first, in [s].
+    t_low
+        Start of the window, relative to `t_start`, in [s].
+    t_high
+        End of the window, relative to `t_start`, in [s].
+    dt_offset
+        Value subtracted from ``dt - t_start``, in [s].
+    dE_offset
+        Value subtracted from `dE`, in [eV].
+
+    Returns
+    -------
+    sums
+        Host array: count, first-order and second-order sums.
+    """
+    block_sums = cp.zeros((blocks, _N_PHASE_SPACE_SUMS), dtype=FLOAT)
+    _phase_space_sums(
+        args=(
+            dt,  # beam_dt
+            dE,  # beam_dE
+            block_sums,  # block_sums
+            FLOAT(t_start),  # t_start
+            FLOAT(t_low),  # t_low
+            FLOAT(t_high),  # t_high
+            FLOAT(dt_offset),  # dt_offset
+            FLOAT(dE_offset),  # dE_offset
+            INDEX_DTYPE(len(dt)),  # n_macroparticles
+        ),
+        block=(_PHASE_SPACE_SUMS_THREADS, 1, 1),
+        grid=grid_size,
+        shared_mem=_N_PHASE_SPACE_SUMS
+        * _PHASE_SPACE_SUMS_THREADS
+        * np.dtype(FLOAT).itemsize,
+    )
+    # The only transfer: six numbers that are read on the host anyway.
+    return block_sums.sum(axis=0).get()
 
 
 class CudaSpecials(Specials):  # NOQA: D101
@@ -328,6 +399,79 @@ class CudaSpecials(Specials):  # NOQA: D101
         return _centred_dot_product_kernel(
             array_1, FLOAT(offset_1), array_2, FLOAT(offset_2)
         )
+
+    @staticmethod
+    def phase_space_sums(  # NOQA: D102
+        dt: CupyArray,
+        dE: CupyArray,
+        dt_offset: float,
+        dE_offset: float,
+    ) -> tuple[float, float, float, float, float]:
+        assert dt.device != "cpu", f"Requires Cupy array, but got {type(dt)}."
+        assert dE.device != "cpu", f"Requires Cupy array, but got {type(dE)}."
+        assert dt.dtype == FLOAT
+        assert dE.dtype == FLOAT
+        assert dt.flags.c_contiguous
+        assert dE.flags.c_contiguous
+        assert len(dt) == len(dE)
+        # Finite limits: `--use_fast_math` may assume there is no infinity.
+        limit = np.finfo(FLOAT).max
+        sums = _phase_space_sums_in_window(
+            dt, dE, 0.0, -limit, limit, dt_offset, dE_offset
+        )
+        return tuple(sums[1:].tolist())
+
+    @staticmethod
+    def phase_space_sums_per_bucket(  # NOQA: D102
+        dt: CupyArray,
+        dE: CupyArray,
+        bucket_slots: CupyArray,
+        n_slots: int,
+        t_start: float,
+        t_bucket: float,
+    ) -> NumpyArray:
+        assert dt.device != "cpu", f"Requires Cupy array, but got {type(dt)}."
+        assert dE.device != "cpu", f"Requires Cupy array, but got {type(dE)}."
+        assert dt.dtype == FLOAT
+        assert dE.dtype == FLOAT
+        assert dt.flags.c_contiguous
+        assert dE.flags.c_contiguous
+        assert len(dt) == len(dE)
+        assert bucket_slots.dtype == np.int32
+        if n_slots == 1:
+            # One bucket: all threads would add to the same few numbers.
+            # A window needs no atomics. The listed bucket is the last
+            # one of the lookup table.
+            bucket = len(bucket_slots) - 1
+            sums = np.zeros((2, _N_PHASE_SPACE_SUMS), dtype=FLOAT)
+            sums[0] = _phase_space_sums_in_window(
+                dt,
+                dE,
+                t_start,
+                bucket * t_bucket,
+                (bucket + 1) * t_bucket,
+                (bucket + 0.5) * t_bucket,
+                0.0,
+            )
+            sums[1, 0] = len(dt) - sums[0, 0]
+            return sums
+        sums = cp.zeros((n_slots + 1, _N_PHASE_SPACE_SUMS), dtype=FLOAT)
+        _phase_space_sums_per_bucket(
+            args=(
+                dt,  # beam_dt
+                dE,  # beam_dE
+                bucket_slots,  # bucket_slots
+                sums,  # sums
+                INDEX_DTYPE(len(bucket_slots)),  # n_buckets
+                INDEX_DTYPE(n_slots),  # n_slots
+                FLOAT(t_start),  # t_start
+                FLOAT(t_bucket),  # t_bucket
+                INDEX_DTYPE(len(dt)),  # n_macroparticles
+            ),
+            block=block_size,
+            grid=grid_size,
+        )
+        return sums.get()
 
     @staticmethod
     def count_flag(flags: CupyArray, flag: int) -> int:  # NOQA: D102

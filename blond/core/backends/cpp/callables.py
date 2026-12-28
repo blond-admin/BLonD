@@ -767,6 +767,68 @@ def reload_cpp_backend(  # NOQA: PLR0915
             )
 
         @staticmethod
+        def phase_space_sums(
+            dt: NumpyArray,
+            dE: NumpyArray,
+            dt_offset: float,
+            dE_offset: float,
+        ) -> tuple[float, float, float, float, float]:
+            assert _is_valid((dt, floattype), (dE, floattype))
+            assert len(dt) == len(dE)
+
+            sums = np.zeros(5, dtype=floattype)
+            _LIBBLOND.phase_space_sums(
+                _get_pointer(dt),
+                _get_pointer(dE),
+                c_real(floattype(dt_offset), floattype),
+                c_real(floattype(dE_offset), floattype),
+                _get_beam_len(dt),
+                _get_pointer(sums),
+            )
+            return tuple(sums.tolist())
+
+        @staticmethod
+        def phase_space_sums_per_bucket(
+            dt: NumpyArray,
+            dE: NumpyArray,
+            bucket_slots: NumpyArray,
+            n_slots: int,
+            t_start: float,
+            t_bucket: float,
+        ) -> NumpyArray:
+            assert _is_valid(
+                (dt, floattype), (dE, floattype), (bucket_slots, np.int32)
+            )
+            assert len(dt) == len(dE)
+
+            sums = np.zeros((n_slots + 1, 6), dtype=floattype)
+            if n_slots == 1:
+                # The listed bucket is the last one of the lookup table.
+                _LIBBLOND.phase_space_sums_one_bucket(
+                    _get_pointer(dt),
+                    _get_pointer(dE),
+                    c_index_t(len(bucket_slots) - 1),
+                    c_real(floattype(t_start), floattype),
+                    c_real(floattype(t_bucket), floattype),
+                    _get_beam_len(dt),
+                    _get_pointer(sums),
+                )
+                sums[1, 0] = len(dt) - sums[0, 0]
+                return sums
+            _LIBBLOND.phase_space_sums_per_bucket(
+                _get_pointer(dt),
+                _get_pointer(dE),
+                _get_pointer(bucket_slots),
+                c_index_t(len(bucket_slots)),
+                c_index_t(n_slots),
+                c_real(floattype(t_start), floattype),
+                c_real(floattype(t_bucket), floattype),
+                _get_beam_len(dt),
+                _get_pointer(sums),
+            )
+            return sums
+
+        @staticmethod
         def count_flag(flags: NumpyArray, flag: int) -> int:
             assert _is_valid((flags, np.int32))
 

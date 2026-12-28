@@ -7,7 +7,10 @@ import pytest
 
 from blond import Cupy64Bit, Numpy64Bit, backend, copy_to_cpu
 from blond.core.backends.mpi_distributed.callables import (
+    bucket_slot_table,
     global_sum_array,
+    phase_space_statistics,
+    phase_space_statistics_per_bucket,
     rms_emittance,
 )
 from blond.core.backends.mpi_distributed.distributed_array import (
@@ -205,6 +208,159 @@ class TestRmsEmittanceRounding(BLonDTestCase):
                 )
 
 
+def _reference_statistics(dt: np.ndarray, dE: np.ndarray) -> tuple:
+    """Particle count, means, RMS sizes and emittance from NumPy."""
+    return (
+        len(dt),
+        np.mean(dt),
+        np.mean(dE),
+        np.std(dt),
+        np.std(dE),
+        _two_pass_rms_emittance(dt, dE),
+    )
+
+
+def _bunch(n: int, dt_mean: float, seed: int = 7):
+    """Correlated bunch of 0.3 ns and 500 MeV RMS size, as host arrays."""
+    rng = np.random.default_rng(seed)
+    dt_centred = rng.normal(scale=0.3e-9, size=n)
+    dE = 1e7 + rng.normal(scale=4e8, size=n) + 1e18 * dt_centred
+    return dt_mean + dt_centred, dE
+
+
+def _distributed(*arrays):
+    return [
+        DistributedArray(
+            scatter_from_root(backend.array(array, dtype=backend.float))
+        )
+        for array in arrays
+    ]
+
+
+class _PhaseSpaceStatisticsCases:
+    """Shared by the MPI and non-MPI test classes below."""
+
+    def test_matches_numpy_at_any_time_offset(self):
+        """1 ns, 1 us and 1 ms from dt = 0 are equally accurate."""
+        for dt_mean in (0.0, 1e-9, 1e-6, 1e-3):
+            dt, dE = _bunch(50_000, dt_mean)
+            statistics = phase_space_statistics(*_distributed(dt, dE))
+            # dt itself is only resolved to eps * dt_mean
+            rtol = 1e-10 + 10 * np.finfo(float).eps * dt_mean / 0.3e-9
+            np.testing.assert_allclose(
+                statistics,
+                _reference_statistics(dt, dE),
+                rtol=rtol,
+                atol=1e-10 * 0.3e-9 if dt_mean == 0.0 else 0.0,
+                err_msg=f"{dt_mean=}",
+            )
+
+    def test_far_first_particle_does_not_cost_digits(self):
+        """The sums must not be taken relative to a stray particle."""
+        dt, dE = _bunch(50_000, 1e-3)
+        dt[0], dE[0] = 0.0, 1e12
+        # huge, so it dominates; compare with the same beam reordered
+        expected = _reference_statistics(dt[::-1], dE[::-1])
+        statistics = phase_space_statistics(*_distributed(dt, dE))
+        np.testing.assert_allclose(statistics, expected, rtol=1e-9)
+
+    def test_far_first_particle_with_a_tight_energy_spread(self):
+        """1e5 RMS sizes away from the bunch, which sits at 1 GeV."""
+        dt, _ = _bunch(50_000, 1e-6)
+        rng = np.random.default_rng(2)
+        dE = 1e9 + rng.normal(scale=1.0, size=dt.size)
+        dE[0] = 1e9 + 1e5
+        statistics = phase_space_statistics(*_distributed(dt, dE))
+        np.testing.assert_allclose(
+            statistics, _reference_statistics(dt, dE), rtol=1e-12
+        )
+
+    def test_per_bucket_matches_numpy(self):
+        """Statistics of each filled bucket, stray particles counted."""
+        t_start, t_bucket = 0.4e-9, 5e-9
+        buckets = [7, 0, 2, 4]  # 4 is empty, the order is kept
+        bunches = [
+            _bunch(n, t_start + (bucket + 0.5) * t_bucket, seed=bucket)
+            for bucket, n in ((7, 4_000), (0, 9_000), (2, 1))
+        ]
+        # below bucket 0, in the unlisted bucket 1, above the last bucket
+        stray_dt = t_start + t_bucket * np.array([-3.5, 1.5, 1.6, 40.0])
+        dt = np.concatenate([bunch[0] for bunch in bunches] + [stray_dt])
+        dE = np.concatenate([bunch[1] for bunch in bunches] + [np.ones(4)])
+        order = np.random.default_rng(1).permutation(dt.size)
+        table, n_slots = bucket_slot_table(buckets)
+        statistics, n_outside = phase_space_statistics_per_bucket(
+            *_distributed(dt[order], dE[order]),
+            bucket_slots=table,
+            n_slots=n_slots,
+            t_start=t_start,
+            t_bucket=t_bucket,
+        )
+        self.assertEqual(n_outside, 4)
+        np.testing.assert_array_equal(
+            statistics.n_macroparticles, [4_000, 9_000, 1, 0]
+        )
+        actual = np.array(statistics)
+        for slot, bunch in enumerate(bunches):
+            expected = np.array(_reference_statistics(*bunch))
+            np.testing.assert_allclose(
+                actual[:, slot], expected, rtol=1e-9, atol=1e-20
+            )
+        self.assertTrue(np.all(np.isnan(actual[1:, 3])))
+
+
+class TestPhaseSpaceStatisticsWithoutMPI(
+    _PhaseSpaceStatisticsCases, BLonDTestCase
+):
+    def setUp(self):
+        if is_distributed:
+            self.skipTest("Runs only without `mpirun`")
+
+    def test_empty_beam_gives_nan_without_warning(self):
+        import warnings
+
+        empty = DistributedArray(backend.zeros(0, dtype=backend.float))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            statistics = phase_space_statistics(empty, empty)
+        self.assertEqual(statistics.n_macroparticles, 0)
+        self.assertTrue(np.all(np.isnan(np.array(statistics)[1:])))
+
+    def test_single_particle_has_no_spread(self):
+        dt, dE = _distributed(np.array([1e-3]), np.array([5.0]))
+        statistics = phase_space_statistics(dt, dE)
+        self.assertEqual(tuple(statistics), (1, 1e-3, 5.0, 0.0, 0.0, 0.0))
+
+    def test_bucket_slot_table(self):
+        table, n_slots = bucket_slot_table([3, 0])
+        self.assertEqual(n_slots, 2)
+        np.testing.assert_array_equal(copy_to_cpu(table), [1, -1, -1, 0])
+        for invalid in ([], [-1], [2, 2], [0.5]):
+            with self.assertRaises(ValueError, msg=str(invalid)):
+                bucket_slot_table(invalid)
+
+
+@pytest.mark.mpi
+class TestPhaseSpaceStatisticsMPI(_PhaseSpaceStatisticsCases, BLonDTestCase):
+    def setUp(self):
+        if not_distributed:
+            self.skipTest("Runs only with `mpirun`")
+
+    def test_rank_without_particles(self):
+        """An empty rank takes part in every collective."""
+        from blond.core.backends.mpi_distributed.helpers import MPI_RANK
+
+        dt, dE = _bunch(1_000, 1e-6)
+        n_local = dt.size if MPI_RANK == 0 else 0
+        statistics = phase_space_statistics(
+            DistributedArray(backend.array(dt[:n_local])),
+            DistributedArray(backend.array(dE[:n_local])),
+        )
+        np.testing.assert_allclose(
+            statistics, _reference_statistics(dt, dE), rtol=1e-9
+        )
+
+
 def _peak_traced_bytes(function, *args) -> int:
     """Peak memory NumPy (and Python) allocates while `function` runs."""
     import tracemalloc
@@ -256,6 +412,22 @@ class TestReductionsDoNotCopyBeam(BLonDTestCase):
     def test_rms_emittance_does_not_copy_beam(self):
         for specials_mode in self._compiled_modes():
             peak = _peak_traced_bytes(rms_emittance, self.dt, self.dE)
+            self.assertLess(peak, self.no_copy_limit, msg=specials_mode)
+
+    def test_phase_space_statistics_do_not_copy_beam(self):
+        table, n_slots = bucket_slot_table([0])
+        for specials_mode in self._compiled_modes():
+            peak = _peak_traced_bytes(phase_space_statistics, self.dt, self.dE)
+            self.assertLess(peak, self.no_copy_limit, msg=specials_mode)
+            peak = _peak_traced_bytes(
+                phase_space_statistics_per_bucket,
+                self.dt,
+                self.dE,
+                table,
+                n_slots,
+                0.0,
+                2e-6,
+            )
             self.assertLess(peak, self.no_copy_limit, msg=specials_mode)
 
     def test_count_active_macroparticles_does_not_copy_flags(self):
@@ -464,10 +636,29 @@ class TestCallablesCollectives(BLonDTestCase):
         dt = rng.normal(scale=1e-9, size=100)
         dE = 1e8 * dt + rng.normal(scale=1e6, size=100)
         rms, n_collectives = self._run_on_two_ranks(rms_emittance, dt, dE)
-        # the two means, the three second moments; size known already
+        # the common offset, the five sums; size known already
         self.assertEqual(n_collectives, 2)
         expected = _two_pass_rms_emittance(dt, dE)
         self.assertAlmostEqual(rms, expected, delta=1e-12 * expected)
+
+    def test_per_bucket_statistics_in_one_collective(self):
+        dt, dE = _bunch(100, 2.5e-9)
+        table, n_slots = bucket_slot_table([0])
+
+        def per_bucket(dt, dE):
+            return phase_space_statistics_per_bucket(
+                dt, dE, table, n_slots, 0.0, 5e-9
+            )
+
+        (statistics, n_outside), n_collectives = self._run_on_two_ranks(
+            per_bucket, dt, dE
+        )
+        self.assertEqual(n_collectives, 1)
+        self.assertEqual(n_outside, 0)
+        self.assertEqual(statistics.n_macroparticles[0], 200)
+        np.testing.assert_allclose(
+            statistics.rms_emittance[0], _two_pass_rms_emittance(dt, dE)
+        )
 
     def test_count_active_macroparticles_in_one_collective(self):
         from blond.core.backends.flags import BeamFlags

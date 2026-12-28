@@ -17,9 +17,15 @@ from __future__ import annotations
 import warnings
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 from numpy.typing import NDArray as NumpyArray
 
 from blond.core.backends.backend import backend
+from blond.core.backends.mpi_distributed.callables import (
+    bucket_slot_table,
+    phase_space_statistics,
+    phase_space_statistics_per_bucket,
+)
 from blond.core.base import BeamObservationElement, DynamicParameter
 from blond.core.beam.base import BeamBaseClass
 from blond.core.beam.beams import ProbeBeam
@@ -30,7 +36,15 @@ from blond.handle_results.observables import ObservablesBaseClass
 from blond.physics.impedances.base import WakeField
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Sequence
+
+    from cupy.typing import NDArray as CupyArray  # type: ignore
+
+    from blond.core.backends.mpi_distributed.callables import (
+        PhaseSpaceStatistics,
+    )
     from blond.core.simulation.simulation import Simulation
+    from blond.physics.rf_station import RFStationBaseClass
 
 
 class BeamObservationInRingElement(
@@ -240,6 +254,22 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
         instances of one beam can be interleaved into one within-turn
         trace.  Bookkeeping only: it does not change *when* the element
         fires.
+    filled_buckets
+        Numbers of the RF buckets that hold a bunch, counted from 0.
+        The means, RMS sizes, emittance and particle count are then
+        recorded per listed bucket, with shape
+        ``(n_observations, len(filled_buckets))``, and the particles
+        elsewhere are counted in :attr:`n_outside_buckets`.  By default
+        the statistics are those of the whole beam.
+    rf_station
+        RF station whose main harmonic defines the buckets.  Required
+        with `filled_buckets`.  Its present frequency and phase are
+        used, so the buckets follow the RF along a ramp.
+    bucket_start_phase
+        Main-harmonic phase ``omega_rf * dt + phi_rf`` at which bucket 0
+        starts, in [rad].  Each bucket is one RF period long, so with
+        the default 0 a bunch at phase ``pi`` is centred in bucket 0;
+        ``-pi`` centres a bunch at phase 0.
 
     Notes
     -----
@@ -253,6 +283,14 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
     synchrotron oscillation that once-per-turn sampling aliases.
     """
 
+    # Options that may stay `None`
+    _NOT_A_RECORDER = ObservablesBaseClass._NOT_A_RECORDER | {
+        "_beam_id_filter",
+        "_filled_buckets",
+        "_rf_station",
+        "_bucket_slots",
+    }
+
     def __init__(  # noqa: PLR0913 - the placement bookkeeping is optional
         self,
         each_turn_i: int,
@@ -263,8 +301,19 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
         name: str | None = None,
         label: str | None = None,
         turn_fraction: float = 0.0,
+        filled_buckets: Sequence[int] | None = None,
+        rf_station: RFStationBaseClass | None = None,
+        bucket_start_phase: float = 0.0,
     ):
         super().__init__(folder=folder, section_index=section_index, name=name)
+        if (filled_buckets is None) != (rf_station is None):
+            raise ValueError(
+                "`filled_buckets` and `rf_station` must be given together."
+            )
+        self._filled_buckets = filled_buckets
+        self._rf_station = rf_station
+        self._bucket_start_phase = float(bucket_start_phase)
+        self._bucket_slots: NumpyArray | CupyArray | None = None
         self.each_turn_i = each_turn_i
         self.label = self.name if label is None else str(label)
         self.turn_fraction = float(turn_fraction)
@@ -282,6 +331,8 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
         self._mean_dt: DenseArrayRecorder | None = None
         self._mean_dE: DenseArrayRecorder | None = None
         self._rms_emittance: DenseArrayRecorder | None = None
+        self._n_macroparticles: DenseArrayRecorder | None = None
+        self._n_outside_buckets: DenseArrayRecorder | None = None
 
     def on_run_simulation(
         self,
@@ -314,6 +365,12 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
 
         n_entries = count * self._calc_n_entries(n_turns)
         shape = n_entries
+        statistics_shape: int | tuple[int, int] = n_entries
+        if self._filled_buckets is not None:
+            self._bucket_slots, n_slots = bucket_slot_table(
+                self._filled_buckets
+            )
+            statistics_shape = (n_entries, n_slots)
 
         self._turn_counter = simulation.turn_counter
         self._turns = DenseArrayRecorder(
@@ -330,22 +387,30 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
         )
         self._mean_dt = DenseArrayRecorder(
             f"{self.common_filepath}_mean_dt",
-            shape,
+            statistics_shape,
         )
         self._mean_dE = DenseArrayRecorder(
             f"{self.common_filepath}_mean_dE",
-            shape,
+            statistics_shape,
         )
         self._sigma_dt = DenseArrayRecorder(
             f"{self.common_filepath}_sigma_dt",
-            shape,
+            statistics_shape,
         )
         self._sigma_dE = DenseArrayRecorder(
             f"{self.common_filepath}_sigma_dE",
-            shape,
+            statistics_shape,
         )
         self._rms_emittance = DenseArrayRecorder(
             f"{self.common_filepath}_emittance_stat",
+            statistics_shape,
+        )
+        self._n_macroparticles = DenseArrayRecorder(
+            f"{self.common_filepath}_n_macroparticles",
+            statistics_shape,
+        )
+        self._n_outside_buckets = DenseArrayRecorder(
+            f"{self.common_filepath}_n_outside_buckets",
             shape,
         )
 
@@ -369,22 +434,46 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
             )
             self._total_energy.write(float(beam.reference.total_energy))
             self._intensity.write(float(beam.intensity))
-            if beam._dt.global_size == 0:
-                # No particles, no statistics; the row stays aligned.
-                for recorder in (
-                    self._sigma_dt,
-                    self._sigma_dE,
-                    self._mean_dt,
-                    self._mean_dE,
-                    self._rms_emittance,
-                ):
-                    recorder.write(float("nan"))
-                return
-            self._sigma_dt.write(beam._dt.std())
-            self._sigma_dE.write(beam._dE.std())
-            self._mean_dt.write(beam._dt.mean())
-            self._mean_dE.write(beam._dE.mean())
-            self._rms_emittance.write(beam.rms_emittance)
+            # Without particles these are NaN; the row stays aligned.
+            statistics, n_outside = self._statistics_of(beam)
+            self._sigma_dt.write(statistics.sigma_dt)
+            self._sigma_dE.write(statistics.sigma_dE)
+            self._mean_dt.write(statistics.mean_dt)
+            self._mean_dE.write(statistics.mean_dE)
+            self._rms_emittance.write(statistics.rms_emittance)
+            self._n_macroparticles.write(statistics.n_macroparticles)
+            self._n_outside_buckets.write(n_outside)
+
+    def _statistics_of(
+        self, beam: BeamBaseClass
+    ) -> tuple[PhaseSpaceStatistics, int]:
+        """
+        Calculate the statistics of the beam, or of its filled buckets.
+
+        Parameters
+        ----------
+        beam
+            Beam class to interact with this element.
+
+        Returns
+        -------
+        statistics
+            Statistics of the whole beam or of each filled bucket.
+        n_outside
+            Number of particles outside the filled buckets.
+        """
+        if self._filled_buckets is None:
+            return phase_space_statistics(dt=beam._dt, dE=beam._dE), 0
+        omega_rf = float(self._rf_station.get_main_harmonic_omega_rf())
+        phi_rf = float(self._rf_station.get_main_harmonic_phi_rf())
+        return phase_space_statistics_per_bucket(
+            dt=beam._dt,
+            dE=beam._dE,
+            bucket_slots=self._bucket_slots,
+            n_slots=len(self._filled_buckets),
+            t_start=(self._bucket_start_phase - phi_rf) / omega_rf,
+            t_bucket=2 * np.pi / omega_rf,
+        )
 
     @property  # as readonly attributes
     def turns(self):
@@ -493,6 +582,30 @@ class BunchObservationMetaParams(BeamObservationElement, ObservablesBaseClass):
             Root-Mean-Square emittance.
         """
         return self._rms_emittance.get_valid_entries()
+
+    @property  # as readonly attributes
+    def n_macroparticles(self):
+        """
+        Number of macro-particles the statistics are taken over.
+
+        Returns
+        -------
+        n_macroparticles
+            Particle count of the whole beam or of each filled bucket.
+        """
+        return self._n_macroparticles.get_valid_entries()
+
+    @property  # as readonly attributes
+    def n_outside_buckets(self):
+        """
+        Number of macro-particles outside the filled buckets.
+
+        Returns
+        -------
+        n_outside_buckets
+            Particle count per sample; 0 without `filled_buckets`.
+        """
+        return self._n_outside_buckets.get_valid_entries()
 
 
 class InducedVoltageObservationCR(

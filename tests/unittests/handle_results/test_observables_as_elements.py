@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -9,6 +11,7 @@ from blond import (
     Simulation,
     StaticProfile,
     WakeField,
+    backend,
 )
 from blond.core.backends.mpi_distributed.distributed_array import (
     DistributedArray,
@@ -29,6 +32,7 @@ from blond.handle_results.observables_as_elements import (
 from blond.physics.impedances.solvers import (
     SingleTurnResonatorConvolutionSolver,
 )
+from blond.physics.rf_station import SingleHarmonicRFStation
 from blond.testing.backend_testing import BLonDTestCase
 
 simulation = Mock(Simulation)
@@ -266,45 +270,117 @@ class TestBunchObservationMetaParams(BLonDTestCase):
 
 class TestBunchObservationMetaParamsStatistics(BLonDTestCase):
     """
-    The recorded statistics are the beam's own.
+    The recorded statistics are those of the particles.
 
-    Means and RMS sizes come from the beam's coordinate arrays and the
-    emittance from the beam, so they carry the precision of those
-    reductions and need no kernel of their own.
+    Of the whole beam, or of each filled bucket when a list is given.
     """
 
-    def test_records_the_statistics_of_the_beam(self):
+    def _observation(self, **kwargs) -> BunchObservationMetaParams:
         observation = BunchObservationMetaParams(
             each_turn_i=1,
             folder=callers_relative_path("results/", stacklevel=1),
+            **kwargs,
         )
-        observation.common_filepath = "test"
-        simulation.ring.elements = Mock(BeamPhysicsRelevantElements)
-        simulation.ring.elements.elements = [observation]
+        observation.common_filepath = callers_relative_path(
+            "results/test_statistics", stacklevel=1
+        )
         observation.on_run_simulation(
-            simulation=simulation, beam=beam, n_turns=1
+            simulation=_simulation_with([observation]), beam=beam, n_turns=2
         )
+        return observation
 
+    def _beam_of(self, dt: np.ndarray, dE: np.ndarray):
         passing = Mock(BeamBaseClass)
         passing.reference = Mock(ReferenceCoordinates)
         passing.reference.total_energy = 11.0
         passing.reference.time = 0.0
         passing.intensity = 2.0e12
-        passing._dt = Mock(DistributedArray, global_size=4)
-        passing._dt.mean.return_value = 1.0
-        passing._dt.std.return_value = 2.0
-        passing._dE = Mock(DistributedArray, global_size=4)
-        passing._dE.mean.return_value = 3.0
-        passing._dE.std.return_value = 4.0
-        passing.rms_emittance = 5.0
+        passing._dt = DistributedArray(backend.array(dt, dtype=backend.float))
+        passing._dE = DistributedArray(backend.array(dE, dtype=backend.float))
+        return passing
 
-        observation.track(passing)
+    def _rf_station(self, omega_rf: float, phi_rf: float):
+        rf_station = Mock(SingleHarmonicRFStation)
+        rf_station.get_main_harmonic_omega_rf.return_value = omega_rf
+        rf_station.get_main_harmonic_phi_rf.return_value = phi_rf
+        return rf_station
 
-        self.assertEqual(observation.mean_dt[0], 1.0)
-        self.assertEqual(observation.sigma_dt[0], 2.0)
-        self.assertEqual(observation.mean_dE[0], 3.0)
-        self.assertEqual(observation.sigma_dE[0], 4.0)
-        self.assertEqual(observation.rms_emittance[0], 5.0)
+    def test_records_the_statistics_of_the_beam(self):
+        rng = np.random.default_rng(1)
+        dt = 1e-6 + rng.normal(scale=1e-9, size=1000)
+        dE = rng.normal(scale=1e6, size=1000)
+        observation = self._observation()
+        observation.track(self._beam_of(dt, dE))
+
+        np.testing.assert_allclose(observation.mean_dt, [dt.mean()])
+        np.testing.assert_allclose(observation.sigma_dt, [dt.std()])
+        np.testing.assert_allclose(observation.mean_dE, [dE.mean()])
+        np.testing.assert_allclose(observation.sigma_dE, [dE.std()])
+        emittance = np.sqrt(np.linalg.det(np.cov(dt, dE, bias=True)))
+        np.testing.assert_allclose(observation.rms_emittance, [emittance])
+        np.testing.assert_array_equal(observation.n_macroparticles, [1000])
+        np.testing.assert_array_equal(observation.n_outside_buckets, [0])
+
+    def test_filled_buckets_follow_the_rf(self):
+        """One column per bucket, also after the RF period has changed."""
+        phi_rf, start_phase = 0.4, -np.pi
+        rf_station = self._rf_station(omega_rf=1.0, phi_rf=phi_rf)
+        observation = self._observation(
+            filled_buckets=[5, 1],
+            rf_station=rf_station,
+            bucket_start_phase=start_phase,
+        )
+        rng = np.random.default_rng(1)
+        for turn, t_rf in enumerate((5e-9, 4.5e-9)):
+            omega_rf = 2 * np.pi / t_rf
+            rf_station.get_main_harmonic_omega_rf.return_value = omega_rf
+            t_start = (start_phase - phi_rf) / omega_rf
+            bunches = [
+                t_start + (bucket + rng.uniform(0.01, 0.99, size=n)) * t_rf
+                for bucket, n in ((5, 300), (1, 200), (3, 7))
+            ]
+            dt = np.concatenate(bunches)
+            observation.track(
+                self._beam_of(dt, rng.normal(scale=1e6, size=dt.size))
+            )
+            self.assertEqual(observation.mean_dt.shape, (turn + 1, 2))
+            np.testing.assert_allclose(
+                observation.mean_dt[turn], [b.mean() for b in bunches[:2]]
+            )
+            np.testing.assert_allclose(
+                observation.sigma_dt[turn], [b.std() for b in bunches[:2]]
+            )
+            np.testing.assert_array_equal(
+                observation.n_macroparticles[turn], [300, 200]
+            )
+            self.assertEqual(observation.n_outside_buckets[turn], 7)
+
+    def test_filled_buckets_of_an_empty_beam(self):
+        observation = self._observation(
+            filled_buckets=[0, 1], rf_station=self._rf_station(1e9, 0.0)
+        )
+        observation.track(self._beam_of(np.zeros(0), np.zeros(0)))
+        self.assertTrue(np.all(np.isnan(observation.rms_emittance)))
+        self.assertEqual(observation.rms_emittance.shape, (1, 2))
+        np.testing.assert_array_equal(observation.n_macroparticles, [[0, 0]])
+
+    def test_filled_buckets_need_an_rf_station(self):
+        with self.assertRaises(ValueError):
+            BunchObservationMetaParams(each_turn_i=1, filled_buckets=[0])
+        with self.assertRaises(ValueError):
+            BunchObservationMetaParams(
+                each_turn_i=1, rf_station=self._rf_station(1e9, 0.0)
+            )
+
+    def test_can_be_saved_without_a_beam_filter(self):
+        """`to_disk` must not take an unset option for a missing recorder."""
+        observation = self._observation()
+        observation.track(self._beam_of(np.arange(4.0), np.arange(4.0)))
+        with tempfile.TemporaryDirectory() as folder:
+            observation.rename(os.path.join(folder, "statistics"))
+            observation.to_disk()
+            observation.from_disk()
+        np.testing.assert_allclose(observation.mean_dt, [1.5])
 
     def test_an_empty_beam_records_nan_statistics(self):
         """A beam without particles writes NaN, not a ZeroDivisionError.

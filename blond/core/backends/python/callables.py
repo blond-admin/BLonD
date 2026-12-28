@@ -334,6 +334,109 @@ class PythonSpecials(Specials):
         return np.dot(array_1 - offset_1, array_2 - offset_2)
 
     @staticmethod
+    def phase_space_sums(
+        dt: NumpyArray,
+        dE: NumpyArray,
+        dt_offset: float,
+        dE_offset: float,
+    ) -> tuple[float, float, float, float, float]:
+        """
+        Return the first- and second-order phase-space sums in one pass.
+
+        With ``x = dt - dt_offset`` and ``y = dE - dE_offset``. Every
+        mean, RMS size and the RMS emittance follow from these five
+        sums. They keep all digits only if the offsets lie within a few
+        RMS sizes of the means, which
+        :func:`~blond.core.backends.mpi_distributed.callables.phase_space_statistics`
+        takes care of.
+
+        Parameters
+        ----------
+        dt
+            Macro-particle time coordinates, in [s].
+        dE
+            Macro-particle energy coordinates, in [eV].
+        dt_offset
+            Value subtracted from each element of `dt`, in [s].
+        dE_offset
+            Value subtracted from each element of `dE`, in [eV].
+
+        Returns
+        -------
+        phase_space_sums
+            ``(sum(x), sum(y), sum(x**2), sum(y**2), sum(x * y))``.
+        """
+        x = dt - dt_offset
+        y = dE - dE_offset
+        return (
+            float(np.sum(x)),
+            float(np.sum(y)),
+            float(np.dot(x, x)),
+            float(np.dot(y, y)),
+            float(np.dot(x, y)),
+        )
+
+    @staticmethod
+    def phase_space_sums_per_bucket(
+        dt: NumpyArray,
+        dE: NumpyArray,
+        bucket_slots: NumpyArray,
+        n_slots: int,
+        t_start: float,
+        t_bucket: float,
+    ) -> NumpyArray:
+        """
+        Return the phase-space sums of each listed bucket in one pass.
+
+        Bucket ``k`` holds the particles with ``k <= (dt - t_start) /
+        t_bucket < k + 1``. The time coordinate is taken relative to
+        the centre of its bucket, ``x = dt - t_start - (k + 0.5) *
+        t_bucket``.
+
+        Parameters
+        ----------
+        dt
+            Macro-particle time coordinates, in [s].
+        dE
+            Macro-particle energy coordinates, in [eV].
+        bucket_slots
+            Row of the result for each bucket (int32), -1 for a bucket
+            that is not listed.
+        n_slots
+            Number of listed buckets.
+        t_start
+            Start of bucket 0, in [s].
+        t_bucket
+            Length of a bucket, in [s].
+
+        Returns
+        -------
+        phase_space_sums_per_bucket
+            Host array of shape ``(n_slots + 1, 6)``. The columns are
+            the number of particles, ``sum(x)``, ``sum(dE)``,
+            ``sum(x**2)``, ``sum(dE**2)`` and ``sum(x * dE)``. The last
+            row only counts the particles outside the listed buckets.
+        """
+        sums = np.zeros((n_slots + 1, 6))
+        bucket = np.floor((dt - t_start) * (1.0 / t_bucket))
+        for number, slot in enumerate(bucket_slots):
+            if slot < 0:
+                continue
+            inside = bucket == number
+            x = (dt[inside] - t_start) - (number + 0.5) * t_bucket
+            y = dE[inside]
+            sums[slot] = (
+                len(x),
+                np.sum(x),
+                np.sum(y),
+                np.dot(x, x),
+                np.dot(y, y),
+                np.dot(x, y),
+            )
+        sums[n_slots, 0] = len(dt) - np.sum(sums[:n_slots, 0])
+        return sums
+
+    @staticmethod
     def count_flag(flags: NumpyArray, flag: int) -> int:
         """
         Return the number of entries in `flags` that equal `flag`.

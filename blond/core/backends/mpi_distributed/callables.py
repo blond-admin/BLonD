@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -19,9 +19,11 @@ from blond.core.backends.mpi_distributed.helpers import (
     mpi_cuda_aware,
     mpi_is_distributed,
 )
-from blond.generals.cupy_.no_cupy_import import is_cupy_array
+from blond.generals.cupy_.no_cupy_import import copy_to_cpu, is_cupy_array
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Sequence
+
     from cupy.typing import NDArray as CupyArray  # type: ignore
     from numpy.typing import NDArray as NumpyArray
 
@@ -132,6 +134,230 @@ def global_sum_array(
     return local_array
 
 
+class PhaseSpaceStatistics(NamedTuple):
+    """
+    First- and second-order statistics of a beam or of its buckets.
+
+    Each field is a number for a whole beam, and an array with one entry
+    per listed bucket from :func:`phase_space_statistics_per_bucket`.
+    Without particles every field but `n_macroparticles` is NaN.
+    """
+
+    n_macroparticles: int | NumpyArray
+    """Number of macro-particles, over all processes."""
+    mean_dt: float | NumpyArray
+    """Mean of ``dt``, in [s]."""
+    mean_dE: float | NumpyArray
+    """Mean of ``dE``, in [eV]."""
+    sigma_dt: float | NumpyArray
+    """RMS size of ``dt``, in [s]."""
+    sigma_dE: float | NumpyArray
+    """RMS size of ``dE``, in [eV]."""
+    rms_emittance: float | NumpyArray
+    """RMS emittance, in [s eV]."""
+
+
+def _statistics_from_sums(
+    n: NumpyArray,
+    sums: NumpyArray,
+    dt_offset: float | NumpyArray,
+    dE_offset: float,
+) -> tuple[NumpyArray, ...]:
+    """
+    Turn phase-space sums into means, RMS sizes and emittance.
+
+    Parameters
+    ----------
+    n
+        Number of particles, one entry per row.
+    sums
+        One row per beam or bucket: the sums of ``x``, ``y``, ``x**2``,
+        ``y**2`` and ``x * y`` for ``x = dt - dt_offset`` and
+        ``y = dE - dE_offset``.
+    dt_offset
+        Offset of ``dt`` the sums were taken with, in [s].
+    dE_offset
+        Offset of ``dE`` the sums were taken with, in [eV].
+
+    Returns
+    -------
+    statistics
+        ``(mean_dt, mean_dE, sigma_dt, sigma_dE, rms_emittance)``, NaN
+        in rows without particles.
+    """
+    # 1/0 = inf and inf * 0 = NaN: no particles, no statistics
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x, y, xx, yy, xy = (sums * (1.0 / n)[:, None]).T
+        # Rounding can push these slightly below 0, e.g. the determinant
+        # of a zero-emittance beam. `np.maximum` keeps NaN.
+        variance_dt = np.maximum(xx - x**2, 0.0)
+        variance_dE = np.maximum(yy - y**2, 0.0)
+        determinant = variance_dt * variance_dE - (xy - x * y) ** 2
+        return (
+            dt_offset + x,
+            dE_offset + y,
+            np.sqrt(variance_dt),
+            np.sqrt(variance_dE),
+            np.sqrt(np.maximum(determinant, 0.0)),
+        )
+
+
+def phase_space_statistics(
+    dt: DistributedArray, dE: DistributedArray
+) -> PhaseSpaceStatistics:
+    """
+    Calculate means, RMS sizes and emittance of a beam together.
+
+    Parameters
+    ----------
+    dt
+        The beam time coordinates, in [s].
+    dE
+        The beam energy coordinates, in [eV].
+
+    Returns
+    -------
+    statistics
+        The statistics of all particles on all processes.
+
+    Notes
+    -----
+    ``mean(x**2) - mean(x)**2`` cancels catastrophically when the bunch
+    is far from ``x = 0`` compared to its size. The sums are therefore
+    taken relative to the first particle of the beam (the average of the
+    first ones, with several processes). If that one turns out to be a
+    stray, more than 10 RMS sizes from the mean, a second pass takes
+    them relative to the mean.
+    """
+    n = dt.global_size
+    if n == 0:
+        return PhaseSpaceStatistics(0, *(float("nan"),) * 5)
+    dt_local, dE_local = dt.array_local, dE.array_local
+    if len(dt_local) > 0:
+        first = (float(dt_local[0]), float(dE_local[0]), 1.0)
+    else:  # another process has particles
+        first = (0.0, 0.0, 0.0)
+    dt_offset, dE_offset, n_first = global_reduce(*first)
+    dt_offset, dE_offset = dt_offset / n_first, dE_offset / n_first
+
+    for _ in range(2):
+        sums = global_reduce(
+            *backend.specials.phase_space_sums(
+                dt_local, dE_local, dt_offset, dE_offset
+            )
+        )
+        statistics = _statistics_from_sums(
+            np.array([float(n)]), sums[None, :], dt_offset, dE_offset
+        )
+        mean_dt, mean_dE, sigma_dt, sigma_dE, emittance = (
+            float(value[0]) for value in statistics
+        )
+        if (
+            abs(mean_dt - dt_offset) <= 10 * sigma_dt
+            and abs(mean_dE - dE_offset) <= 10 * sigma_dE
+        ):
+            break
+        dt_offset, dE_offset = mean_dt, mean_dE
+    return PhaseSpaceStatistics(
+        n, mean_dt, mean_dE, sigma_dt, sigma_dE, emittance
+    )
+
+
+def bucket_slot_table(
+    filled_buckets: Sequence[int],
+) -> tuple[NumpyArray | CupyArray, int]:
+    """
+    Prepare the bucket lookup of :func:`phase_space_statistics_per_bucket`.
+
+    Parameters
+    ----------
+    filled_buckets
+        The bucket numbers to take statistics of, counted from 0,
+        without repetition.
+
+    Returns
+    -------
+    bucket_slots
+        For each bucket up to the last filled one its position in
+        `filled_buckets`, or -1; on the device of the active backend.
+    n_slots
+        Number of filled buckets.
+    """
+    buckets = np.asarray(filled_buckets)
+    if buckets.ndim != 1 or buckets.size == 0:
+        raise ValueError("`filled_buckets` must list at least one bucket.")
+    if not np.issubdtype(buckets.dtype, np.integer) or np.min(buckets) < 0:
+        raise ValueError("`filled_buckets` must be integers >= 0.")
+    if np.unique(buckets).size != buckets.size:
+        raise ValueError("`filled_buckets` must not repeat a bucket.")
+    slots = np.full(int(np.max(buckets)) + 1, -1, dtype=np.int32)
+    slots[buckets] = np.arange(buckets.size, dtype=np.int32)
+    return backend.array(slots, dtype=np.int32), int(buckets.size)
+
+
+def phase_space_statistics_per_bucket(  # noqa: PLR0913
+    dt: DistributedArray,
+    dE: DistributedArray,
+    bucket_slots: NumpyArray | CupyArray,
+    n_slots: int,
+    t_start: float,
+    t_bucket: float,
+) -> tuple[PhaseSpaceStatistics, int]:
+    """
+    Calculate the statistics of each filled bucket in one pass.
+
+    Parameters
+    ----------
+    dt
+        The beam time coordinates, in [s].
+    dE
+        The beam energy coordinates, in [eV].
+    bucket_slots
+        Lookup table of the filled buckets, see :func:`bucket_slot_table`.
+    n_slots
+        Number of filled buckets.
+    t_start
+        Start of bucket 0, in [s].
+    t_bucket
+        Length of a bucket, in [s].
+
+    Returns
+    -------
+    statistics
+        Arrays with one entry per filled bucket, in the order the
+        buckets were listed in.
+    n_outside
+        Number of particles outside the filled buckets.
+
+    Notes
+    -----
+    ``dt`` is taken relative to the centre of the bucket, ``dE`` as it
+    is: ``sigma_dE`` loses digits if the mean of ``dE`` in a bucket
+    exceeds its spread by many orders of magnitude.
+    """
+    sums = global_sum_array(
+        backend.specials.phase_space_sums_per_bucket(
+            dt.array_local,
+            dE.array_local,
+            bucket_slots,
+            n_slots,
+            t_start,
+            t_bucket,
+        )
+    )
+    slots = copy_to_cpu(bucket_slots)
+    centres = np.empty(n_slots)
+    centres[slots[slots >= 0]] = np.flatnonzero(slots >= 0) + 0.5
+    n = sums[:n_slots, 0]
+    statistics = _statistics_from_sums(
+        n, sums[:n_slots, 1:], t_start + centres * t_bucket, 0.0
+    )
+    return (
+        PhaseSpaceStatistics(n.astype(np.int64), *statistics),
+        int(sums[n_slots, 0]),
+    )
+
+
 def rms_emittance(dt: DistributedArray, dE: DistributedArray) -> float:
     """
     Calculate the Root-Mean-Square emittance of the beam.
@@ -148,31 +374,7 @@ def rms_emittance(dt: DistributedArray, dE: DistributedArray) -> float:
     rms_emittance
         The Root-Mean-Square emittance in [s eV] of the beam.
     """
-    n = dt.global_size
-    sum_dt = backend.specials.sum_1d_array(dt.array_local)
-    sum_dE = backend.specials.sum_1d_array(dE.array_local)
-    dt_mean, dE_mean = global_reduce(float(sum_dt), float(sum_dE)) / n
-
-    # Centre on the global mean before taking second moments. The
-    # one-pass form sum(x**2)/n - mean**2 cancels catastrophically when
-    # the spread is small compared to the mean (e.g. a bunch far from
-    # dt = 0) and can even turn negative. The kernel centres per
-    # element, so the beam-sized coordinates are never copied.
-    dt_local, dE_local = dt.array_local, dE.array_local
-    centred_dot = backend.specials.centred_dot_product_1d_array
-    sigma_dt_squared, sigma_dE_squared, sigma_dE_dt = (
-        global_reduce(
-            float(centred_dot(dt_local, dt_mean, dt_local, dt_mean)),
-            float(centred_dot(dE_local, dE_mean, dE_local, dE_mean)),
-            float(centred_dot(dt_local, dt_mean, dE_local, dE_mean)),
-        )
-        / n
-    )
-
-    # The determinant is >= 0 in exact arithmetic (Cauchy-Schwarz), but
-    # rounding can push it slightly negative for a zero-emittance beam.
-    determinant = sigma_dt_squared * sigma_dE_squared - sigma_dE_dt**2
-    return float(np.sqrt(max(determinant, 0.0)))
+    return float(phase_space_statistics(dt=dt, dE=dE).rms_emittance)
 
 
 def count_active_macroparticles(flags: DistributedArray) -> int:
