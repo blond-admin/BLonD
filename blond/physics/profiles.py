@@ -345,35 +345,18 @@ class ProfileBaseClass(BeamPhysicsRelevant):
         """
         Check the profile window is not longer than a given time span.
 
-        The single span guard for every consumer that has to place the
-        profile window inside a time span it does not control. In each
-        case `span` is the same physical quantity: the interval between
-        two consecutive passages of the consuming element -- the section
-        transit time for a per-section element, which is the full
-        revolution period when the element is passed once per turn.
-
-        A longer window destroys charge, by one of two mechanisms:
-
-        * A consumer that *re-bins* the window onto a fixed grid covering
-          `span` (the cavity feedback's coarse grid) folds two parts of
-          the beam more than `span` apart onto the same cell, and the
-          charge of one silently replaces the other -- reproduced at
-          exactly 50 % loss.
-        * A consumer that *stores* the profile per passage
-          (`MultiPassResonatorSolver`) shifts its past deposits forward
-          each time. A window longer than the passage interval overlaps
-          the same beam's previous deposit, so over the overlap the same
-          charge is summed twice into the induced voltage. Its `span` is
-          therefore the interval between two passages of one and the same
-          beam, not the gap between consecutive deposits: interleaved
-          deposits of two counter-rotating beams carry different charge
-          and legitimately overlap, and a first deposit has nothing to
-          overlap at all, so that consumer skips the check there.
+        The span guard for a consumer that has to place the profile
+        window inside a time span it does not control, such as the cavity
+        feedback, which re-bins the window onto a coarse grid covering
+        the drift to the next RF station. A longer window folds two parts
+        of the beam more than `span` apart onto the same cell, and the
+        charge of one silently replaces the other -- reproduced at
+        exactly 50 % loss.
 
         Physically a bunch -- or bunch train -- longer than the distance
         to the next RF station cannot be represented there at all, since
         it would be upstream and downstream of the station at the same
-        time. Both mechanisms lose charge outright, so both raise.
+        time.
 
         Parameters
         ----------
@@ -391,14 +374,7 @@ class ProfileBaseClass(BeamPhysicsRelevant):
             is treated as no passage at all. Defaults to one histogram
             bin (`hist_step`), so a window built to match `span` exactly
             -- e.g. the full-turn profile a multi-turn wake requires --
-            is accepted despite floating-point noise. One bin is also the
-            exact allowance the *storing* consumer needs, so the same
-            default serves both families: `profile_duration` is the
-            outer-edge span, one `hist_step` wider than the
-            first-to-last-bin-centre extent the stored deposits actually
-            carry charge over, so two consecutive deposits separated by
-            `span` first coincide in absolute time at
-            ``profile_duration == span + hist_step``.
+            is accepted despite floating-point noise.
         consumer
             Name of the calling element, quoted in the message so the
             user can tell which consumer is affected.

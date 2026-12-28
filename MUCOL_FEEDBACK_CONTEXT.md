@@ -634,13 +634,12 @@ Behaviour-preserving except where noted.
   now serves every consumer that must place the profile window inside a span
   it does not control, and in each case `span` is the same physical quantity:
   the interval between two consecutive passages of the consuming element.
-  Exactly two call sites (verified 2026-08-11): `rf_beam_current`
-  (`beam_current.py`, span = `n_points * sampling_time`, the FORWARD segment
-  only — 1/n_sections of a turn, not a full turn and **not periodic**) and
-  `MultiPassResonatorSolver._update_past_profile_times_wake_times`
-  (`solvers.py`, span = the depositing beam's own previous passage interval).
-  Both mechanisms destroy charge (re-bin fold at exactly 50 % loss;
-  past-deposit self-overlap), so both raise.
+  One call site: `rf_beam_current` (`beam_current.py`, span =
+  `n_points * sampling_time`, the FORWARD segment only -- 1/n_sections of a
+  turn, not a full turn and **not periodic**), where a longer window folds
+  charge away (exactly 50 % loss). The resonator solvers do not check the
+  window since 2026-12-28: a profile longer than a turn or a section is a
+  profile matter (maintainer decision, issue to follow).
   **Correction to an earlier note, still standing:** there was never a symbol
   named `check_profile_span_within_passage_time` — nothing of that name was
   deleted (verified again 2026-08-11 with `git log -S`: the string appears
@@ -1026,8 +1025,9 @@ keeps a beam's clock alive.
 
 ### 2.16 Two review findings answered, no code change (2026-09-01)
 
-- **`check_fits_in_span` one-bin tolerance is CORRECT**, including for
-  `MultiPassResonatorSolver` (which does use it, unconditionally). One bin is
+- **`check_fits_in_span` one-bin tolerance is CORRECT**, also for a
+  consumer that stores its deposits (`MultiPassResonatorSolver` did use it
+  then). One bin is
   exact geometry, not float slop: `profile_duration` is the OUTER-EDGE span,
   one `hist_step` wider than the first-to-last-bin-centre extent the stored
   deposits carry charge over, so two consecutive deposits separated by `span`
@@ -2479,7 +2479,8 @@ rotation with its kernel argument, which had become exactly one.
 `_write_station_readout` takes no phase; `_frame_rotations_of_cell(s)` is now
 `_generator_frame_rotation_of_cell` / `_generator_frame_rotations_of_cells`.
 
-`MultiPassResonatorSolver(retune_to_rf=True)` moved to the same history, in
+The retuning resonator solver (since 2026-12-28 `DetunedResonanceSolver` in
+`blond/experimental/muon_collider/`) moved to the same history, in
 phase and damping: `_walk_design_rf` rebuilds the segments since the last
 passage from the ring's elements and the energy programme. Before, both
 models froze the frequency, so their agreement could not show the error.
@@ -2503,7 +2504,8 @@ The effect on emittance growth is far below the seed spread on all four.
 
 **Tests.** `TestGeneratorEnergyBalanceOnAMultiSectionRamp`,
 `TestBeamVoltageMatchesLabFrameSum`,
-`TestRetunedResonanceFollowsEverySection` (`test_solvers.py`),
+`TestRetunedResonanceFollowsEverySection`
+(`test_detuned_resonance_solver.py`),
 `TestNoPhaseBetweenBeamAndGeneratorHistories`.
 
 ## 3. Open items / flagged
@@ -2597,17 +2599,18 @@ The effect on emittance growth is far below the seed spread on all four.
 - **Coincident passages in `MultiPassResonatorSolver`** (2026-08-31): with
   `allow_delta_t_zero=True` the first-tracked beam sees half the wake it
   should and the second one and a half times as much. No fix, because the case
-  has to be chosen explicitly; the docstring, a construction warning and a
-  one-shot runtime warning say the result is wrong.
+  has to be chosen explicitly. `DetunedResonanceSolver` says so in its
+  docstring, a construction warning and a one-shot runtime warning; the
+  parent class is silent.
 - **Fixed-frequency precision of `MultiPassResonatorSolver`** (2026-08-31) is
   set by the reference clock, not the solver. `DriftSimple` advances it with
   one `beta` over the whole arc; use `DriftSubstepped`. For the fundamental
-  mode use `retune_to_rf=True` instead. `retune_to_rf` and `delta_f` [Hz] are
-  independent, neither is inferred from the other. Trap:
-  `retune_to_rf=None` is silently `False`. A first source holding several
-  resonances is refused when retuning, so fixed modes go into further sources.
+  mode use the subclass `DetunedResonanceSolver` instead (it replaced
+  `retune_to_rf=True` on 2026-12-28); its `delta_f` [Hz] is a static offset
+  from the design RF. It refuses a first source holding several resonances,
+  so fixed modes go into further sources.
 - **One cavity resonance** (2026-12-22, section 2.41): both envelope parts and the
-  retuned `MultiPassResonatorSolver` follow the design RF of every ring
+  `DetunedResonanceSolver` follow the design RF of every ring
   segment plus the detuning. This replaces the 2026-09-01 decision on which
   carrier the accumulated phase refers to. Lesson kept from that one: check a
   phase on a curved ramp, because a wrong reference can look right on a
@@ -2675,7 +2678,9 @@ Outside the package: `blond/physics/rf_station.py` (the stations,
   variant), `tests/unittests/physics/test_rf_station.py`,
   `tests/unittests/physics/test_profiles.py` (span guard),
   `tests/unittests/physics/impedances/test_solvers.py` (counter-rotating
-  matrix, retuned resonance on a ramp),
+  matrix),
+  `tests/unittests/experimental/muon_collider/test_detuned_resonance_solver.py`
+  (retuned resonance on a ramp),
   `TestTwoBeamProfilePlacementCheck` in
   `tests/unittests/core/simulation/test_simulation.py`.
 
