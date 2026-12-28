@@ -31,6 +31,7 @@ from blond import (
     Simulation,
     SingleHarmonicRFStation,
     StaticProfile,
+    backend,
     mu_plus,
 )
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
@@ -225,22 +226,22 @@ class TestTotalVoltageGridResolution(BLonDTestCase):
 
     def test_no_feedback_uses_the_plain_rf_drive(self):
         """Without a feedback the uncorrected gap voltage is recorded."""
-        grid = np.linspace(0.0, 1e-9, 32)
+        grid = backend.linspace(0.0, 1e-9, 32)
         observable = self._observable(grid)
-        expected = np.linspace(1.0, 2.0, 32) * 1e6
+        expected = backend.linspace(1.0, 2.0, 32) * 1e6
 
         parent = Mock()
         parent.any_feedback_not_none = False
         parent.calc_gap_voltage_without_feedbacks = lambda g: expected
 
         got = observable._rf_gap_voltage_on_profile_grid(parent)
-        np.testing.assert_array_equal(np.asarray(got), expected)
+        np.testing.assert_array_equal(copy_to_cpu(got), copy_to_cpu(expected))
 
     def test_same_grid_uses_the_feedback_values_directly(self):
         """A shared grid needs no interpolation and emits no warning."""
-        grid = np.linspace(0.0, 1e-9, 32)
+        grid = backend.linspace(0.0, 1e-9, 32)
         observable = self._observable(grid)
-        corrected = np.linspace(3.0, 4.0, 32) * 1e6
+        corrected = backend.linspace(3.0, 4.0, 32) * 1e6
 
         parent = Mock()
         parent.any_feedback_not_none = True
@@ -254,15 +255,15 @@ class TestTotalVoltageGridResolution(BLonDTestCase):
             warnings.simplefilter("always")
             got = observable._rf_gap_voltage_on_profile_grid(parent)
 
-        np.testing.assert_array_equal(np.asarray(got), corrected)
+        np.testing.assert_array_equal(copy_to_cpu(got), copy_to_cpu(corrected))
         self.assertEqual(
             [w for w in caught if "grid" in str(w.message).lower()], []
         )
 
     def test_different_grid_interpolates_and_warns_once(self):
         """A differing grid is interpolated, and reported exactly once."""
-        wake_grid = np.linspace(0.0, 1e-9, 64)
-        feedback_grid = np.linspace(0.0, 1e-9, 32)
+        wake_grid = backend.linspace(0.0, 1e-9, 64)
+        feedback_grid = backend.linspace(0.0, 1e-9, 32)
         observable = self._observable(wake_grid)
         # a straight line, so interpolation is exact and the assertion is
         # about the GRID, not about interpolation error
@@ -281,10 +282,10 @@ class TestTotalVoltageGridResolution(BLonDTestCase):
             for _ in range(4):  # many turns: the warning is one-shot
                 got = observable._rf_gap_voltage_on_profile_grid(parent)
 
-        got = copy_to_cpu(np.asarray(got))
+        got = copy_to_cpu(got)
         self.assertEqual(len(got), len(wake_grid))
         np.testing.assert_allclose(
-            got, 1e6 + 2e6 * wake_grid / 1e-9, rtol=1e-12
+            got, 1e6 + 2e6 * copy_to_cpu(wake_grid) / 1e-9, rtol=1e-12
         )
         self.assertEqual(
             len([w for w in caught if "grid" in str(w.message).lower()]), 1
