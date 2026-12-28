@@ -37,22 +37,22 @@ the doubt; don't paper over it.
 CI actually runs. Read `CONTRIBUTING.md` first — this skill captures only the
 **non-obvious** parts and gotchas not spelled out there.
 
-**Skills in this repo** (`.agents/skills/`) — three, not two:
-- `blond-dev/` — *this* skill: developing/maintaining BLonD (install, test, backends, CI gotchas).
-- `blond-assistant/` — *using* BLonD: writing simulation input files and the public API
-  (`Ring`, RF stations, `Beam`, `MagneticCycle`, `WakeField`, …). Has a full
+**Skills in this repo** (`.agents/skills/`) - three, not two:
+- `blond-dev/` - *this* skill: developing/maintaining BLonD (install, test, backends, CI gotchas).
+- `blond-assistant/` - *using* BLonD: writing simulation input files and the public API
+  (`Ring`, RF stations, `Beam`, `MagneticCycle`, `WakeField`, ...). Has a full
   `references/api_reference.md`. Consult it when writing or debugging a simulation script
   rather than the framework itself.
-- `blond-migration/` — *porting* BLonD 2 scripts to the BLonD 3 API. Reach for it on any
-  BLonD 2 symbol (`RingAndRFTracker`, `FullRingAndRF`, `bigaussian()`, `Profile(beam, …)`,
-  `TotalInducedVoltage`, `blond.utils.bmath`, `from blond.legacy.blond2…`) or when an old
+- `blond-migration/` - *porting* BLonD 2 scripts to the BLonD 3 API. Reach for it on any
+  BLonD 2 symbol (`RingAndRFTracker`, `FullRingAndRF`, `bigaussian()`, `Profile(beam, ...)`,
+  `TotalInducedVoltage`, `blond.utils.bmath`, `from blond.legacy.blond2...`) or when an old
   script breaks with `ImportError`/`TypeError` after an upgrade. Carries
   `references/api_mapping.md` (class-by-class table), `example_pairs.md` and
   `verification.md`.
 
 `.agents/skills/` is the single source of truth for all three. The `sync-agent-docs`
 pre-commit hook mirrors the tree verbatim into `.claude/skills/` and regenerates the root
-`CLAUDE.md` / `AGENTS.md` from *this* file — so edit here, never the copies, and re-stage
+`CLAUDE.md` / `AGENTS.md` from *this* file - so edit here, never the copies, and re-stage
 what the hook rewrites.
 
 ## Install (editable, with extras)
@@ -334,6 +334,13 @@ One GitLab MR per item, each on its own branch off `blonder`
 and are enforced by `numpydoc-validation`; the HTML docs are built with Sphinx
 (`cd docs && bash create_docs.sh`). Write Parameters/Returns/Raises sections in
 NumPy format or both the hook and the doc build will reject the MR.
+
+**Documentation is ASCII only.** In docstrings, comments, `.rst` and `.md` files write
+`omega_rf`, `Ohm`, `V^2`, `->`, `...` and a plain hyphen, not Greek letters, special
+symbols, arrows, ellipsis characters or long dashes; in Sphinx pages and docstrings use
+`:math:` for formulas. Exception: names of people and places. Older text still has such
+characters: do not add new ones. When you change an entry of a list or table, convert
+the whole list or table; leave other old text alone. No hook checks this.
 
 ## Common problems
 

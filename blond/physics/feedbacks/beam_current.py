@@ -286,7 +286,7 @@ def rf_beam_current(
     # re-add a copy here: it would fire per passage against that
     # once-per-profile latch.
 
-    # Convert from dimensionless to Coulomb/Ampères
+    # Convert from dimensionless to Coulomb/Amperes
     # Take into account macro-particle charge with real-to-macro-particle ratio.
     # The direction-signed charge makes the gap current of a counter-rotating
     # beam come out with the correct sign (opposite charge x opposite direction

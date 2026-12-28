@@ -86,13 +86,13 @@ loading: do not add a `WakeField` for the same mode. Physics and validation:
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 feedback = IQCavityFeedbackCoarseGrid(
     profile,                          # StaticProfile, one per station
-    R_over_Q: float,                  # R/Q of one whole cavity [Ω], circuit convention
+    R_over_Q: float,                  # R/Q of one whole cavity [Ohm], circuit convention
     Q_L: float,                       # loaded quality factor
     generator_current_bias: complex,  # generator current per cavity [A]
     n_cavities,                       # cavities in the station (may be fractional)
     initial_voltage=30.0e6,           # antenna voltage per cavity at the start [V]
     n_rf_periods_per_coarse_grid=1,   # coarse step [RF periods]: whole number or 0.5
-    delta_omega_cavity_resonance=0.0, # detuning ω_res - ω_rf [rad/s]
+    delta_omega_cavity_resonance=0.0, # detuning omega_res - omega_rf [rad/s]
     second_order_fine_grid_solver_enable=False,  # more accurate on coarse bins
     controller=None,                  # None: constant generator_current_bias
     voltage_setpoint=None,            # per cavity [V], real > 0; None: station voltage / n_cavities
@@ -106,8 +106,8 @@ feedback = IQCavityFeedbackCoarseGrid(
 feedback.generator_power()            # klystron power per cavity [W], last passage
 ```
 
-- `R_over_Q` is `V²/(2ωU)` as in `Resonators`: half the linac value, and for the
-  whole multi-cell cavity, not per cell (nine-cell TESLA: 518 Ω).
+- `R_over_Q` is `V^2 / (2 omega U)` as in `Resonators`: half the linac value, and for the
+  whole multi-cell cavity, not per cell (nine-cell TESLA: 518 Ohm).
 - Currents, setpoint and coarse grids are per cavity; the station's `voltage` and
   `antenna_voltage_fine_grid` are the station total.
 - Bias that holds `V` per cavity without beam:
@@ -152,7 +152,7 @@ Beam phase loop of one station, run on its feedback's controller samples.
 from blond.physics.feedbacks.station_phase_loop import GainSchedule, StationPhaseLoop
 loop = StationPhaseLoop(              # keyword-only; attaches itself to the feedback
     feedback=feedback,                # carries at most one loop
-    reference_phase: float,           # target of ω_rf * mean(dt) [rad]
+    reference_phase: float,           # target of omega_rf * mean(dt) [rad]
     gain: float,                      # RF phase per phase error [1]; 0 only records
     gain_schedule=None,               # GainSchedule, replaces gain
     n_delay=1,                        # latency [controller samples]
@@ -568,6 +568,28 @@ stats_co = BunchObservationMetaParams(
 )
 ring.add_elements([..., station, stats_co, ...], reorder=False)
 ```
+
+All statistics of a sample come from one pass over the particles. With several
+bunches, list the filled buckets to get the statistics of each bunch, still in
+one pass (a loop over the bunches would cost one pass each):
+
+```python
+stats = BunchObservationMetaParams(
+    each_turn_i=1,
+    filled_buckets=[0, 10, 20],  # RF bucket numbers, counted from 0
+    rf_station=station,          # its main harmonic defines the buckets
+    bucket_start_phase=0.0,      # omega_rf * dt + phi_rf where bucket 0 starts
+)
+stats.sigma_dt           # shape (n_samples, 3), as mean_dt, rms_emittance, ...
+stats.n_macroparticles   # shape (n_samples, 3), particles per bucket
+stats.n_outside_buckets  # shape (n_samples,), particles elsewhere
+```
+
+With the default `bucket_start_phase=0` a bunch at phase `pi` is centred in
+bucket 0 (positive charge and voltage above transition); use `-np.pi` for
+bunches around phase 0 (below transition). The same numbers for a beam at hand:
+`phase_space_statistics` and `phase_space_statistics_per_bucket` in
+`blond.core.backends.mpi_distributed.callables`.
 
 ### Cavity-feedback observations
 

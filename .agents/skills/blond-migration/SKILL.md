@@ -118,7 +118,7 @@ port correct.
 
 ### 5. Report what did not come across
 
-Some BLonD 2 features have no stable BLonD 3 equivalent yet — the SPS/LHC
+Some BLonD 2 features have no stable BLonD 3 equivalent yet - the SPS/LHC
 cavity feedbacks (BLonD 3's cavity feedback is a different, IQ-envelope
 model), the monitor and plot modules, MPI, several matched-distribution
 generators. **Port everything portable, then list what was dropped, why, and
