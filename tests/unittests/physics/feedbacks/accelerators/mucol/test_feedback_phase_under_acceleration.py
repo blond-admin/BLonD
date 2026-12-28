@@ -64,6 +64,9 @@ from blond import (
 )
 from blond.core.reference_clock.reference_clock import ReferenceCoordinates
 from blond.cycles.magnetic_cycle import MagneticCyclePerTurnAllRFStations
+from blond.experimental.muon_collider.detuned_resonance_solver import (
+    DetunedResonanceSolver,
+)
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.drifts import DriftSubstepped
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
@@ -561,11 +564,11 @@ class TestFeedbackPhaseUnderAcceleration(BLonDTestCase):
 
 class TestSolverPhaseUnderAcceleration(BLonDTestCase):
     """
-    ``MultiPassResonatorSolver`` multi-turn wake phase under acceleration.
+    ``DetunedResonanceSolver`` multi-turn wake phase under acceleration.
 
     Reuses the matched-beam, just-above-transition setup of
     :class:`TestFeedbackPhaseUnderAcceleration` and asserts the retuning solver
-    (``retune_to_rf=True``) reproduces the same integrated-phase reference the
+    reproduces the same integrated-phase reference the
     feedback does -- i.e. that the solver also accumulates the carried-wake
     phase as ``integral of omega dt`` rather than re-deriving it from the
     current frequency each pass.
@@ -610,9 +613,7 @@ class TestSolverPhaseUnderAcceleration(BLonDTestCase):
             sources=(
                 Resonators(base.R_OVER_Q * base.Q_L, 1.0 / t_rf, base.Q_L),
             ),
-            solver=MultiPassResonatorSolver(
-                decay_fraction_threshold=1e-12, retune_to_rf=True
-            ),
+            solver=DetunedResonanceSolver(decay_fraction_threshold=1e-12),
             profile=profile,
         )
         rf = SingleHarmonicRFStation(
@@ -794,7 +795,7 @@ class TestFixedFrequencyWakeWithSubsteppedFrame(BLonDTestCase):
         """
         profile = self._fixed_profile()
         solver = MultiPassResonatorSolver(
-            decay_fraction_threshold=1e-12, retune_to_rf=False
+            decay_fraction_threshold=1e-12
         )  # fixed frequency, no per-pass retuning
         wakefield = WakeField(
             sources=(

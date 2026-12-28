@@ -64,6 +64,9 @@ from blond import (
     backend,
     mu_plus,
 )
+from blond.experimental.muon_collider.detuned_resonance_solver import (
+    DetunedResonanceSolver,
+)
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.beam_current import rf_beam_current
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
@@ -236,9 +239,7 @@ class TestSinglePassMultiBunch(BLonDTestCase):
             center_frequencies=self.f_res,
             quality_factors=self.Q_L,
         )
-        solver = MultiPassResonatorSolver(
-            decay_fraction_threshold=1e-12, retune_to_rf=True
-        )
+        solver = DetunedResonanceSolver(decay_fraction_threshold=1e-12)
         wakefield = WakeField(
             sources=(resonator,),
             solver=solver,
@@ -469,7 +470,7 @@ class TestMultiBunchMultiTurn(BLonDTestCase):
         fast_ramp
             If True, run the transition-adjacent fast frame-slip regime (implies
             acceleration); the convolution reference then retunes
-            with the RF (``retune_to_rf=True``, zero offset),
+            with the RF (``DetunedResonanceSolver``, zero offset),
             matching the feedback's on-resonance cavity.
 
         Returns
@@ -494,12 +495,13 @@ class TestMultiBunchMultiTurn(BLonDTestCase):
         profile.active = False  # keep the histogram static (no particles)
 
         if mode == "mtw":
-            solver_kwargs = {
-                "decay_fraction_threshold": 1e-12,
-                # Retuning solver: follows the RF frequency turn by turn,
-                # matching the feedback's always-on-resonance cavity.
-                "retune_to_rf": fast_ramp,
-            }
+            # On the fast ramp the resonance follows the RF turn by turn,
+            # matching the feedback's always-on-resonance cavity.
+            solver_class = (
+                DetunedResonanceSolver
+                if fast_ramp
+                else MultiPassResonatorSolver
+            )
             local_wf = WakeField(
                 sources=(
                     Resonators(
@@ -508,7 +510,7 @@ class TestMultiBunchMultiTurn(BLonDTestCase):
                         base.MULTITURN_Q_L,
                     ),
                 ),
-                solver=MultiPassResonatorSolver(**solver_kwargs),
+                solver=solver_class(decay_fraction_threshold=1e-12),
                 profile=profile,
             )
             rf_station = SingleHarmonicRFStation(
@@ -727,7 +729,7 @@ class TestMultiBunchMultiTurn(BLonDTestCase):
         At ~4 GeV (gamma_t ~ 31) the RF frame slips ~0.09 t_rf per turn, so the
         coarse grid is rebuilt each turn and the two populated cells shift
         relative to it. The convolution reference retunes with the RF
-        (``retune_to_rf=True``). The trailing-bunch beam loading
+        (``DetunedResonanceSolver``). The trailing-bunch beam loading
         still tracks the convolution locally to < 2 % across all
         turns.
         """

@@ -22,6 +22,9 @@ from blond.examples.scripts.EX_08_Semi_empiric_matcher import (
     bucket_fill_by_emittance_gaussian,
 )
 from blond.experimental import SemiEmpiricMatcher
+from blond.experimental.muon_collider.detuned_resonance_solver import (
+    DetunedResonanceSolver,
+)
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.handle_results.observables import IQCavityFeedbackObservation
 from blond.handle_results.observables_as_elements import (
@@ -33,7 +36,6 @@ from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.feedbacks.generator_current_controller import (
     GeneratorCurrentPIController,
 )
-from blond.physics.impedances.solvers import MultiPassResonatorSolver
 from blond.specifics.muon_collider.beam_preparation import (
     load_beam_coordinates_from_file,
 )
@@ -332,10 +334,9 @@ def setup_and_run(  # noqa: PLR0915
             WakeField(
                 sources=(local_res,),
                 # solver=SingleTurnResonatorConvolutionSolver(),
-                solver=MultiPassResonatorSolver(
+                solver=DetunedResonanceSolver(
                     decay_fraction_threshold=1e-12,
                     allow_delta_t_zero=False,
-                    retune_to_rf=True,
                     delta_f=f_det,
                 ),
                 profile=profile_list[-1],

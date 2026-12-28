@@ -23,8 +23,7 @@ Both rings are one ``DriftSimple`` + one ``SingleHarmonicRFStation`` at
 started from the identical matched bunch.  The *only* difference is how the
 beam-induced voltage is produced:
 
-* ring **A** (wake): a retuning ``MultiPassResonatorSolver``
-  (``retune_to_rf=True``) with
+* ring **A** (wake): a ``DetunedResonanceSolver`` with
   ``R_s = R_over_Q * Q_L``, ``f_r = 1 / t_rf``, ``Q = Q_L`` -- the retuning
   multi-pass resonator convolution, applied as a separate wake kick on top of
   the clean design voltage;
@@ -77,9 +76,11 @@ from blond import (
     WakeField,
     mu_plus,
 )
+from blond.experimental.muon_collider.detuned_resonance_solver import (
+    DetunedResonanceSolver,
+)
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
-from blond.physics.impedances.solvers import MultiPassResonatorSolver
 from blond.testing.backend_testing import BLonDTestCase
 
 # Package-relative import: the dirs above ``mucol`` have no __init__.py, so the
@@ -262,9 +263,7 @@ class TestWakeVsFeedbackDynamics(BLonDTestCase):
                 sources=(
                     Resonators(cls.R_OVER_Q * cls.Q_L, 1.0 / t_rf, cls.Q_L),
                 ),
-                solver=MultiPassResonatorSolver(
-                    decay_fraction_threshold=1e-12, retune_to_rf=True
-                ),
+                solver=DetunedResonanceSolver(decay_fraction_threshold=1e-12),
                 profile=profile,
             )
             rf = _InterpolatedDesignKickStation(

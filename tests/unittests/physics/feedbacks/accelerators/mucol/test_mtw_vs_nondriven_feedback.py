@@ -68,6 +68,9 @@ from blond import (
     mu_plus,
 )
 from blond.cycles.magnetic_cycle import MagneticCyclePerTurnAllRFStations
+from blond.experimental.muon_collider.detuned_resonance_solver import (
+    DetunedResonanceSolver,
+)
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.beam_current import rf_beam_current
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
@@ -178,9 +181,7 @@ class TestSinglePassInducedVoltage(BLonDTestCase):
             center_frequencies=self.f_res,
             quality_factors=self.Q_L,
         )
-        solver = MultiPassResonatorSolver(
-            decay_fraction_threshold=1e-12, retune_to_rf=True
-        )
+        solver = DetunedResonanceSolver(decay_fraction_threshold=1e-12)
         wakefield = WakeField(
             sources=(resonator,),
             solver=solver,
@@ -267,7 +268,7 @@ class TestSinglePassInducedVoltage(BLonDTestCase):
         t_ns = self.noisy_profile.hist_x * 1e9
         fig, (ax_v, ax_diff) = plt.subplots(2, 1, sharex=True, figsize=(8, 6))
         fig.suptitle("Induced voltage along the bunch")
-        ax_v.plot(t_ns, v_solver, color="C0", label="MultiPassResonatorSolver")
+        ax_v.plot(t_ns, v_solver, color="C0", label="DetunedResonanceSolver")
         ax_v.plot(
             t_ns, v_feedback, color="C1", ls="--", label="non-driven feedback"
         )
@@ -573,7 +574,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
             If True, run the transition-adjacent fast frame-slip regime
             (implies acceleration, ``FAST_N_TURNS`` turns). The convolution
             reference then uses the retuning solver
-            (``retune_to_rf=True``), the counterpart of the
+            (``DetunedResonanceSolver``), the counterpart of the
             feedback's always-on-resonance cavity.
         delta_omega_cavity_resonance
             Static cavity detuning [rad/s]. The feedback is built with
@@ -656,16 +657,15 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
                 # run (``fast_ramp`` false) gets a fixed
                 # resonator while its RF keeps slipping. Changing it moves the
                 # reference values of this module, so it is a separate task.
-                retune_to_rf = fast_ramp
-                delta_f = 0.0
-                if delta_omega_cavity_resonance != 0.0 and retune_to_rf:
-                    delta_f += delta_omega_cavity_resonance / (2 * np.pi)
-                solver_kwargs = {
-                    "decay_fraction_threshold": 1e-12,
-                    "retune_to_rf": retune_to_rf,
-                }
-                if retune_to_rf:
-                    solver_kwargs["delta_f"] = delta_f
+                if fast_ramp:
+                    solver = DetunedResonanceSolver(
+                        decay_fraction_threshold=1e-12,
+                        delta_f=delta_omega_cavity_resonance / (2 * np.pi),
+                    )
+                else:
+                    solver = MultiPassResonatorSolver(
+                        decay_fraction_threshold=1e-12
+                    )
                 local_wf = WakeField(
                     sources=(
                         Resonators(
@@ -674,7 +674,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
                             Q_L,
                         ),
                     ),
-                    solver=MultiPassResonatorSolver(**solver_kwargs),
+                    solver=solver,
                     profile=profile,
                 )
                 rf_station = SingleHarmonicRFStation(
@@ -1029,7 +1029,7 @@ class TestMultiTurnFeedbackVsConvolution(BLonDTestCase):
         slips ~0.09 t_rf per turn -- orders of magnitude more than at the
         63 GeV operating point of ``test_multiturn_with_acceleration`` --
         over 5 turns, single section. The convolution reference retunes
-        with the RF (``retune_to_rf=True``), matching the feedback's
+        with the RF (``DetunedResonanceSolver``), matching the feedback's
         always-on-resonance cavity. The carried wake agrees to ~0.1 %.
         """
         self._assert_multiturn_consistency(

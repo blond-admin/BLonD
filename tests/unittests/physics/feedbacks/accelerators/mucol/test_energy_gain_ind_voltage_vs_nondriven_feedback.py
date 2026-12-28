@@ -154,7 +154,7 @@ class TestEnergyGainMTWvsNonDrivenFeedback(BLonDTestCase):
                     ),
                 ),
                 solver=MultiPassResonatorSolver(
-                    decay_fraction_threshold=1e-12, retune_to_rf=False
+                    decay_fraction_threshold=1e-12
                 ),
                 profile=profile,
             )

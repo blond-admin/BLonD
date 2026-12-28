@@ -504,7 +504,6 @@ class TestInducedVoltageResonatorComparison(BLonDTestCase):
                         sources=(local_res,),
                         solver=MultiPassResonatorSolver(
                             decay_fraction_threshold=1e-12,
-                            retune_to_rf=False,
                         ),
                         profile=profile,
                         section_index=sec_ind,

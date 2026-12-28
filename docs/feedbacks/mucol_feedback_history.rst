@@ -73,8 +73,8 @@ carried it, and the rotation of the coarse sum into the kick frame, which
 had become exactly one. The balance closes to 3e-6 of the generator
 energy and the voltage agrees with the sum to 4.4e-6. Single-section rings
 and rings without a ramp are bit-identical across the change. The
-``MultiPassResonatorSolver`` was moved to the same history at the same
-time; before, both models shared the frozen frequency, so their agreement
+retuning resonator solver (now ``DetunedResonanceSolver``) was moved to the
+same history at the same time; before, both models shared the frozen frequency, so their agreement
 could not show it.
 
 Earlier long-horizon measurements

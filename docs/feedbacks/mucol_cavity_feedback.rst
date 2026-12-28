@@ -1109,8 +1109,9 @@ to the station.
 A segment has one frequency. An element that changes the design energy
 along its length, :class:`~blond.physics.drifts.DriftSubstepped`, counts
 as one segment at the frequency it ends on, so within it the design RF is
-not resolved. ``MultiPassResonatorSolver(retune_to_rf=True)`` follows the
-same segments with the same rule.
+not resolved. ``DetunedResonanceSolver``
+(``blond.experimental.muon_collider``) follows the same segments with the
+same rule.
 
 Two tests check this on a ramp, for two sections with one beam and four
 sections with two counter-rotating beams. ``TestBeamVoltageMatchesLabFrameSum``
@@ -1258,10 +1259,9 @@ silently serialize the coincident arrivals one projection window apart.
    beams' profiles before evaluating either kick) is a deliberate
    **non-goal**: the case is unreachable unless ``allow_delta_t_zero=True``
    is chosen explicitly, and the feedback refuses a meeting-azimuth station
-   outright. Instead of a fix, the situation announces itself -- the solver
-   warns at construction, and a deposit that really is coincident emits a
-   second ``UserWarning`` at that moment (once per solver) stating that the
-   induced voltage from there on is wrong. Keep stations off the meeting
+   outright. ``DetunedResonanceSolver`` warns at construction, and once more
+   when a deposit really is coincident; the fixed-frequency
+   ``MultiPassResonatorSolver`` does not warn. Keep stations off the meeting
    azimuths (offset passages) instead.
 
 For the wake-solver references, ``shunt_impedances_counter_witness``
@@ -1338,7 +1338,7 @@ Known limitations
   Otherwise the backfill walk overshoots the counter-rotating beam's
   arrival and the run stops on an empty coarse segment; both messages
   name the layout.
-* ``MultiPassResonatorSolver(retune_to_rf=True)`` retunes only the first
+* ``DetunedResonanceSolver`` retunes only the first
   resonance of the first source and rotates only that source's carried
   wake, so fixed-frequency modes belong in further sources; a first source
   holding several resonances is refused at initialization. (Up to

@@ -2896,7 +2896,7 @@ class IQCavityFeedbackCoarseGrid(
                 "allow_delta_t_zero=True runs such a station, but its "
                 "coincident kicks are wrong (0.5 and 1.5 times the "
                 "correct mutual term, depending on track order), so it is "
-                "not a substitute -- it warns about exactly this."
+                "not a substitute."
             )
         self._last_track_arrival_time = beam.reference.time
         self._last_track_is_counter_rotating = beam.is_counter_rotating

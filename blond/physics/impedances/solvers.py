@@ -23,7 +23,7 @@ Simon Lauber
 from __future__ import annotations
 
 import warnings
-from copy import copy, deepcopy
+from copy import copy
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -32,7 +32,7 @@ from scipy.constants import elementary_charge as e
 from scipy.fft import next_fast_len
 
 from blond.core.backends.backend import backend
-from blond.core.base import AltersReference, DynamicParameter
+from blond.core.base import DynamicParameter
 from blond.core.beam.base import BeamBaseClass
 from blond.core.ordering import requires
 from blond.generals.warnings_ import PerformanceWarning
@@ -53,16 +53,11 @@ from blond.physics.profiles import (
     StaticProfile,
 )
 from blond.physics.profiles_sparse import EquidistantMultiProfile
-from blond.physics.rf_station import RFStationBaseClass
 
 if TYPE_CHECKING:  # pragma: no cover
     from cupy.typing import NDArray as CupyArray
     from numpy.typing import NDArray as NumpyArray
 
-    from blond.core.reference_clock.reference_clock import (
-        ReferenceCoordinates,
-    )
-    from blond.core.ring.ring import Ring
     from blond.core.simulation.simulation import Simulation
 
 
@@ -802,78 +797,16 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         still be considered for multi-pass wake calculation.
     allow_delta_t_zero
         Debugging flag to allow two beams to calculate the induced
-        voltage at the same time, i.e. to deposit at the same reference
-        time (``delta_t = 0``). Coincident passages of two
-        counter-rotating beams then get **wrong** kicks, not merely
-        order-dependent ones: the first-tracked beam misses the other's
-        simultaneous cross-wake entirely, and the second takes the full
-        ``W(0)`` of the first where the beam-loading theorem gives
-        ``W(0)/2``. For two equal coincident charges the kicks come out
-        as ``0.5`` and ``1.5`` times the correct value -- the sum
-        survives, the split does not -- so the two beams differ
-        spuriously and swapping the track order swaps which one is
-        under-kicked. Symmetrising it is a deliberate non-goal; a
-        coincident deposit therefore emits a second, runtime
-        ``UserWarning`` saying the result is wrong (once per solver).
-        The flag suits single-beam use, or serves as a
-        numerical-tolerance escape for equal arrival times, but it is not
-        a meeting-azimuth two-beam model; see the *Counter-rotating
-        beams* warning in ``docs/feedbacks/mucol_cavity_feedback.rst``.
-        Constructing with ``True`` emits a ``UserWarning``.
+        voltage at the same time. Should not be used in production.
         Default is False.
-    delta_f
-        Static frequency offset in [Hz]. A pure offset, in *both* modes,
-        and never the thing that decides whether the resonator retunes:
-
-        * with ``retune_to_rf=True`` the centre frequency is the design
-          frequency of that pass plus ``delta_f``, recomputed on every
-          pass;
-        * with ``retune_to_rf=False`` the centre frequency is the
-          **constructed** centre frequency plus ``delta_f``, applied
-          exactly once at late init. A fixed-frequency resonator
-          deliberately offset from nominal -- a detuned higher-order
-          mode, say -- is an ordinary configuration.
-
-        Default is ``0.0``, no offset.
-    retune_to_rf
-        Whether the resonator follows the parent RF station's design
-        frequency. Retuning happens if and only if this is ``True``;
-        nothing about ``delta_f`` switches it on or off. ``True`` is the
-        accelerating *fundamental* mode: the resonance is the design RF
-        of every ring section plus ``delta_f``, also between two
-        passages, and the carried wake is given the phase and damping
-        accumulated over those sections (see *Resonance history* below).
-        ``False`` (the default) is the
-        fixed-frequency (higher-order-mode) case: the resonator keeps its
-        constructed centre frequency, offset once by ``delta_f``, no
-        parent RF station is required, and the phase-clock rotation stays
-        off. Under a fast ramp that fixed-frequency path has a residual
-        against an analytic fixed-frequency reference which is NOT a
-        solver error; see the *Frame-time fidelity* note below for the
-        lever that removes it.
 
     Attributes
     ----------
-    retune_to_rf
-        Whether the resonance follows the parent RF station's design
-        frequency through every ring section. Set from the constructor
-        argument of the same name, and from nothing else.
-    delta_f
-        The frequency offset in [Hz], as a plain float. Applied on every
-        pass when ``retune_to_rf`` is true, once at late init when it is
-        false.
-    _constructed_center_frequency
-        Centre frequency in [Hz] of the offset resonance *as
-        constructed*, snapshotted the first time the fixed-frequency
-        offset is applied and ``None`` until (and unless) that happens.
-        The offset is always computed from this snapshot rather than
-        added to the resonator's current value, so re-running the
-        late-init hook cannot accumulate it.
     _wake_function_vals
         List of wake function values: 0th entry being from the current pass,
         subsequent entries from previous passes.
     _wake_function_time
-        Time axes corresponding to _wake_function_vals.
+        time axes corresponding to _wake_function_time.
 
     _past_profiles
         List of previously passed profiles: 0th entry being from the current pass,
@@ -883,68 +816,6 @@ class MultiPassResonatorSolver(WakeFieldSolver):
 
     Notes
     -----
-    **``retune_to_rf`` and ``delta_f`` are orthogonal.** The first states
-    the tracking mode, the second is a frequency offset that is
-    meaningful in either mode; neither is inferred from the other. In the
-    fixed-frequency mode the offset is applied to the resonance the
-    solver manages -- ``sources[0]._center_frequencies[0]``, the same
-    entry the retuning path writes -- once, in
-    :meth:`on_wakefield_init_simulation`, before the storage time is
-    derived from the resulting decay time.
-
-    **Resonance history with retuning.** One cavity has one resonance.
-    With ``retune_to_rf=True`` it is
-    ``omega_k = omega_rf_design(beta_k) + 2 pi delta_f`` in ring section
-    ``k``, where ``beta_k`` is the design velocity there. Between two
-    passages of the parent station the design energy steps at every RF
-    station in between, so the phase the resonator accumulates is
-    ``Phi = sum_k omega_k T_k`` over the sections, ``T_k`` being their
-    duration. The wake of a stored deposit is evaluated at the frequency
-    ``omega`` of the current passage and rotated by the rest,
-    ``delta_phi = Phi - omega sum_k T_k``. The sections are rebuilt at
-    every passage by walking a copy of the reference of the beam that
-    deposited last through the ring, in the direction of that beam, up to
-    the arrival of the current one (``_walk_design_rf``): the same
-    elements and energy programme the cavity feedback rebuilds its coarse
-    grid from. An element that changes the energy along its length
-    (:class:`~blond.physics.drifts.DriftSubstepped`) counts as one
-    section at the frequency it ends on.
-
-    The damping ``exp(-omega t / 2 Q)`` follows the same history, by the
-    factor ``exp(-delta_phi / 2 Q)``. With a single RF station the design
-    RF only changes at the passages, and the frequency of the last passage
-    holds for the whole interval.
-
-    **Multiple resonances with retuning.** Only the first frequency of the
-    first source is retuned, and only that source's carried wake is
-    rotated by the phase clock; further sources keep their constructed
-    frequencies and are added unrotated, so a retuned fundamental and
-    fixed-frequency modes in separate sources superpose exactly. With
-    ``retune_to_rf=True`` the first source must therefore hold the retuned
-    resonance alone: initialization raises ``ValueError`` if it holds
-    several, since their wakes cannot be evaluated apart.
-
-    **Frame-time fidelity (fixed-frequency wakes under a fast ramp).** With
-    ``retune_to_rf=False`` the resonator does not retune, so the carried-wake
-    phase is just ``omega_0`` times the gap between arrival times and the
-    accumulated-phase rotation below is identically zero: the only thing
-    that sets the accuracy is how precisely the *reference clock* reports
-    those arrival times. That clock is advanced by the drifts, and
-    :class:`~blond.physics.drifts.DriftSimple` advances it with a single
-    ``beta`` across the whole arc (``beta`` steps only at the cavity). That
-    is self-consistent with the localised-energy model, but coarse once
-    ``beta`` moves within a turn: at 4 GeV single-section it is off by
-    ~0.22 ``t_rf`` over five turns, which is radians of wake phase, and the
-    solver faithfully reproduces the wake of the times it is given. The fix
-    is a finer frame, not a resonator change -- use
-    :class:`~blond.physics.drifts.DriftSubstepped`, which adapts the
-    reference energy several times across each arc; with enough sub-steps
-    this solver matches the analytic fixed-frequency reference to machine
-    precision every turn. Negligible wherever ``beta`` is effectively
-    constant. The *fundamental* mode is the other case: it follows the RF, so
-    it needs the retuning path (``retune_to_rf=True``) and its phase-clock
-    rotation, not a finer frame.
-
     A cross-direction wake interaction -- a counter-rotating pass crossing an
     opposite-direction pass in the stored history -- requires every source to
     define its counter-rotating shunt ``R_CR``
@@ -957,15 +828,10 @@ class MultiPassResonatorSolver(WakeFieldSolver):
     up front and cannot cheaply single out the lone-beam case).
     """
 
-    # Elements of the ring, found from the ring itself already.
-    skip_find_instances_attributes = ["_elements_ahead"]
-
     def __init__(
         self,
         decay_fraction_threshold: float = 0.001,
         allow_delta_t_zero: bool = False,
-        delta_f: float = 0.0,
-        retune_to_rf: bool = False,
     ):
         # This import is here because of sphinx warning
         # `list assignment index out of range [autodoc]`
@@ -973,24 +839,12 @@ class MultiPassResonatorSolver(WakeFieldSolver):
 
         super().__init__()
 
-        # ``retune_to_rf`` states the MODE and nothing else: the
-        # resonator is re-centred on the parent RF station's design
-        # frequency on every pass if and only if it is True. ``delta_f``
-        # states the OFFSET and nothing else, and applies in either mode
-        # -- on top of the design frequency when retuning, on top of the
-        # constructed centre frequency (once, at wakefield init) when
-        # not. The two are orthogonal; neither is inferred from the other.
-        self.retune_to_rf: bool = bool(retune_to_rf)
-        self.delta_f: float = float(delta_f)
-        # Snapshot of the constructed centre frequency, taken lazily by
-        # ``_apply_fixed_frequency_offset``; see the class Attributes.
-        self._constructed_center_frequency: float | None = None
-
         self._last_reference_time: float | None = None
 
         self._maximum_storage_time: float | None = None
         self._decay_fraction_threshold = decay_fraction_threshold
 
+        self._simulation: Simulation | None = None
         self._parent_wakefield: WakeField | None = None
 
         # define wake function values and corresponding time axis
@@ -1002,58 +856,7 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         self._wake_function_vals: deque[NumpyArray] = deque()
         self._wake_function_time: deque[NumpyArray] = deque()
 
-        # Phase-clock state for the accumulated-phase correction under a retuned
-        # (accelerating) resonator. ``_phase_clock`` integrates ``omega dt``
-        # over the ring sections;
-        # per stored profile we keep its value and the reference time at deposit,
-        # so the carried wake can be rotated by the phase the real, frequency-
-        # ramping cavity accrues beyond evaluating it at the current frequency.
-        self._past_profile_deposit_phase: deque[float] = deque()
-        self._past_profile_deposit_time: deque[float] = deque()
-        self._phase_clock: float = 0.0
-        self._active_omega: float | None = None
-
-        # What rebuilds the design RF between two passages, see
-        # ``_walk_design_rf``. The ring is read at late init; a solver
-        # wired by hand keeps the frequency of its last passage.
-        self._n_rf_stations_in_ring: int = 0
-        self._n_ring_sections: int = 0
-        # Per direction of rotation (index `is_counter_rotating`), the
-        # elements in the order the beam meets them behind this solver,
-        # each with whether it lies behind the start of the next turn.
-        self._elements_ahead: tuple[
-            tuple[tuple[AltersReference, bool], ...], ...
-        ] = ((), ())
-        self._last_reference: ReferenceCoordinates | None = None
-        self._last_turn: int | None = None
-        self._last_is_counter_rotating: bool = False
-
         self._allow_delta_t_zero = allow_delta_t_zero
-        # One-shot latch for the runtime warning below: a meeting-azimuth
-        # station is coincident on every turn for every beam, so warning
-        # per passage would bury the message and pay the warnings-filter
-        # machinery inside the tracking loop.
-        self._coincident_deposit_warned = False
-
-        if allow_delta_t_zero:
-            warnings.warn(
-                "allow_delta_t_zero=True permits coincident (delta_t = 0)"
-                " passages, and two coincident counter-rotating beams then"
-                " receive order-dependent kicks that are simply wrong: each"
-                " beam is kicked inside its own track call, so the"
-                " first-tracked beam misses the other's simultaneous"
-                " cross-wake -- it sees W(0)/2 where the second-tracked"
-                " beam sees W(0) -- and swapping the track order swaps"
-                " which beam is under-kicked by the whole mutual term."
-                " The flag is meant for single-beam use, or as a"
-                " numerical-tolerance escape for equal arrival times; it"
-                " is not a meeting-azimuth two-beam model, and a deposit"
-                " that really is coincident warns again at that point."
-                " See the 'Counter-rotating beams' warning in"
-                " docs/feedbacks/mucol_cavity_feedback.rst.",
-                UserWarning,
-                stacklevel=2,
-            )
 
     def _determine_storage_time(self):
         """
@@ -1089,18 +892,12 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         parent_wakefield
             Wakefield that this solver affiliated to.
         """
-        # Ring circumference [m], read only by the ``retune_to_rf``
-        # retuning path. Deliberately created here and not defaulted in
-        # ``__init__``: a solver driven by hand-wired scaffolding that
-        # skips late-init must fail loudly on the missing attribute
-        # rather than silently retune against a ``None`` circumference.
-        self._circumference = simulation.ring.circumference
-
         if backend.float(0).dtype.itemsize * 8 < 64:  # noqa: PLR2004
             raise RuntimeError(
                 "MultiPassResonatorSolver does only run with 64 bit backends."
             )  # pragma: no cover (only 64 bit backends now available)
 
+        self._simulation = simulation
         if parent_wakefield.profile is None:
             raise ValueError("Parent wakefield needs to have a profile.")
         self._parent_wakefield = parent_wakefield
@@ -1119,112 +916,7 @@ class MultiPassResonatorSolver(WakeFieldSolver):
                     f"Expected `Resonators` and not source.is_dynamic, but got {type(source)=}."
                 )
 
-        n_retuned_source_modes = len(
-            self._parent_wakefield.sources[0]._center_frequencies
-        )
-        if self.retune_to_rf and n_retuned_source_modes > 1:
-            raise ValueError(
-                f"retune_to_rf=True with {n_retuned_source_modes} "
-                "resonance frequencies in the first source: only the first "
-                "of them is retuned, and its carried-wake phase rotation "
-                "can only be applied to it if its wake is evaluated apart "
-                "from the other modes. Put the retuned resonance alone in "
-                "the first Resonators source and the fixed-frequency modes "
-                "in further sources (or in a separate solver)."
-            )
-
-        if self.retune_to_rf:
-            self._map_elements_ahead(ring=simulation.ring)
-
-        self._apply_fixed_frequency_offset()
-
         self._determine_storage_time()
-
-    def _map_elements_ahead(self, ring: Ring) -> None:
-        """
-        List the reference-altering elements behind this solver.
-
-        Parameters
-        ----------
-        ring
-            Ring holding the parent wakefield, either as an element or as
-            the local wakefield of its RF station.
-
-        Raises
-        ------
-        ValueError
-            If a ring with several RF stations holds neither the parent
-            wakefield nor its RF station.
-        """
-        elements = tuple(ring.elements.elements)
-        self._n_rf_stations_in_ring = sum(
-            isinstance(element, RFStationBaseClass) for element in elements
-        )
-        if self._n_rf_stations_in_ring <= 1:
-            return
-        self._n_ring_sections = len(ring.section_lengths)
-
-        wakefield = self._parent_wakefield
-        # A local wakefield acts before its station changes the energy, so
-        # the station itself is the first element ahead of it.
-        for host in (wakefield, wakefield._parent_rf_station):
-            host_index = next(
-                (i for i, element in enumerate(elements) if element is host),
-                None,
-            )
-            if host_index is not None:
-                break
-        else:
-            raise ValueError(
-                "retune_to_rf=True needs the wakefield or its parent RF "
-                "station to be an element of the ring, to follow the "
-                "design RF from one passage to the next."
-            )
-
-        def elements_ahead(ordered, index):
-            return tuple(
-                (element, is_next_turn)
-                for part, is_next_turn in (
-                    (ordered[index:], False),
-                    (ordered[:index], True),
-                )
-                for element in part
-                if isinstance(element, AltersReference)
-            )
-
-        self._elements_ahead = (
-            elements_ahead(elements, host_index),
-            elements_ahead(elements[::-1], len(elements) - 1 - host_index),
-        )
-
-    def _apply_fixed_frequency_offset(self) -> None:
-        """
-        Offset the non-retuning resonator by ``delta_f``, exactly once.
-
-        Only for ``retune_to_rf=False``: the retuning path re-derives the
-        centre frequency (design frequency plus ``delta_f``) on every
-        pass and needs no help here. The offset is written to the same
-        entry that path writes, ``sources[0]._center_frequencies[0]``,
-        and is always computed from
-        ``_constructed_center_frequency`` -- a snapshot of the value the
-        resonator was built with -- so running this hook again cannot
-        stack a second offset on top of the first.
-
-        A zero offset short-circuits before any arithmetic touches the
-        centre frequency, so ``delta_f=0.0`` leaves the resonator exactly
-        as constructed rather than as "constructed + 0.0".
-        """
-        if self.retune_to_rf or self.delta_f == 0.0:
-            return
-
-        resonators = self._parent_wakefield.sources[0]
-        if self._constructed_center_frequency is None:
-            self._constructed_center_frequency = float(
-                resonators._center_frequencies[0]
-            )
-        resonators._center_frequencies[0] = (
-            self._constructed_center_frequency + self.delta_f
-        )
 
     def _remove_fully_decayed_wake_profiles(
         self, indexes_to_check: int = 2
@@ -1258,53 +950,11 @@ class MultiPassResonatorSolver(WakeFieldSolver):
                 self._past_profiles_counter_rotation_flag.pop()
                 self._wake_function_time.pop()
                 self._wake_function_vals.pop()
-                self._past_profile_deposit_phase.pop()
-                self._past_profile_deposit_time.pop()
                 self._past_charge_per_macroparticle.pop()
             else:
                 return
 
-    def _previous_passage_time(
-        self, is_counter_rotating: bool
-    ) -> float | None:
-        """
-        Reference time the given beam last deposited its profile at.
-
-        The stored deposits are tagged with the rotation direction of the
-        beam that made them, so the most recent entry carrying the same
-        tag is that beam's own previous passage. Deposit times are
-        absolute and never shifted, so the difference to the current
-        reference time is the beam's passage interval.
-
-        Parameters
-        ----------
-        is_counter_rotating
-            Rotation direction of the beam about to deposit.
-
-        Returns
-        -------
-        previous_passage_time
-            Reference time of that beam's previous passage, in [s], or
-            `None` if it has not deposited yet -- either because this is
-            its first passage or because its earlier deposits have all
-            decayed out of storage.
-        """
-        # The two deques are parallel by construction (appended together
-        # per deposit, popped together on decay). `strict=False` keeps a
-        # partially populated solver -- as unit tests build -- resolvable
-        # rather than raising from inside a lookup.
-        for flag, deposit_time in zip(
-            self._past_profiles_counter_rotation_flag,
-            self._past_profile_deposit_time,
-            strict=False,
-        ):
-            if flag == is_counter_rotating:
-                return deposit_time
-        return None
-
-    def _update_past_profile_times_wake_times(
-        self, current_time, is_counter_rotating: bool = False
-    ):
+    def _update_past_profile_times_wake_times(self, current_time):
         """
         Advance the times in the past profile arrays.
 
@@ -1315,91 +965,11 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         ----------
         current_time
             Simulation time at the moment of calling, has to be > self._last_reference_time.
-        is_counter_rotating
-            Rotation direction of the beam that is about to deposit. Only
-            used to pick the passage interval the span guard judges; the
-            shift applied to the stored arrays is unaffected.
         """
         delta_t = current_time - self._last_reference_time
         assert (delta_t > 0) or self._allow_delta_t_zero, (
             f"delta t was not > 0({delta_t})"
         )  # TODO: performance = ?
-        # A coincident deposit is not merely order-dependent, it is wrong
-        # for BOTH passages, and nothing downstream repairs it. The
-        # passage already kicked at this reference time had its induced
-        # voltage returned before this profile existed, so it missed the
-        # whole mutual term; this passage in turn reads that earlier
-        # deposit as an ordinary stored past one and takes its full W(0)
-        # where the beam-loading theorem gives W(0) / 2. For two equal
-        # coincident charges the kicks come out as 0.5 and 1.5 times the
-        # correct W(0) * Q: the sum survives, the split does not, so the
-        # artefact appears as a spurious differential between the two
-        # beams -- precisely the quantity a two-beam study measures.
-        # Symmetrising this (deposit both coincident profiles, then
-        # evaluate either kick) is a deliberate non-goal, so the run says
-        # so out loud instead. Guarded on a stored profile: with nothing
-        # deposited yet there is no earlier kick to have missed anything,
-        # and `<= 0` rather than `== 0` because the flag's documented
-        # purpose includes absorbing float noise on equal arrival times,
-        # which can land marginally negative.
-        if (
-            delta_t <= 0
-            and len(self._past_profiles) != 0
-            and not self._coincident_deposit_warned
-        ):
-            self._coincident_deposit_warned = True
-            warnings.warn(
-                "Coincident (delta_t <= 0) deposit at reference time"
-                f" {float(current_time)} s: the induced voltage computed"
-                " from here on is wrong, not merely order-dependent. The"
-                " passage already kicked at this time never saw this"
-                " profile, and this passage takes the full W(0) of that"
-                " earlier deposit where the beam-loading theorem gives"
-                " W(0) / 2 -- for two equal coincident beams the kicks"
-                " come out as 0.5 and 1.5 times the correct value, so the"
-                " beams differ spuriously and swapping the track order"
-                " swaps which one is under-kicked. This is a known,"
-                " unfixed limitation of allow_delta_t_zero=True, not a"
-                " tolerance to tune: there is no correct model here."
-                " Keep stations off the beams' meeting azimuths instead;"
-                " see the 'Counter-rotating beams' warning in"
-                " docs/feedbacks/mucol_cavity_feedback.rst. Warned once"
-                " per solver.",
-                UserWarning,
-                stacklevel=2,
-            )
-        # The stored past profiles are shifted by delta_t on every deposit,
-        # so a profile wider than the interval between two deposits *of the
-        # same beam* overlaps that beam's own previous deposit and the same
-        # charge is summed twice into the induced voltage. Nothing else here
-        # detects that: the assert above only rejects a non-positive clock.
-        # The span judged is deliberately NOT delta_t: delta_t is the
-        # inter-deposit gap, which is shorter than a passage interval
-        # whenever the element is first reached mid-turn (no previous
-        # deposit exists at all then) or whenever two counter-rotating
-        # beams deposit alternately -- overlapping deposits there hold
-        # different beams' charge, which is the cross-wake this solver
-        # exists to model. So the guard uses the depositing beam's own
-        # previous passage and is skipped when it has none.
-        # This is otherwise the same invariant the re-binning consumers
-        # check, so it goes through the profile's own guard rather than a
-        # second span spelled differently here: the window is
-        # `profile_duration` (the outer-edge span, cut_right - cut_left), not
-        # the first-to-last-bin-centre distance this used to compute, which
-        # understated it by one hist_step. Cost on a GPU backend is two
-        # extra scalar device reads per passage (cut_left/cut_right are
-        # cached_property, as hist_step already was), negligible against the
-        # per-passage wake convolution below.
-        previous_passage_time = self._previous_passage_time(
-            is_counter_rotating
-        )
-        if previous_passage_time is not None:
-            profile = self._parent_wakefield.profile
-            profile.check_fits_in_span(
-                float(current_time - previous_passage_time),
-                span_description="the time between two consecutive passages",
-                consumer=type(self).__name__,
-            )
         for prof_ind, profile_time in enumerate(self._past_profile_times):
             profile_time += delta_t  # NOQA # TODO test PLW2901 `for` loop variable `profile_time` overwritten by assignment target
             self._wake_function_time[prof_ind] += delta_t
@@ -1463,181 +1033,20 @@ class MultiPassResonatorSolver(WakeFieldSolver):
                     self._wake_function_vals[prof_ind]
                 )
             # now that everything is initialized, same operation for all arrays
-            need_rotation = (
-                self.retune_to_rf and self._active_omega is not None
-            )
-            if need_rotation:
-                # Rotate the carried wake of the retuned (ramping) resonance
-                # by the phase it accrues beyond evaluating it at the
-                # current frequency: delta_phi = sum_k omega_k T_k -
-                # omega_now * elapsed. It is zero with no acceleration
-                # (omega constant) and for the current pass, so single-pass
-                # / static behaviour is unchanged.
-                delta_phi = (
-                    self._phase_clock
-                    - self._past_profile_deposit_phase[prof_ind]
-                ) - self._active_omega * (
-                    self._last_reference_time
-                    - self._past_profile_deposit_time[prof_ind]
+            for source in self._parent_wakefield.sources:  # TODO: do we ever need multiple resonstors objects in here --> probably not, resonators are defined in the Sources
+                self._wake_function_vals[prof_ind] += (
+                    source.get_wake_counter_rotation(
+                        self._wake_function_time[prof_ind]
+                    )
+                    if (
+                        self._past_profiles_counter_rotation_flag[prof_ind]
+                        ^ self._past_profiles_counter_rotation_flag[0]
+                    )
+                    else source.get_wake(self._wake_function_time[prof_ind])
                 )
-            # exclusive OR, only if directionality of current profile and
-            # past profile differ, its actually counter-rotating; the first
-            # one is always corotating, as it's the one of the current turn
-            is_counter_rotating = (
-                self._past_profiles_counter_rotation_flag[prof_ind]
-                ^ self._past_profiles_counter_rotation_flag[0]
-            )
-            wake_time = self._wake_function_time[prof_ind]
-            for source_index, source in enumerate(
-                self._parent_wakefield.sources
-            ):
-                wake = (
-                    source.get_wake_counter_rotation(wake_time)
-                    if is_counter_rotating
-                    else source.get_wake(wake_time)
-                )
-                # Only the retuned resonance -- alone in the first source,
-                # checked at init -- rotates; the other sources keep their
-                # constructed frequencies, and their wakes are exact as
-                # evaluated.
-                if need_rotation and source_index == 0:
-                    wake_quadrature = (
-                        source.get_wake_counter_rotation_quadrature(wake_time)
-                        if is_counter_rotating
-                        else source.get_wake_quadrature(wake_time)
-                    )
-                    wake = wake * np.cos(delta_phi) - wake_quadrature * np.sin(
-                        delta_phi
-                    )
-                    # the damping follows the same frequencies
-                    wake *= np.exp(
-                        -delta_phi / (2 * float(source._quality_factors[0]))
-                    )
-                self._wake_function_vals[prof_ind] += wake
-
-    def _design_center_frequency(self, beta: float) -> float:
-        """
-        Resonance frequency at a given design velocity.
-
-        Parameters
-        ----------
-        beta
-            Reference velocity as a fraction of the speed of light.
-
-        Returns
-        -------
-        center_frequency
-            Design RF of the parent station plus ``delta_f``, in [Hz].
-        """
-        return (
-            self._parent_wakefield._parent_rf_station.calc_omega_rf_design(
-                beam_beta=beta,
-                ring_circumference=self._circumference,
-            )
-            / (2 * np.pi)
-            + self.delta_f
-        )
-
-    def _walk_design_rf(
-        self, current_time: float
-    ) -> list[tuple[float, float]]:
-        """
-        Rebuild the resonance between the last passage and now.
-
-        A copy of the reference of the beam that passed last is tracked
-        through the elements behind this solver, in the direction of that
-        beam. The energy after an RF station is read from the energy
-        programme rather than by tracking the station, which would change
-        the state of an element this solver does not own.
-
-        Parameters
-        ----------
-        current_time
-            Reference time of the current passage, in [s]. The last
-            segment ends here, also when a beam of the other direction
-            arrives inside a section.
-
-        Returns
-        -------
-        segments
-            Angular resonance frequency [rad/s] and duration [s] of every
-            segment, in time order.
-
-        Raises
-        ------
-        RuntimeError
-            If a whole turn does not advance the reference time.
-        """
-        reference = copy(self._last_reference)
-        is_counter_rotating = self._last_is_counter_rotating
-        turn = self._last_turn
-        # The walked time and the one of the beam are sums of the same
-        # terms; two beams may order them differently.
-        tolerance = 1e-12 * abs(current_time)
-        segments: list[tuple[float, float]] = []
-        while True:
-            turn_start_time = reference.time
-            for element, is_next_turn in self._elements_ahead[
-                is_counter_rotating
-            ]:
-                if isinstance(element, RFStationBaseClass):
-                    if element._magnetic_cycle is not None:
-                        section = element.section_index
-                        reference.total_energy = (
-                            element._magnetic_cycle.get_target_total_energy(
-                                turn_i=turn + is_next_turn,
-                                section_i=(
-                                    self._n_ring_sections - section - 1
-                                    if is_counter_rotating
-                                    else section
-                                ),
-                                reference_time=reference.time,
-                                particle_type=reference.particle_type,
-                            )
-                        )
-                    continue
-                start_time = reference.time
-                element.track_reference(reference)
-                is_last = reference.time >= current_time - tolerance
-                end_time = current_time if is_last else reference.time
-                if end_time > start_time:
-                    omega = (
-                        2
-                        * np.pi
-                        * float(self._design_center_frequency(reference.beta))
-                    )
-                    segments.append((omega, end_time - start_time))
-                if is_last:
-                    return segments
-            if reference.time <= turn_start_time:
-                raise RuntimeError(
-                    "The elements of the ring do not advance the reference "
-                    "time, so the design RF between two passages cannot be "
-                    "rebuilt."
-                )
-            turn += 1
-
-    def _phase_since_last_passage(self, current_time: float) -> float:
-        """
-        Phase the retuned resonance accumulated since the last passage.
-
-        Parameters
-        ----------
-        current_time
-            Reference time of the current passage, in [s].
-
-        Returns
-        -------
-        phase
-            ``sum_k omega_k T_k`` over the ring sections in between, in
-            [rad].
-        """
-        interval = current_time - self._last_reference_time
-        if self._n_rf_stations_in_ring > 1 and interval > 0:
-            segments = self._walk_design_rf(current_time)
-            if any(omega != self._active_omega for omega, _ in segments):
-                return sum(omega * duration for omega, duration in segments)
-        return self._active_omega * interval
+                # exclusive OR, only if directionality of current profile and past profile differ,
+                # its actually counter-rotating
+                # first one is always corotating, as it's the one of the current turn
 
     def _update_potential_sources(self, beam: BeamBaseClass) -> None:
         """
@@ -1651,14 +1060,7 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         beam
             Beam class to interact with this element.
         """
-        current_time = beam.reference.time
-        # Integrate omega dt over the interval just elapsed, at the design RF
-        # of every ring section in between.
-        if self._active_omega is not None:
-            self._phase_clock += self._phase_since_last_passage(current_time)
-        self._update_past_profile_times_wake_times(
-            current_time, is_counter_rotating=beam.is_counter_rotating
-        )
+        self._update_past_profile_times_wake_times(beam.reference.time)
         self._remove_fully_decayed_wake_profiles()
 
         if len(self._past_profiles) != 0:  # ensure same time axis for profiles
@@ -1683,31 +1085,7 @@ class MultiPassResonatorSolver(WakeFieldSolver):
         self._past_profiles_counter_rotation_flag.appendleft(
             beam.is_counter_rotating
         )
-        self._past_profile_deposit_phase.appendleft(self._phase_clock)
-        self._past_profile_deposit_time.appendleft(current_time)
-        # Retune the resonator to track the (accelerating) beam's RF design
-        # frequency, offset by delta_f. Only done in the retuning mode;
-        # otherwise the resonator keeps its configured centre frequency
-        # (and no parent RF station is required).
-        if self.retune_to_rf:
-            if self._n_rf_stations_in_ring > 1:
-                # where the next passage starts to rebuild the design RF
-                self._last_reference = copy(beam.reference)
-                self._last_is_counter_rotating = bool(beam.is_counter_rotating)
-                self._last_turn = (
-                    self._parent_wakefield._parent_rf_station._turn_counter
-                ).value
-            dummy_reference = deepcopy(beam.reference)
-            self._parent_wakefield._parent_rf_station.track_reference(
-                dummy_reference, is_counter_rotating=beam.is_counter_rotating
-            )
-            self._parent_wakefield.sources[0]._center_frequencies[0] = (
-                self._design_center_frequency(dummy_reference.beta)
-            )
-            # Remember the now-active angular frequency for the phase clock.
-            self._active_omega = float(
-                self._parent_wakefield.sources[0]._omega[0]
-            )
+
         self._update_past_profile_wake_functions()
 
     def calc_induced_voltage(

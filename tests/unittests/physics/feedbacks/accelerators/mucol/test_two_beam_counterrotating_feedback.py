@@ -53,6 +53,9 @@ from blond import (
     mu_minus,
     mu_plus,
 )
+from blond.experimental.muon_collider.detuned_resonance_solver import (
+    DetunedResonanceSolver,
+)
 from blond.generals.cupy_.no_cupy_import import copy_to_cpu
 from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.impedances.solvers import MultiPassResonatorSolver
@@ -103,7 +106,7 @@ def _build_two_beam_simulation(
         wakefield with an asymmetric-fundamental-mode counter-rotating
         shunt).
     allow_delta_t_zero
-        ``"mtw"`` only: passed to the ``MultiPassResonatorSolver``, allowing
+        ``"mtw"`` only: passed to the multi-pass solver, allowing
         two beams to deposit at the same reference time (needed for a
         meeting-azimuth station where both arrive simultaneously).
     acceleration
@@ -115,7 +118,7 @@ def _build_two_beam_simulation(
         If True, use the transition-adjacent fast frame-slip regime
         (implies acceleration): the injection energy and per-turn gain of
         ``TestMultiTurnFeedbackVsConvolution``. The ``"mtw"`` convolution
-        then retunes on resonance each pass (``retune_to_rf=True``),
+        then retunes on resonance each pass (``DetunedResonanceSolver``),
         the two-beam counterpart of the single-beam retuning
         convolution.
     n_turns
@@ -137,15 +140,17 @@ def _build_two_beam_simulation(
     energy, _ = _base()._regime(fast_ramp)
     half_drift = _base().MULTITURN_CIRCUMFERENCE / n_sections / 2
 
-    # ``mtw`` solver options: on the fast ramp retune on resonance each pass
+    # ``mtw`` solver: on the fast ramp retune on resonance each pass
     # (zero offset), mirroring the single-beam fast-ramp convolution
     # reference and the feedback's always-on-resonance cavity. On the static
     # cycle no retuning reproduces the baseline exactly.
     solver_kwargs = {
         "decay_fraction_threshold": 1e-12,
         "allow_delta_t_zero": allow_delta_t_zero,
-        "retune_to_rf": fast_ramp,
     }
+    solver_class = (
+        DetunedResonanceSolver if fast_ramp else MultiPassResonatorSolver
+    )
 
     ring = Ring(
         circumference=_base().MULTITURN_CIRCUMFERENCE,
@@ -177,7 +182,7 @@ def _build_two_beam_simulation(
                         ),
                     ),
                 ),
-                solver=MultiPassResonatorSolver(**solver_kwargs),
+                solver=solver_class(**solver_kwargs),
                 profile=profile,
             )
             station = SingleHarmonicRFStation(
@@ -433,7 +438,7 @@ class TestTwoBeamAcceleratingOffsetPassages(BLonDTestCase):
     gap voltage minus the two-beam zero-intensity reference, by linearity of
     the cavity equation, which also cancels the common acceleration kick)
     must track the two-beam multi-pass **retuning** convolution
-    (``retune_to_rf=True``, the accelerating counterpart of the static
+    (``DetunedResonanceSolver``, the accelerating counterpart of the static
     reference) within absolute and accumulated-error budgets.
 
     With bin-centred fine sampling, measured relative errors range from

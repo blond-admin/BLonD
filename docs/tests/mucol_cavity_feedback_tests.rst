@@ -21,7 +21,9 @@ Rapid-Cycling Synchrotrons (RCS):
   and the beam-current demodulation
   (``blond.physics.feedbacks.beam_current``), and
 * cross-checks of the feedback against the multi-turn resonator wake
-  (``blond.physics.impedances.solvers.MultiPassResonatorSolver``).
+  (``blond.physics.impedances.solvers.MultiPassResonatorSolver`` and its
+  retuning subclass
+  ``blond.experimental.muon_collider.DetunedResonanceSolver``).
 
 The tests are written for the ``unittest`` framework but are collected and
 run with ``pytest``. They share a small set of mock objects and numeric helpers
@@ -49,12 +51,6 @@ This inventory describes coverage, not general certification. Consult the
 test's actual parameter choices and error threshold before applying its
 result to a different machine. Backend parity and stored trajectories
 complement, but do not replace, independent physical references.
-
-The retuning tests in ``physics/impedances/test_solvers.py`` also check the
-multiple-frequency advisory: retuning warns for two frequencies inside one
-source or spread across two sources. A single retuned frequency and
-multiple fixed frequencies do not emit that warning. This checks the
-diagnostic only; it does not certify retuned multi-mode wake accuracy.
 
 .. contents:: Contents
    :local:
@@ -98,17 +94,14 @@ Gap voltage
     which is the envelope the loop regulates and which never kicks the beam.
 
 Retuning reference
-    ``MultiPassResonatorSolver`` can either hold its resonance fixed or
-    follow the RF as the ring accelerates. The comparisons on this page use
-    the *retuning* form, ``retune_to_rf=True``, with no ``delta_f``: the
+    ``MultiPassResonatorSolver`` holds its resonance fixed. Its subclass
+    ``DetunedResonanceSolver`` follows the RF as the ring accelerates, and
+    the accelerating comparisons on this page use it with no ``delta_f``: the
     resonance is the design RF of every ring section, also between two
     passages, which is the resonance history of the feedback. (``delta_f`` is
-    a pure frequency offset in Hz on top of the design frequency.) The two
-    arguments are orthogonal: ``retune_to_rf`` alone decides whether the
-    resonator follows the RF. The fixed-frequency form,
-    ``retune_to_rf=False``, is the higher-order-mode wake of
-    ``TestFixedFrequencyWakeWithSubsteppedFrame``; it also accepts a
-    ``delta_f``, which offsets the constructed centre frequency once.
+    a static offset in Hz from the design frequency.) The fixed-frequency
+    solver is the higher-order-mode wake of
+    ``TestFixedFrequencyWakeWithSubsteppedFrame``.
 
 One resonance under acceleration
     The beam- and the generator-driven voltage of a cavity ring at the same
@@ -1666,8 +1659,7 @@ instead and is used only to show that the comparison is sensitive to it.
 
 ``test_solver_matches_analytic_multipass_reference``
     Reusing the same matched-beam setup, the retuning
-    ``MultiPassResonatorSolver`` (``retune_to_rf=True``, no ``delta_f``
-    offset) also reproduces the integrated-phase reference: the phase of its
+    ``DetunedResonanceSolver`` (no ``delta_f`` offset) also reproduces the integrated-phase reference: the phase of its
     carried wake is the integral of the RF frequency.
 
 ``TestFixedFrequencyWakeWithSubsteppedFrame``
@@ -1698,7 +1690,7 @@ tracking).
 A self-consistent multi-turn *dynamics* twin: the same matched ``BiGaussian``
 ``mu_plus`` bunch is tracked through two full ``Simulation`` rings that differ
 **only** in the beam-induced-voltage model -- one uses the multi-pass resonator
-wake (``MultiPassResonatorSolver``, ``retune_to_rf=True``), the other a
+wake (``DetunedResonanceSolver``), the other a
 matched-bias non-driven ``IQCavityFeedbackCoarseGrid``
 (``delta_omega_cavity_resonance = 0``). Where the neighbouring modules pin one slice of the
 equivalence (one turn of applied
@@ -1832,7 +1824,7 @@ two-beam mainloop. The
 beam-induced part (two-beam gap voltage minus the two-beam zero-intensity
 reference, which by linearity also cancels the common acceleration kick) is
 compared over five turns against the two-beam multi-pass **retuning**
-convolution (``retune_to_rf=True``, no ``delta_f`` offset).
+convolution (``DetunedResonanceSolver``, no ``delta_f`` offset).
 
 ``test_accel_feedback_matches_two_beam_convolution``
     After a non-degeneracy guard (the last-turn convolution carries real
@@ -3830,15 +3822,10 @@ under ``TestRfBeamCurrentDownsampling``.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 (``tests/unittests/physics/test_profiles.py``) One check for every consumer
-that has to place a profile window inside a time span it does not control, and
-the span means the same thing for both consumers: the interval between two
-consecutive passages of the consuming element. A re-binning consumer (the
-feedback's coarse grid) folds the window onto a fixed grid covering that
-interval, so a window longer than the span puts two parts of the beam on the
-same cell and one replaces the other; a per-passage consumer
-(``MultiPassResonatorSolver``) shifts its stored deposits by that interval, so
-an over-long window overlaps the previous deposit and the same charge is
-deposited twice. Both destroy charge, so the guard raises for both.
+that has to place a profile window inside a time span it does not control. The
+feedback's coarse grid folds the window onto a fixed grid covering the span,
+so a longer window puts two parts of the beam on the same cell and one
+replaces the other. That destroys charge, so the guard raises.
 
 ``test_window_duration``
     The window duration is ``cut_right - cut_left``.
@@ -3902,7 +3889,7 @@ in hand, and so covers every consumer of a profile.
     The check is two-sided; ``cut_left`` is guarded as well.
 ``test_warning_is_emitted_only_once_per_profile``
     Latched, not per passage -- the same reasoning as
-    ``test_coincident_passage_warns_only_once_per_solver`` below. The
+    ``test_coincident_passages_warn_once`` below. The
     condition is a property of the window, not of the turn, so ten tracked
     turns of one mistake give one message instead of burying it.
 ``test_check_runs_on_power_of_two_passages``
@@ -3918,88 +3905,47 @@ in hand, and so covers every consumer of a profile.
     window. It is not a window mistake and must stay silent.
 
 
-The solver call site
+The resonator solvers
 ^^^^^^^^^^^^^^^^^^^^^
 
-Eleven methods of ``TestMultiPassResonatorSolver``
-(``tests/unittests/physics/impedances/test_solvers.py``) cover the
-per-passage consumer of the same guard; the class's other tests are the
-ordinary solver suite and are out of scope here. The shared helpers build the
-solver against a *real* ``StaticProfile`` (21 bins of 1e-10 s, so
-``profile_duration = 2.1e-9`` s) -- on the mocked profile the shared
-``setUp`` installs, the guard would itself be a mock and never run -- and
-seed a past deposit exactly the way ``_update_potential_sources`` records
-one, including the depositing beam's rotation tag.
+``TestDetunedResonanceSolver``
+(``tests/unittests/experimental/muon_collider/test_detuned_resonance_solver.py``)
+covers what the retuning subclass adds at a single station; the resonance
+history over several ring sections is checked by
+``TestRetunedResonanceFollowsEverySection`` in the same module.
 
-``test_profile_wider_than_the_passage_interval_raises``
-    Stored past profiles are shifted by ``delta_t`` every passage, so a
-    profile covering more time than that overlaps the *same beam's* previous
-    window and the same charge is summed twice into the induced voltage. It
-    raises rather than warns: the false-positive sweep over
-    ``tests/unittests/physics/`` found the widest genuine window/span ratio
-    to be 0.075, with every larger ratio belonging to the deliberate boundary
-    pins in this class.
-``test_first_deposit_mid_ring_is_not_judged``
-    The very first passage cannot overlap anything, so it is exempt: a
-    once-per-turn wakefield placed mid-ring first sees the beam a fraction of
-    a revolution in, while the window it is given legitimately spans a full
-    turn.
-``test_interleaved_two_beam_deposits_are_not_judged``
-    A second beam's deposit is measured against *its own* passages. Two
-    counter-rotating beams deposit alternately, so the gap between
-    consecutive deposits is the arrival offset of the two beams, not either
-    beam's passage interval; overlapping deposits there carry different
-    beams' charge, which is the cross-wake the solver exists to model.
-``test_previous_passage_time_picks_the_same_beam_deposit``
-    The direction tag, not recency, selects the passage compared against:
-    with both beams' deposits stored each direction resolves to its own most
-    recent one, and a beam that has not deposited yet resolves to ``None`` so
-    the guard can skip it.
-``test_profile_shorter_than_the_passage_interval_stays_silent``
-    The ordinary case -- a bunch far shorter than a passage.
-``test_passage_equal_to_the_window_is_accepted``
-    Pins the threshold to the bin: with the window defined as the outer-edge span, a ``delta_t``
-    equal to it places the new deposit exactly after the previous one.
-``test_coincident_passage_does_not_add_a_span_failure``
-    ``allow_delta_t_zero=True`` already warns at construction that the kicks
-    become order-dependent; a ``delta_t`` of zero must not additionally
-    produce a span failure and break a case the user explicitly opted into.
-``test_coincident_passage_warns_that_the_result_is_wrong``
-    The construction-time warning fires for *every* use of the flag,
-    including the legitimate single-beam ones, so it can only say that
-    something may go wrong. A deposit that actually lands on top of an
-    earlier one at the same reference time is the broken case, and it is
-    broken unconditionally -- the earlier passage's kick was returned
-    before this profile existed, and this passage takes the earlier
-    deposit's full ``W(0)`` where the beam-loading theorem gives
-    ``W(0) / 2``. A second, runtime ``UserWarning`` therefore says the
-    result is wrong at the point that becomes true, and must name the
-    defect (``W(0)``) rather than merely assert badness.
-``test_ordinary_passage_does_not_warn_about_wrong_results``
-    The flag alone does not make every passage suspect: with a positive
-    ``delta_t`` the run stays silent.
-``test_first_passage_does_not_warn_about_wrong_results``
-    A degenerate clock with nothing deposited yet is not the broken case --
-    there is no earlier kick to have missed anything -- so it must not raise
-    a false alarm.
-``test_coincident_passage_warns_only_once_per_solver``
-    One-shot, not one per passage: a meeting-azimuth station is coincident
-    on every turn for every beam, so a per-passage warning would bury the
-    message and pay the warnings-filter machinery inside the tracking loop.
+``test_retunes_every_pass``, ``test_delta_f_is_a_pure_offset``
+    The resonance is on the design RF, plus ``delta_f``, at every passage.
+``test_retuning_refuses_several_modes_in_the_retuned_source``, ``test_retuning_rotates_only_the_retuned_mode``
+    The retuned resonance is alone in the first source, and a fixed mode in a
+    further source superposes exactly.
+``test_quadrature_rotates_the_wake``
+    The rotation of a stored wake against the analytic wake, for both
+    directions and through ``t = 0``.
+``test_deposit_clock_follows_the_stored_profiles``
+    A profile the parent class drops loses its deposit clock as well.
+``test_coincident_passages_warn_once``, ``test_separate_passages_do_not_warn``
+    With ``allow_delta_t_zero=True`` a deposit on top of an earlier one at the
+    same reference time gives wrong kicks for both, so it is reported -- once
+    per solver, because a meeting-azimuth station is coincident on every turn.
+    Without the flag it is refused
+    (``test_coincident_passages_are_refused_by_default``).
+``test_only_the_coincidence_flag_warns_at_construction``
+    Setting the flag is announced at construction, the default is silent.
 
-One further method of the same class has nothing to do with the span guard
-but is the other place the feedback leans on this solver:
+One test of ``TestMultiPassResonatorSolver``
+(``tests/unittests/physics/impedances/test_solvers.py``) matters here too:
 
 ``test_calc_induced_voltage_past_deques_stay_parallel``
     Guards a fixed memory leak. ``_past_charge_per_macroparticle`` is one
-    of eight parallel deques but was the only one never popped when
+    of six parallel deques but was the only one never popped when
     decayed profiles were evicted, so it grew without bound over a long
     run. Results were never wrong -- ``appendleft`` keeps the front
     indices aligned with the surviving profiles, so only unreachable tail
-    entries accumulated. Note the eight are parallel *between* passages,
+    entries accumulated. Note the six are parallel *between* passages,
     not during one: ``calc_induced_voltage`` appends the charge entry
     after ``_update_potential_sources`` has already appended the other
-    seven and run the eviction, so at pop time the charge deque is
+    five and run the eviction, so at pop time the charge deque is
     legitimately one shorter.
 
 
@@ -4109,13 +4055,6 @@ pinned absent.
     width is derived once in ``on_run_simulation`` and the buffers are
     allocated from it, so a later write would disagree with the arrays
     already in memory. It is private storage behind a read-only property.
-``test_on_wakefield_init_stores_circumference_privately``
-    (``tests/unittests/physics/impedances/test_solvers.py``)
-    ``MultiPassResonatorSolver.circumference`` is derived late-init state
-    with a single in-class reader, stored as ``_circumference``. It has no
-    ``__init__`` default on purpose: the attribute exists only once the
-    wakefield-init hook has run, so a hand-wired solver that never got
-    that hook fails loudly instead of retuning against a silent ``None``.
 ``TestLoopDelayIsFixedAtConstruction``
     (``tests/.../mucol/test_generator_current_controller.py``, documented
     with its module above) ``GeneratorCurrentPIController.n_delay`` is read
