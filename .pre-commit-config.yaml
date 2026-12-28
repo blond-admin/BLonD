@@ -148,6 +148,8 @@ repos:
     rev: v1.10.0
     hooks:
       - id: numpydoc-validation
+        # UTF-8 also on Windows, whose default encoding cannot read all files
+        entry: python -X utf8 -m numpydoc lint
 
   - repo: https://github.com/nbQA-dev/nbQA
     rev: 1.9.1
