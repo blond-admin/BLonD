@@ -41,6 +41,8 @@ from blond.physics.feedbacks.base import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from numpy.typing import NDArray as NumpyArray
+
     from blond.core.beam.base import BeamBaseClass
     from blond.core.simulation.simulation import Simulation
     from blond.physics.profiles import ProfileBaseClass
@@ -293,86 +295,54 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         """
         Calculate the cavity sum phase when tracking with cavity feedbacks.
 
-        This method would sum the complex cavity gap (antenna) voltage
-        over all rf stations on the main harmonic that carry a cavity
-        feedback model, gate the per-slot phases of that sum with
-        `current_thres` on the beam current, and add the mean phase over
-        the filled slots to `dphi`.
-
-        It is currently not implemented: the original body was ported
-        from the deleted blond2 coarse-array cavity-feedback API and was
-        never wired to the surviving ``IQCavityFeedbackCoarseGrid``.
-        As long as no rf station on the main harmonic carries a cavity
-        feedback on ANY of its harmonics, this method is a silent no-op
-        -- that is a normal, supported configuration, and the beam
-        controls call this method unconditionally every turn. As soon as
-        one such feedback exists it raises `NotImplementedError`, rather
-        than letting the phase loop run as if the cavity were
-        unregulated.
+        This method sums the cavity gap voltage over all rf stations having
+        the main harmonic and that have a cavity feedback model acting the
+        main harmonic. Cavity sum phase is then added to `dphi`.
 
         Parameters
         ----------
         current_thres
-            Beam current threshold for gating of the profiles. Unused
-            until the method is implemented; the signature is kept
-            because the beam controls pass it unconditionally.
-
-        Raises
-        ------
-        NotImplementedError
-            If any rf station on the main harmonic has a cavity
-            feedback attached to any of its harmonics.
-
-        Notes
-        -----
-        KNOWN OVER-BROAD GUARD, deliberately left as is. The predicate is
-        ``any_feedback_not_none``, so a feedback regulating a NON-main
-        harmonic also raises -- even though it does not perturb the
-        main-harmonic cavity voltage and so contributes nothing to this
-        sum. That rejects a physically valid configuration: an h1 phase
-        loop running alongside a regulated h2 Landau cavity.
-
-        The narrow predicate would be
-        ``get_main_harmonic_cavity_feedback() is not None``. It is not used
-        because this global phase loop is not supported together with the
-        surviving cavity feedback at all: it acts through an RF-frequency
-        offset, which that feedback refuses. Refusing too much fails loudly
-        rather than letting the phase loop run against an
-        unregulated-cavity assumption.
+            Beam current threshold for gating of the profiles.
         """
-        # TODO: Handling of simulations with some main rf stations
-        #   without cavity FB and some with
+        filled_slots: NumpyArray | None = None
+        cavity_sum: NumpyArray | None = None
+
+        # TODO: Remove warning with cavity feedback MR
+        warnings.warn(
+            "Cavity feedbacks are not yet implemented.", stacklevel=1
+        )
+
+        # iterate over rf stations on the main harmonic
+        # TODO: Handling of simulations with some main rf stations without cavity FB and some with
         for cav in self._main_cavities:
-            # ``any_feedback_not_none``, not
-            # ``get_main_harmonic_cavity_feedback``: the latter reads
-            # only the main-harmonic slot of ``cavity_feedback_list``,
-            # so a feedback regulating a non-main harmonic of a
-            # `MultiHarmonicRFStation` would slip through unnoticed.
-            # It is also the predicate the LHC/SPS beam controls use to
-            # demand `current_thres` at run start. NB those guards test
-            # only `self._main_cavities[0]` while this one scans all of
-            # them, so the two do NOT fire for exactly the same
-            # configurations -- a ring whose first main cavity is
-            # unequipped but whose second is will trip this guard and not
-            # the run-start one.
-            if not cav.any_feedback_not_none:
-                continue
-            raise NotImplementedError(
-                "cavity_sum_phase is not implemented for the surviving "
-                "cavity feedback: the original implementation read the "
-                "deleted LHC/SPS coarse-array API (I_BEAM_COARSE, "
-                "V_ANT_COARSE, sliced to a fixed n_coarse per turn), "
-                "which exists nowhere in the live tree. The surviving "
-                "mucol feedback (IQCavityFeedbackCoarseGrid) instead "
-                "exposes per-turn, variable-length grids as "
-                "beam_current_forward_coarse_grid and "
-                "antenna_voltage_coarse_grid and has no n_coarse. "
-                "It is not supported together with this global phase "
-                "loop, whose RF-frequency offset it refuses; use its "
-                "per-station loop (StationPhaseLoop) instead. This is "
-                "raised for a cavity feedback on ANY harmonic of the "
-                "station, not only on the main harmonic."
-            )
+            # Get cavity feedback on main harmonic for every rf station
+            _cavity_feedback = cav.get_main_harmonic_cavity_feedback()
+
+            # If the cavity is not None then add its contribution to the cavity sum
+            if _cavity_feedback is not None and filled_slots is None:
+                filled_slots = (
+                    np.abs(
+                        _cavity_feedback.I_BEAM_COARSE[
+                            -_cavity_feedback.n_coarse :
+                        ]
+                    )
+                    > current_thres
+                )
+
+                cavity_sum = _cavity_feedback.V_ANT_COARSE[
+                    -_cavity_feedback.n_coarse :
+                ]
+
+            elif _cavity_feedback is not None and filled_slots is not None:
+                cavity_sum += _cavity_feedback.V_ANT_COARSE[
+                    -_cavity_feedback.n_coarse :
+                ]
+
+        if cavity_sum is not None:
+            cavity_sum_phase = np.angle(cavity_sum)
+            cavity_sum_phase = cavity_sum_phase[filled_slots]
+
+            self.dphi = self.dphi + np.mean(cavity_sum_phase)
 
     def radial_difference(self, beam: BeamBaseClass):
         """
@@ -441,33 +411,20 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
 
         This function checks all RF stations on the main harmonic for cavity feedbacks.
         If some have feedbacks and others do not then a warning is raised.
-        A station counts as having a cavity feedback when one is
-        attached to any of its harmonics, not only to its main one.
         """
-        # A feedback attached to a non-main harmonic still regulates the
-        # station's gap voltage, so ``any_feedback_not_none`` -- and not
-        # the main-harmonic-only ``get_main_harmonic_cavity_feedback``
-        # -- decides whether a station carries a cavity feedback model.
-        #
-        # KNOWN MISMATCH: the warning text below is about the cavity SUM
-        # PHASE, which is a main-harmonic quantity, so for THAT purpose a
-        # station whose only feedback sits on a non-main harmonic is
-        # unequipped and a genuinely mixed main-harmonic ring can be
-        # reported as uniform. Left aligned with ``cavity_sum_phase``'s
-        # equally over-broad predicate on purpose -- narrow both together
-        # when that method is implemented, not one of them now.
-        has_cavity_feedback = self.get_from_all_rf_stations(
-            accessor=lambda rf: rf.any_feedback_not_none,
+        cavity_feedback_list = self.get_from_all_rf_stations(
+            accessor=lambda rf: rf.get_main_harmonic_cavity_feedback(),
             rf_station_list=self._main_cavities,
         )
 
-        # Only a MIXTURE is suspicious: a uniformly equipped and a
-        # uniformly unequipped set of stations are both well defined.
-        mixed_configuration = bool(
-            np.any(has_cavity_feedback) and not np.all(has_cavity_feedback)
-        )
+        mask = np.array(
+            [x is None for x in cavity_feedback_list.flat], dtype=bool
+        ).reshape(cavity_feedback_list.shape)
 
-        if mixed_configuration:
+        all_none = mask.all()
+        all_not_none = (~mask).all()
+
+        if not all_none or not all_not_none:
             warnings.warn(
                 "Some RF stations acting on the main harmonic do not have a cavity feedback model."
                 "Calculation of cavity sum phase might give incorrect results.",

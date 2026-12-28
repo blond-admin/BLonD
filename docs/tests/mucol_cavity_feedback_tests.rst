@@ -3721,14 +3721,9 @@ with the opposite sign.
 ``test_beam_feedback.py``
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The constructor options of ``BeamFeedbackBase`` and two of its guards. Both
-guards answer the same question -- "does this RF station carry a cavity
-feedback?" -- and neither may answer it with the main-harmonic-only accessor
-``get_main_harmonic_cavity_feedback``: a cavity feedback may be attached to a
-**non-main** harmonic of a ``MultiHarmonicRFStation``, in which case the
-main-harmonic slot is ``None`` while a feedback is regulating. For the guards
-a minimal concrete subclass supplies the two abstract per-turn hooks as no-ops
-and the guards are called directly, so nothing is tracked.
+The constructor options of ``BeamFeedbackBase``, the base class of the global
+beam feedbacks. These do not work together with the cavity feedback, which
+refuses the RF-frequency offset they act through.
 
 ``TestBeamFeedbackBase``
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3744,50 +3739,6 @@ PSB and SPS, one subtest each).
 ``test___init___rejects_unknown_kwargs``
     A misspelt option (``dealy``) raises ``TypeError`` instead of being
     ignored.
-
-``TestCavitySumPhaseGuard``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``cavity_sum_phase`` must not skip its own ``NotImplementedError``. Coupling
-the phase loop to the cavity feedback is a deliberate non-goal -- the two must
-not couple at all -- so the raise is the permanent contract whenever a station
-carries any cavity feedback, not a stub awaiting an implementation. The message is
-checked on every raise but the later-station scan case: it must say ``not
-supported``, name both APIs involved (``I_BEAM_COARSE``,
-``antenna_voltage_coarse_grid``) and point to ``StationPhaseLoop``.
-
-``test_raises_for_feedback_on_a_non_main_harmonic``
-    With the feedback on slot 1 the main-harmonic accessor returns ``None``,
-    so a guard that asks only that accessor would let the phase loop run as
-    if no cavity feedback existed at all.
-``test_raises_for_feedback_on_the_main_harmonic``
-    Slot 0 raises as well.
-``test_raises_for_feedback_on_a_single_harmonic_station``
-    So does a ``SingleHarmonicRFStation`` carrying a feedback.
-``test_raises_when_only_a_later_station_carries_a_feedback``
-    The scan must not stop at the first feedback-free station.
-``test_silent_without_any_cavity_feedback``
-    Subtests over a multi-harmonic and a single-harmonic
-    station: the LHC and SPS beam controls call ``cavity_sum_phase``
-    unconditionally every turn, and a station without a cavity feedback is a
-    normal supported setup, so the call must return ``None`` quietly.
-
-``TestMixedCavityFeedbackWarning``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``check_main_rf_stations_with_cavity_feedback`` warns only on genuine mixtures.
-The helper filters the caught warnings down to the ``do not have a cavity
-feedback model`` fragment.
-
-``test_no_warning_when_no_station_has_a_feedback``
-    All-bare is a uniform setup, not a mixture.
-``test_no_warning_when_every_station_has_a_feedback``
-    The second station's feedback sits on a *non-main* harmonic, which the
-    main-harmonic-only accessor reports as "no feedback".
-``test_no_warning_for_a_single_station_with_a_feedback``
-    A single covered station is not a mixture either.
-``test_warns_when_only_some_stations_have_a_feedback``
-    A genuine mixture emits exactly one warning.
 
 
 Mixin host contract

@@ -807,18 +807,11 @@ to burn off.
   physically populated. So "raises instead of warning-then-wrapping" is true
   for charge-carrying underflow, not for a numerically-noisy tail.
 
-**(h) `cavity_sum_phase` raises `NotImplementedError` whenever the station
-carries ANY cavity feedback.** It used to consult
-`get_main_harmonic_cavity_feedback` (main-harmonic slot only), so a feedback
-regulating a non-main harmonic of a `MultiHarmonicRFStation` slipped through
-and the phase loop ran as if the cavity were unregulated. It now uses
-`any_feedback_not_none` — the same predicate the beam controls use at run
-start, so both guards fire for exactly the same configurations. With no such
-feedback it stays a silent no-op, which is a normal supported configuration
-(the beam controls call it unconditionally every turn).
-The neighbouring `check_main_rf_stations_with_cavity_feedback` had a
-tautological condition and warned on every run; it now warns only on a
-genuine **mixture** (`any(...) and not all(...)`).
+**(h) Withdrawn (2026-12-28).** `beam_feedback.py` is `blonder`'s again. Our
+`NotImplementedError` in `cavity_sum_phase` and our condition in
+`check_main_rf_stations_with_cavity_feedback` were not needed for the MuCol
+feedback (section 3.3). Known defect in `blonder`'s version: that check warns
+on every run, because its condition is always true.
 
 **(i) `_track` decomposition, `circuit_track` split, and the module moves.**
 `circuit_track` now does two things: advance the coarse cells
@@ -2577,15 +2570,18 @@ The effect on emittance growth is far below the seed spread on all four.
 
 ### 3.3 Decided (do not reopen without the maintainer)
 
-- **No RF-frequency offset** in the feedback (2026-12-22), see §0. Phase
+- **No RF-frequency offset** in the feedback (2026-12-22), see section 0. Phase
   regulation goes through the per-station `phi_rf_loop`.
 - **Global beam feedbacks do not couple to the cavity feedback** (2026-08-12):
-  `BeamFeedbackBase` and its LHC/PS/PSB/SPS subclasses. The
-  `NotImplementedError` of `cavity_sum_phase` is the permanent contract; its
-  message says "not supported" and names `StationPhaseLoop`. The ruling does
-  not cover a **per-station** loop (2026-09-12): on RCS1 a once-per-turn loop
-  is aliased (`Q_s` = 1.25 per turn) and more than a period late, so
-  `StationPhaseLoop` samples and acts at the station.
+  `BeamFeedbackBase` and its LHC/PS/PSB/SPS subclasses. What enforces it is
+  the cavity feedback, which refuses the RF-frequency offset they act through
+  (`_refuse_rf_frequency_offset`). `beam_feedback.py` itself is `blonder`'s,
+  unchanged (2026-12-28): its `cavity_sum_phase` reads `I_BEAM_COARSE` and
+  `V_ANT_COARSE`, which our feedback does not have, so the LHC and SPS loops
+  stop there with an `AttributeError`. The ruling does not cover a
+  **per-station** loop (2026-09-12): on RCS1 a once-per-turn loop is aliased
+  (`Q_s` = 1.25 per turn) and more than a period late, so `StationPhaseLoop`
+  samples and acts at the station.
 - **`harmonic_index`** (2026-08-12): attaching a feedback SETS it from the
   slot (`_set_feedback_harmonic_index_from_slot`); a fractional value is
   rejected at both entry points (`_coerce_harmonic_index` in `rf_station.py`);
@@ -2610,7 +2606,7 @@ The effect on emittance growth is far below the seed spread on all four.
   independent, neither is inferred from the other. Trap:
   `retune_to_rf=None` is silently `False`. A first source holding several
   resonances is refused when retuning, so fixed modes go into further sources.
-- **One cavity resonance** (2026-12-22, §2.41): both envelope parts and the
+- **One cavity resonance** (2026-12-22, section 2.41): both envelope parts and the
   retuned `MultiPassResonatorSolver` follow the design RF of every ring
   segment plus the detuning. This replaces the 2026-09-01 decision on which
   carrier the accumulated phase refers to. Lesson kept from that one: check a
