@@ -75,8 +75,11 @@ extern "C" void phase_space_sums(const real_t *__restrict__ dt,
 
 #pragma omp parallel
   {
-    real_t sum_x = 0.0, sum_y = 0.0;
-    real_t sum_xx = 0.0, sum_yy = 0.0, sum_xy = 0.0;
+    real_t sum_x = 0.0;
+    real_t sum_y = 0.0;
+    real_t sum_xx = 0.0;
+    real_t sum_yy = 0.0;
+    real_t sum_xy = 0.0;
 
 #pragma omp for schedule(static) nowait
     for (index_t idx = 0; idx < n; ++idx) {
@@ -100,8 +103,9 @@ extern "C" void phase_space_sums(const real_t *__restrict__ dt,
 
   for (int k = 0; k < n_sums; ++k) {
     sums[k] = 0.0;
-    for (int thread = 0; thread < n_threads; ++thread)
+    for (int thread = 0; thread < n_threads; ++thread) {
       sums[k] += thread_sums[static_cast<size_t>(n_sums) * thread + k];
+    }
   }
 }
 
@@ -124,15 +128,20 @@ phase_space_sums_one_bucket(const real_t *__restrict__ dt,
 
 #pragma omp parallel
   {
-    real_t count = 0.0, sum_x = 0.0, sum_y = 0.0;
-    real_t sum_xx = 0.0, sum_yy = 0.0, sum_xy = 0.0;
+    real_t count = 0.0;
+    real_t sum_x = 0.0;
+    real_t sum_y = 0.0;
+    real_t sum_xx = 0.0;
+    real_t sum_yy = 0.0;
+    real_t sum_xy = 0.0;
 
 #pragma omp for schedule(static) nowait
     for (index_t idx = 0; idx < n; ++idx) {
       const real_t t = dt[idx] - t_start;
       const real_t position = t * inv_t_bucket;
-      const real_t inside =
-          ((position >= first) & (position < last)) ? 1.0 : 0.0;
+      const real_t from_first = position >= first ? 1.0 : 0.0;
+      const real_t before_last = position < last ? 1.0 : 0.0;
+      const real_t inside = from_first * before_last;
       const real_t x = (t - centre) * inside;
       const real_t y = dE[idx] * inside;
       count += inside;
@@ -155,8 +164,9 @@ phase_space_sums_one_bucket(const real_t *__restrict__ dt,
 
   for (int k = 0; k < n_sums; ++k) {
     sums[k] = 0.0;
-    for (int thread = 0; thread < n_threads; ++thread)
+    for (int thread = 0; thread < n_threads; ++thread) {
       sums[k] += thread_sums[static_cast<size_t>(n_sums) * thread + k];
+    }
   }
 }
 
@@ -214,9 +224,10 @@ extern "C" void phase_space_sums_per_bucket(
   for (index_t slot = 0; slot <= n_slots; ++slot) {
     for (index_t column = 0; column < n_columns; ++column) {
       real_t total = 0.0;
-      for (int thread = 0; thread < n_threads; ++thread)
+      for (int thread = 0; thread < n_threads; ++thread) {
         total += tables[static_cast<size_t>(table_size) * thread +
                         slot * row_width + column];
+      }
       sums[slot * n_columns + column] = total;
     }
   }

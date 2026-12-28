@@ -579,7 +579,7 @@ histogram_sparse(const real_t *__restrict__ input, real_t *__restrict__ output,
 // accumulate: {count, sum(x), sum(y), sum(x^2), sum(y^2), sum(x * y)} with
 // x = dt - dt_offset and y = dE - dE_offset. Must match
 // `_N_PHASE_SPACE_SUMS` in callables.py.
-#define N_PHASE_SPACE_SUMS 6
+constexpr int N_PHASE_SPACE_SUMS = 6;
 
 // The phase-space sums of the particles with t_low <= dt - t_start < t_high
 // in one pass: the whole beam with an unlimited window, or one bucket.
@@ -592,7 +592,7 @@ extern "C" __global__ void phase_space_sums(
     real_t *__restrict__ block_sums, const real_t t_start, const real_t t_low,
     const real_t t_high, const real_t dt_offset, const real_t dE_offset,
     const index_t n_macroparticles) {
-  extern __shared__ real_t shared[];
+  extern __shared__ real_t thread_sums[];
 
   real_t own[N_PHASE_SPACE_SUMS] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   for (index_t i = particle_loop_start(); i < n_macroparticles;
@@ -614,7 +614,7 @@ extern "C" __global__ void phase_space_sums(
   const int n_threads = static_cast<int>(blockDim.x);
   const int thread = static_cast<int>(threadIdx.x);
   for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
-    shared[k * n_threads + thread] = own[k];
+    thread_sums[k * n_threads + thread] = own[k];
   }
   __syncthreads();
 
@@ -627,7 +627,8 @@ extern "C" __global__ void phase_space_sums(
   for (int s = reduction_width / 2; s > 0; s >>= 1) {
     if (thread < s && thread + s < n_threads) {
       for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
-        shared[k * n_threads + thread] += shared[k * n_threads + thread + s];
+        thread_sums[k * n_threads + thread] +=
+            thread_sums[k * n_threads + thread + s];
       }
     }
     __syncthreads();
@@ -635,7 +636,8 @@ extern "C" __global__ void phase_space_sums(
 
   if (thread == 0) {
     for (int k = 0; k < N_PHASE_SPACE_SUMS; ++k) {
-      block_sums[blockIdx.x * N_PHASE_SPACE_SUMS + k] = shared[k * n_threads];
+      block_sums[blockIdx.x * N_PHASE_SPACE_SUMS + k] =
+          thread_sums[k * n_threads + thread];
     }
   }
 }
