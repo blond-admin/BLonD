@@ -532,7 +532,7 @@ Classes at a glance
     holds what one station measured and did (times, errors, corrections),
     ``wrap_phase`` folds a phase into ``[-pi, pi)``.
 
-    ``per_bunch=True`` (off by default) builds the output from the newest
+    ``per_direction=True`` (off by default) builds the output from the newest
     old-enough entry of the bunch that passes next, the one that did not
     leave the newest old-enough entry. Each bunch is then kicked with its
     own error of a turn earlier instead of the other bunch's, which is

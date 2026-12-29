@@ -244,11 +244,11 @@ class TestStationPhaseLoop(BLonDTestCase):
         np.testing.assert_allclose(errors, [0.1, 0.2])
 
 
-class TestPerBunch(BLonDTestCase):
+class TestPerDirection(BLonDTestCase):
     """The optional rule that corrects each bunch with its own measurement.
 
     Two counter-rotating bunches pass a station in turn. The beam-blind
-    loop kicks each with the other's error; a ``per_bunch`` loop builds
+    loop kicks each with the other's error; a ``per_direction`` loop builds
     its output from the newest measurement of the bunch that passes next.
     """
 
@@ -286,7 +286,7 @@ class TestPerBunch(BLonDTestCase):
 
     def test_it_is_off_by_default(self):
         loop = self._loop()
-        self.assertFalse(loop.per_bunch)
+        self.assertFalse(loop.per_direction)
         self._two_bunches(loop)
         # Beam-blind: every sample takes the newest measurement.
         np.testing.assert_allclose(
@@ -300,7 +300,7 @@ class TestPerBunch(BLonDTestCase):
         self.assertEqual(loop.record.counter_rotating, [False, True, False])
 
     def test_each_bunch_is_corrected_with_its_own_measurement(self):
-        loop = self._loop(per_bunch=True)
+        loop = self._loop(per_direction=True)
         self._two_bunches(loop)
         offsets = self._offsets(loop, 24)
         # Until both bunches have passed nothing is known about the one
@@ -314,7 +314,7 @@ class TestPerBunch(BLonDTestCase):
         np.testing.assert_allclose(offsets[20:], -0.2)
 
     def test_the_latency_delays_the_step_to_the_next_bunch(self):
-        loop = self._loop(n_delay=2, per_bunch=True)
+        loop = self._loop(n_delay=2, per_direction=True)
         self._two_bunches(loop)
         offsets = self._offsets(loop, 28)
         # Two samples of four cells: the passage of cell 8 is acted on
@@ -324,7 +324,7 @@ class TestPerBunch(BLonDTestCase):
         np.testing.assert_allclose(offsets[24:], -0.2)
 
     def test_a_single_bunch_is_not_corrected(self):
-        loop = self._loop(per_bunch=True)
+        loop = self._loop(per_direction=True)
         for cell in (0, 8, 16):
             loop.measure(
                 self.REFERENCE + 0.1, time=float(cell), cell=cell, applied=0.0
@@ -334,7 +334,7 @@ class TestPerBunch(BLonDTestCase):
     def test_it_can_be_switched_on_later(self):
         loop = self._loop()
         self._two_bunches(loop)
-        loop.per_bunch = True
+        loop.per_direction = True
         np.testing.assert_allclose(self._offsets(loop, 24)[20:], -0.2)
 
 
