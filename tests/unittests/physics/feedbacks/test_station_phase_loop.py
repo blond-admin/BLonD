@@ -244,6 +244,100 @@ class TestStationPhaseLoop(BLonDTestCase):
         np.testing.assert_allclose(errors, [0.1, 0.2])
 
 
+class TestPerBunch(BLonDTestCase):
+    """The optional rule that corrects each bunch with its own measurement.
+
+    Two counter-rotating bunches pass a station in turn. The beam-blind
+    loop kicks each with the other's error; a ``per_bunch`` loop builds
+    its output from the newest measurement of the bunch that passes next.
+    """
+
+    REFERENCE = 0.5
+    INTERVAL = 4
+
+    def _loop(self, n_delay=0, **options):
+        return StationPhaseLoop(
+            feedback=Mock(phase_loop=None, parent_rf_station=None),
+            reference_phase=self.REFERENCE,
+            gain=1.0,
+            n_delay=n_delay,
+            **options,
+        )
+
+    def _offsets(self, loop, n_cells):
+        return loop.offsets_for_n_coarse_cells(
+            0, n_cells, controller_update_interval=self.INTERVAL, carried=0.0
+        )
+
+    def _two_bunches(self, loop):
+        """Co-rotating at cells 0 and 16, counter-rotating at cell 8."""
+        for error, cell, counter in (
+            (0.1, 0, False),
+            (0.2, 8, True),
+            (0.3, 16, False),
+        ):
+            loop.measure(
+                self.REFERENCE + error,
+                time=float(cell),
+                cell=cell,
+                applied=0.0,
+                counter_rotating=counter,
+            )
+
+    def test_it_is_off_by_default(self):
+        loop = self._loop()
+        self.assertFalse(loop.per_bunch)
+        self._two_bunches(loop)
+        # Beam-blind: every sample takes the newest measurement.
+        np.testing.assert_allclose(
+            self._offsets(loop, 24),
+            [0.0] * 4 + [-0.1] * 8 + [-0.2] * 8 + [-0.3] * 4,
+        )
+
+    def test_the_passage_records_which_bunch_it_was(self):
+        loop = self._loop()
+        self._two_bunches(loop)
+        self.assertEqual(loop.record.counter_rotating, [False, True, False])
+
+    def test_each_bunch_is_corrected_with_its_own_measurement(self):
+        loop = self._loop(per_bunch=True)
+        self._two_bunches(loop)
+        offsets = self._offsets(loop, 24)
+        # Until both bunches have passed nothing is known about the one
+        # that passes next.
+        np.testing.assert_allclose(offsets[:12], 0.0)
+        # After the counter-rotating bunch (cell 8) the co-rotating one
+        # is next: its own error of cell 0.
+        np.testing.assert_allclose(offsets[12:20], -0.1)
+        # After the co-rotating bunch (cell 16) the counter-rotating one
+        # is next: its own error of cell 8, not the newer 0.3.
+        np.testing.assert_allclose(offsets[20:], -0.2)
+
+    def test_the_latency_delays_the_step_to_the_next_bunch(self):
+        loop = self._loop(n_delay=2, per_bunch=True)
+        self._two_bunches(loop)
+        offsets = self._offsets(loop, 28)
+        # Two samples of four cells: the passage of cell 8 is acted on
+        # from cell 16, the one of cell 16 from cell 24.
+        np.testing.assert_allclose(offsets[:16], 0.0)
+        np.testing.assert_allclose(offsets[16:24], -0.1)
+        np.testing.assert_allclose(offsets[24:], -0.2)
+
+    def test_a_single_bunch_is_not_corrected(self):
+        loop = self._loop(per_bunch=True)
+        for cell in (0, 8, 16):
+            loop.measure(
+                self.REFERENCE + 0.1, time=float(cell), cell=cell, applied=0.0
+            )
+        np.testing.assert_allclose(self._offsets(loop, 24), 0.0)
+
+    def test_it_can_be_switched_on_later(self):
+        loop = self._loop()
+        self._two_bunches(loop)
+        loop.per_bunch = True
+        np.testing.assert_allclose(self._offsets(loop, 24)[20:], -0.2)
+
+
 class TestGainSchedule(BLonDTestCase):
     """A piecewise-constant gain table read on the cell clock."""
 

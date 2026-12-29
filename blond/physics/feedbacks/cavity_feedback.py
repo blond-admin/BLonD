@@ -3311,6 +3311,7 @@ class IQCavityFeedbackCoarseGrid(
                 time=float(beam.reference.time),
                 cell=passage_cell,
                 applied=0.0,
+                counter_rotating=beam.is_counter_rotating,
             )
         offsets = loop.offsets_for_n_coarse_cells(
             self._cells_tracked,

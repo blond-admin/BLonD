@@ -55,6 +55,11 @@ default) sums the measured errors and enters with the opposite sign,
 which drives the static error to zero; see
 :attr:`StationPhaseLoop.integral`.
 
+The optional ``per_bunch`` rule (off by default) builds every sample's
+output from the newest measurement of the bunch that passes next instead,
+so each bunch is corrected with its own error of a turn earlier. This is
+necessary when the bunches do not carry the same dipole error.
+
 A station without a cavity feedback never clocks its loop.
 """
 
@@ -238,6 +243,9 @@ class StationPhaseLoopRecord:
     owners: list[int] = field(default_factory=list)
     """Identity (``id``) of the loop that measured each passage, so a loop
     sharing the record selects only its own entries by cell."""
+    counter_rotating: list[bool] = field(default_factory=list)
+    """Whether each passage was the counter-rotating bunch's. Read only by
+    a ``per_bunch`` loop, to tell the two bunches' measurements apart."""
 
     def as_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -282,6 +290,69 @@ class StationPhaseLoopRecord:
             if owner is not None and (
                 index >= len(self.owners) or self.owners[index] != owner
             ):
+                continue
+            stamp = self.cells[index]
+            if stamp <= cell and (best is None or stamp > self.cells[best]):
+                best = index
+        return best
+
+    def is_counter_rotating_entry(self, index: int) -> bool:
+        """
+        Whether entry ``index`` was left by the counter-rotating bunch.
+
+        Parameters
+        ----------
+        index
+            Position in the lists.
+
+        Returns
+        -------
+        is_counter_rotating
+            The recorded direction; ``False`` for an entry appended
+            without one.
+        """
+        return index < len(self.counter_rotating) and bool(
+            self.counter_rotating[index]
+        )
+
+    def newest_entry_of_next_bunch(
+        self, cell: int, owner: int | None = None
+    ) -> int | None:
+        """
+        Index of the newest entry of the bunch that passes next.
+
+        Two counter-rotating bunches pass a station in turn. The bunch
+        that passes next is therefore taken to be the one that did NOT
+        leave the newest entry stamped at or before ``cell``, and its own
+        newest entry stamped at or before ``cell`` is returned: its
+        passage of a turn earlier.
+
+        Parameters
+        ----------
+        cell
+            Cell on the feedback's cell clock.
+        owner
+            Only entries measured by this loop (``id`` of the loop); all
+            entries if ``None``.
+
+        Returns
+        -------
+        index
+            Position in the lists, or ``None`` if no entry is that old or
+            the other bunch has left none that old -- always, with a
+            single bunch.
+        """
+        last = self.newest_at_or_before(cell, owner=owner)
+        if last is None:
+            return None
+        passed_last = self.is_counter_rotating_entry(last)
+        best: int | None = None
+        for index in range(len(self.cells) - 1, -1, -1):
+            if owner is not None and (
+                index >= len(self.owners) or self.owners[index] != owner
+            ):
+                continue
+            if self.is_counter_rotating_entry(index) == passed_last:
                 continue
             stamp = self.cells[index]
             if stamp <= cell and (best is None or stamp > self.cells[best]):
@@ -337,6 +408,10 @@ class StationPhaseLoop:
         constant at a fixed number of synchrotron periods while the tune
         moves along a ramp. ``None`` (the default) holds
         ``integral_gain``.
+    per_bunch
+        ``True`` builds every sample's output from the newest old-enough
+        measurement of the bunch that passes next. ``False`` (the
+        default) is the beam-blind rule above.
     record
         Record to append to; a fresh one of its own if ``None``.
     name
@@ -360,6 +435,7 @@ class StationPhaseLoop:
         offset_programme: FeedforwardTable | None = None,
         integral_gain: float = 0.0,
         integral_gain_schedule: GainSchedule | None = None,
+        per_bunch: bool = False,
         record: StationPhaseLoopRecord | None = None,
         name: str | None = None,
     ) -> None:
@@ -377,6 +453,8 @@ class StationPhaseLoop:
         self._integral_gain = float(integral_gain)
         self._integral_gain_schedule = integral_gain_schedule
         self._n_delay = int(n_delay)
+        #: Build each output from the next bunch's own measurement.
+        self.per_bunch = bool(per_bunch)
         self._record = StationPhaseLoopRecord() if record is None else record
         self.name = name
         self._offset_programme: FeedforwardTable | None = None
@@ -587,7 +665,13 @@ class StationPhaseLoop:
         return self._record
 
     def measure(
-        self, phase: float, *, time: float, cell: int, applied: float
+        self,
+        phase: float,
+        *,
+        time: float,
+        cell: int,
+        applied: float,
+        counter_rotating: bool = False,
     ) -> float:
         """
         Record one passage: its centroid phase error and the offset it saw.
@@ -605,6 +689,9 @@ class StationPhaseLoop:
             Coarse-grid cell of the passage on the feedback's cell clock.
         applied
             ``phi_rf_loop`` in force at the passage's kick [rad].
+        counter_rotating
+            Whether the passing bunch is the counter-rotating one. Only a
+            :attr:`per_bunch` loop reads it.
 
         Returns
         -------
@@ -621,6 +708,7 @@ class StationPhaseLoop:
             self.integral + self.integral_gain_at(cell) * error
         )
         record.owners.append(id(self))
+        record.counter_rotating.append(bool(counter_rotating))
         return error
 
     def offsets_for_n_coarse_cells(
@@ -652,7 +740,9 @@ class StationPhaseLoop:
         offsets
             One offset per cell [rad]: on a sample cell
             ``-gain_at(cell)`` times the error of the newest measurement
-            at least ``n_delay`` samples old (``0`` if there is none),
+            at least ``n_delay`` samples old (``0`` if there is none; with
+            :attr:`per_bunch` the newest such one of the bunch that passes
+            next),
             plus the :attr:`integral` after that same measurement for a
             loop with an integral term, plus the :attr:`offset_programme`
             at that cell, otherwise the previous cell's.  The gain is read
@@ -678,9 +768,12 @@ class StationPhaseLoop:
         for local in range(n_cells):
             cell = first_cell + local
             if cell % controller_update_interval == 0:
-                index = record.newest_at_or_before(
-                    cell - delay_cells, owner=id(self)
+                select = (
+                    record.newest_entry_of_next_bunch
+                    if self.per_bunch
+                    else record.newest_at_or_before
                 )
+                index = select(cell - delay_cells, owner=id(self))
                 used = record.errors[index] if index is not None else 0.0
                 if schedule is not None:
                     gain = schedule.gain_at(cell)
