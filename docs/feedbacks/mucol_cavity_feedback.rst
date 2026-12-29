@@ -532,6 +532,17 @@ Classes at a glance
     holds what one station measured and did (times, errors, corrections),
     ``wrap_phase`` folds a phase into ``[-pi, pi)``.
 
+    ``per_bunch=True`` (off by default) builds the output from the newest
+    old-enough entry of the bunch that passes next, the one that did not
+    leave the newest old-enough entry. Each bunch is then kicked with its
+    own error of a turn earlier instead of the other bunch's, which is
+    needed when the two bunches do not carry the same dipole error. The
+    reference steps ``n_delay`` samples after every passage, and the field
+    has to settle before the other bunch arrives: a station whose two
+    passages are closer than that cannot tell the bunches apart. With a
+    single bunch the rule writes no proportional term. The integral stays
+    the sum over both bunches.
+
 :mod:`blond.physics.feedbacks.iq`
     IQ / polar conversions (``cartesian_to_polar``, ``polar_to_cartesian``).
 
