@@ -1,6 +1,6 @@
 import gc
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -125,6 +125,45 @@ class TestRadialDifference(BLonDTestCase):
         self.assertAlmostEqual(
             feedback.drho, self._expected_drho(6.0, beam), places=15
         )
+
+
+class TestStridedSamplingIsRefusedWithMpi(BLonDTestCase):
+    """
+    ``sample_de > 1`` is refused when the particles are split over ranks.
+
+    ``radial_difference`` takes every ``sample_de``-th particle of each
+    rank's local array, so the stride restarts on every rank and the
+    sampled set depends on how MPI cut the beam: energies 0 ... 5 eV with
+    stride 2 give a mean of 2 eV serially and 2.5 eV on two ranks of three
+    particles. Until the stride is counted globally the combination is
+    refused instead of returning a partition-dependent mean.
+    """
+
+    DISTRIBUTED = "blond.physics.feedbacks.beam_feedback.mpi_is_distributed"
+
+    def test_it_is_refused_at_creation(self):
+        with (
+            patch(self.DISTRIBUTED, return_value=True),
+            self.assertRaises(NotImplementedError),
+        ):
+            PSBeamControl(profile=None, sample_de=2)
+
+    def test_every_particle_is_fine_with_mpi(self):
+        with patch(self.DISTRIBUTED, return_value=True):
+            feedback = PSBeamControl(profile=None, sample_de=1)
+        self.assertEqual(feedback.sample_de, 1)
+
+    def test_a_stride_is_fine_without_mpi(self):
+        with patch(self.DISTRIBUTED, return_value=False):
+            feedback = PSBeamControl(profile=None, sample_de=2)
+        self.assertEqual(feedback.sample_de, 2)
+
+    def test_a_stride_set_later_is_refused_for_a_distributed_beam(self):
+        feedback = PSBeamControl(profile=None, sample_de=1)
+        feedback.sample_de = 2
+        beam = Mock(is_distributed=True)
+        with self.assertRaises(NotImplementedError):
+            feedback.radial_difference(beam=beam)
 
 
 if __name__ == "__main__":

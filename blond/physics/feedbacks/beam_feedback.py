@@ -31,6 +31,7 @@ from blond.core.backends.backend import backend
 from blond.core.backends.mpi_distributed.distributed_array import (
     DistributedArray,
 )
+from blond.core.backends.mpi_distributed.helpers import mpi_is_distributed
 from blond.core.base import (
     DynamicParameter,
     Schedulable,
@@ -74,7 +75,8 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         Time offset for the calculation of the beam phase, in [s].
     sample_de
         Determines downsampling of macroparticles for mean energy
-        calculation. Every `sample_de` particle is sampled.
+        calculation. Every `sample_de` particle is sampled. Only ``1``
+        is supported when the particles are split over MPI ranks.
     **kwargs
         Additional keyword arguments for method resolution order of
         inheriting elements, e.g. `section_index` and `name`.
@@ -93,6 +95,12 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         Average energy offset [eV] of the beam with respect to the synchronous energy.
     main_harmonic
         The harmonic number of the main RF system. The type is int | None.
+
+    Raises
+    ------
+    NotImplementedError
+        If `sample_de` is not 1 in a run with more than one MPI rank; see
+        ``_refuse_strided_sampling_with_mpi``.
     """
 
     def __init__(
@@ -110,6 +118,7 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         self.window_coefficient = window_coefficient
         self.time_offset = time_offset
         self.sample_de = sample_de
+        self._refuse_strided_sampling_with_mpi(mpi_is_distributed())
         self.phase_noise = phase_noise
 
         self.delta_omega_rf = 0.0
@@ -344,6 +353,37 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
 
             self.dphi = self.dphi + np.mean(cavity_sum_phase)
 
+    def _refuse_strided_sampling_with_mpi(self, is_distributed: bool) -> None:
+        """
+        Refuse ``sample_de > 1`` when the particles are split over ranks.
+
+        `radial_difference` takes every ``sample_de``-th particle of each
+        rank's LOCAL array, so the stride restarts on every rank and the
+        sampled set depends on where MPI cut the beam. Energies
+        0, 1, ..., 5 eV with a stride of 2 give a mean of 2 eV serially
+        (0, 2, 4) and 2.5 eV on two ranks of three particles (0, 2 and
+        3, 5). A global stride would start each rank's slice at
+        ``(-global_start_index) % sample_de``; until that exists the
+        combination is refused.
+
+        Parameters
+        ----------
+        is_distributed
+            Whether the particles are split over more than one MPI rank.
+
+        Raises
+        ------
+        NotImplementedError
+            If they are and ``sample_de`` is not 1.
+        """
+        if is_distributed and self.sample_de != 1:
+            raise NotImplementedError(
+                f"sample_de = {self.sample_de} is not supported with the "
+                "particles split over MPI ranks: the sampling stride "
+                "restarts on every rank, so the mean energy would depend "
+                "on the partition. Use sample_de = 1."
+            )
+
     def radial_difference(self, beam: BeamBaseClass):
         """
         Radial difference between beam and design orbit.
@@ -352,7 +392,15 @@ class BeamFeedbackBase(GlobalFeedback, Schedulable):
         ----------
         beam
             The beam object used in the simulation.
+
+        Raises
+        ------
+        NotImplementedError
+            If `beam` is split over MPI ranks and ``sample_de`` is not 1;
+            see ``_refuse_strided_sampling_with_mpi``.
         """
+        # Once a turn, and catches a stride set after construction.
+        self._refuse_strided_sampling_with_mpi(beam.is_distributed)
         # Calculate alpha
         alpha = self._simulation.ring.momentum_compaction_factor
         ring_radius = self._simulation.ring.circumference / (2 * np.pi)

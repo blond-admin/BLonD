@@ -422,6 +422,13 @@ class StationPhaseLoop:
     ValueError
         If ``n_delay`` is negative, the feedback already carries a loop,
         or the programme has an imaginary part.
+    NotImplementedError
+        If the feedback sits on a ``MultiHarmonicRFStation``. The station
+        has one scalar ``phi_rf_loop``, which the feedback tracked last
+        would write after the feedbacks of the other harmonics have
+        formed their corrections in the previous frame; attaching a
+        feedback that already carries a loop to such a station is refused
+        for the same reason.
     """
 
     def __init__(
@@ -445,6 +452,7 @@ class StationPhaseLoop:
             raise ValueError(
                 f"{feedback} already carries a phase loop; it clocks one"
             )
+        self._refuse_multi_harmonic_station(feedback)
         self._feedback = feedback
         #: Centroid RF phase the loop regulates to [rad].
         self.reference_phase = float(reference_phase)
@@ -460,6 +468,37 @@ class StationPhaseLoop:
         self._offset_programme: FeedforwardTable | None = None
         self.offset_programme = offset_programme
         feedback.phase_loop = self
+
+    @staticmethod
+    def _refuse_multi_harmonic_station(feedback: IQCavityFeedbackBase) -> None:
+        """
+        Refuse a feedback that sits on a multi-harmonic station.
+
+        Parameters
+        ----------
+        feedback
+            The cavity feedback the loop is about to attach to.
+
+        Raises
+        ------
+        NotImplementedError
+            If the feedback's parent station is a
+            ``MultiHarmonicRFStation``.
+        """
+        from blond.physics.rf_station import (  # no cyclic import
+            MultiHarmonicRFStation,
+        )
+
+        station = getattr(feedback, "parent_rf_station", None)
+        if isinstance(station, MultiHarmonicRFStation):
+            raise NotImplementedError(
+                "A StationPhaseLoop is not supported on a "
+                "MultiHarmonicRFStation: the station has one scalar "
+                "phi_rf_loop, so the feedbacks of the harmonics tracked "
+                "before the loop's own would be reconstructed in the "
+                "wrong frame, and with several loops the last one "
+                "tracked would win. Use a SingleHarmonicRFStation."
+            )
 
     @property
     def feedback(self) -> IQCavityFeedbackBase:

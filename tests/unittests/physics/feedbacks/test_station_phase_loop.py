@@ -20,7 +20,12 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from blond import SingleHarmonicRFStation
+from blond import (
+    MultiHarmonicRFStation,
+    SingleHarmonicRFStation,
+    StaticProfile,
+)
+from blond.physics.feedbacks.cavity_feedback import IQCavityFeedbackCoarseGrid
 from blond.physics.feedbacks.feedforward_table import FeedforwardTable
 from blond.physics.feedbacks.station_phase_loop import (
     GainSchedule,
@@ -715,6 +720,77 @@ class TestIntegral(BLonDTestCase):
         error = self._settle(loop, static_error=0.1)
         self.assertAlmostEqual(error, 0.0, places=6)
         self.assertAlmostEqual(loop.integral, 0.1, places=6)
+
+
+class TestMultiHarmonicStationIsRefused(BLonDTestCase):
+    """
+    A phase loop on a multi-harmonic station is refused, in either order.
+
+    The station has one scalar ``phi_rf_loop``, written by whichever
+    feedback is tracked last, while the feedbacks of the earlier harmonics
+    have already formed their corrections in the previous frame. Until a
+    station-level clock exists the combination is not supported, and it
+    must fail where it is set up, not give wrong physics in a run.
+    """
+
+    def _multi_harmonic_station(self):
+        return MultiHarmonicRFStation(
+            n_harmonics=2,
+            main_harmonic_idx=0,
+            voltage=np.array([1.0e6, 1.0e5]),
+            harmonic=np.array([100, 200]),
+            phi_rf=np.array([0.0, 0.0]),
+        )
+
+    def _real_feedback(self):
+        profile = StaticProfile.from_rad(0.0, 2.0 * np.pi, 64, 1.0e-9)
+        return IQCavityFeedbackCoarseGrid(
+            profile=profile,
+            R_over_Q=518.0,
+            Q_L=1.29e4,
+            generator_current_bias=0.0,
+            n_cavities=1,
+            initial_voltage=1.0e6,
+            n_rf_periods_per_coarse_grid=1,
+            delta_omega_cavity_resonance=0.0,
+        )
+
+    def test_a_loop_on_a_multi_harmonic_stations_feedback_is_refused(self):
+        feedback = Mock(
+            phase_loop=None, parent_rf_station=self._multi_harmonic_station()
+        )
+        with self.assertRaises(NotImplementedError):
+            StationPhaseLoop(feedback=feedback, reference_phase=0.0, gain=0.1)
+        # Nothing was attached on the way out.
+        self.assertIsNone(feedback.phase_loop)
+
+    def test_a_feedback_with_a_loop_cannot_join_a_multi_harmonic_station(
+        self,
+    ):
+        feedback = self._real_feedback()
+        StationPhaseLoop(feedback=feedback, reference_phase=0.0, gain=0.1)
+        station = self._multi_harmonic_station()
+        with self.assertRaises(NotImplementedError):
+            station.attach_cavity_feedback(feedback, harmonic_index=0)
+
+    def test_a_single_harmonic_station_takes_the_loop_in_either_order(self):
+        first = self._real_feedback()
+        StationPhaseLoop(feedback=first, reference_phase=0.0, gain=0.1)
+        SingleHarmonicRFStation(
+            voltage=1.0e6, phi_rf=0.0, harmonic=100, cavity_feedback=first
+        )
+        second = self._real_feedback()
+        station = SingleHarmonicRFStation(
+            voltage=1.0e6, phi_rf=0.0, harmonic=100, cavity_feedback=second
+        )
+        loop = StationPhaseLoop(feedback=second, reference_phase=0.0, gain=0.1)
+        self.assertIs(loop.station, station)
+
+    def test_a_multi_harmonic_station_without_a_loop_is_unaffected(self):
+        feedback = self._real_feedback()
+        station = self._multi_harmonic_station()
+        station.attach_cavity_feedback(feedback, harmonic_index=0)
+        self.assertIs(feedback.parent_rf_station, station)
 
 
 if __name__ == "__main__":

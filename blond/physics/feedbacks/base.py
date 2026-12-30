@@ -128,6 +128,18 @@ class LocalFeedback(FeedbackBaseClass):
         ----------
         rf_station
             Cavity to be the parent rf station.
+
+        Raises
+        ------
+        NotImplementedError
+            If `rf_station` is a ``MultiHarmonicRFStation`` and this
+            feedback carries a phase loop (a
+            :class:`~blond.physics.feedbacks.station_phase_loop.StationPhaseLoop`).
+            The station has one scalar ``phi_rf_loop``; a feedback tracked
+            after another one would move it once the earlier feedback
+            has already formed its corrections in the old frame.
+        ValueError
+            If `rf_station` is not an RF station.
         """
         from blond.physics.rf_station import (  # no cyclic import
             MultiHarmonicRFStation,
@@ -143,6 +155,18 @@ class LocalFeedback(FeedbackBaseClass):
             raise ValueError(
                 f"Local feedbacks can only be initialized with SingleHarmonicRFStation "
                 f"or MultiHarmonicRFStation but not {type(rf_station)}"
+            )
+        if (
+            isinstance(rf_station, MultiHarmonicRFStation)
+            and getattr(self, "phase_loop", None) is not None
+        ):
+            raise NotImplementedError(
+                f"{self} carries a phase loop and cannot be attached to "
+                "a MultiHarmonicRFStation: the station has one scalar "
+                "phi_rf_loop, so the feedbacks of the harmonics tracked "
+                "before the loop's own would be reconstructed in the "
+                "wrong frame. Use a SingleHarmonicRFStation, or remove "
+                "the phase loop."
             )
         self._parent_rf_station = rf_station
         self._section_index = self._parent_rf_station.section_index
