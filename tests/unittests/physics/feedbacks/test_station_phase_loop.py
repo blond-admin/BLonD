@@ -323,13 +323,67 @@ class TestPerDirection(BLonDTestCase):
         np.testing.assert_allclose(offsets[16:24], -0.1)
         np.testing.assert_allclose(offsets[24:], -0.2)
 
-    def test_a_single_bunch_is_not_corrected(self):
+    def _pass(self, loop, cell, counter_rotating):
+        loop.measure(
+            self.REFERENCE + 0.1,
+            time=float(cell),
+            cell=cell,
+            applied=0.0,
+            counter_rotating=counter_rotating,
+        )
+
+    def test_two_passages_of_one_direction_in_a_row_are_refused(self):
+        """The rule takes the other direction to pass next.
+
+        After two passages of one direction it would build the output
+        from the wrong measurement, so the second one is refused, and it
+        is not recorded.
+        """
         loop = self._loop(per_direction=True)
+        self._two_bunches(loop)
+        with self.assertRaisesRegex(
+            NotImplementedError, "one bunch per direction"
+        ):
+            self._pass(loop, cell=24, counter_rotating=False)
+        self.assertEqual(loop.record.counter_rotating, [False, True, False])
+        # The other direction is still accepted afterwards.
+        self._pass(loop, cell=24, counter_rotating=True)
+        self.assertEqual(len(loop.record.cells), 4)
+
+    def test_a_single_bunch_is_refused_at_its_second_passage(self):
+        loop = self._loop(per_direction=True)
+        self._pass(loop, cell=0, counter_rotating=False)
+        with self.assertRaises(NotImplementedError):
+            self._pass(loop, cell=8, counter_rotating=False)
+
+    def test_the_beam_blind_loop_takes_passages_in_any_order(self):
+        loop = self._loop()
         for cell in (0, 8, 16):
-            loop.measure(
-                self.REFERENCE + 0.1, time=float(cell), cell=cell, applied=0.0
-            )
-        np.testing.assert_allclose(self._offsets(loop, 24), 0.0)
+            self._pass(loop, cell=cell, counter_rotating=False)
+        self.assertEqual(loop.record.counter_rotating, [False] * 3)
+        np.testing.assert_allclose(
+            self._offsets(loop, 24), [0.0] * 4 + [-0.1] * 20
+        )
+
+    def test_only_the_loops_own_passages_are_compared(self):
+        """Loops sharing a record each see their own two bunches in turn.
+
+        The same bunch passes station A and then station B, so entries of
+        one direction lie next to each other in a shared record.
+        """
+        record = StationPhaseLoopRecord()
+        loop_a = self._loop(per_direction=True, record=record)
+        loop_b = self._loop(per_direction=True, record=record)
+        for counter_rotating in (False, True, False):
+            self._pass(loop_a, cell=0, counter_rotating=counter_rotating)
+            self._pass(loop_b, cell=0, counter_rotating=counter_rotating)
+        self.assertEqual(
+            record.counter_rotating,
+            [False, False, True, True, False, False],
+        )
+        # Loop B's last passage was co-rotating, like loop A's.
+        with self.assertRaises(NotImplementedError):
+            self._pass(loop_b, cell=8, counter_rotating=False)
 
     def test_it_can_be_switched_on_later(self):
         loop = self._loop()

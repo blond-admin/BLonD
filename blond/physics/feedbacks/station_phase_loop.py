@@ -339,8 +339,7 @@ class StationPhaseLoopRecord:
         -------
         index
             Position in the lists, or ``None`` if no entry is that old or
-            the other bunch has left none that old -- always, with a
-            single bunch.
+            the other bunch has left none that old.
         """
         last = self.newest_at_or_before(cell, owner=owner)
         if last is None:
@@ -410,8 +409,9 @@ class StationPhaseLoop:
         ``integral_gain``.
     per_direction
         ``True`` builds every sample's output from the newest old-enough
-        measurement of the bunch that passes next. ``False`` (the
-        default) is the beam-blind rule above.
+        measurement of the bunch that passes next, and needs one bunch
+        per direction passing in turn. ``False`` (the default) is the
+        beam-blind rule above.
     record
         Record to append to; a fresh one of its own if ``None``.
     name
@@ -697,7 +697,15 @@ class StationPhaseLoop:
         -------
         error
             The wrapped centroid phase error [rad].
+
+        Raises
+        ------
+        NotImplementedError
+            With :attr:`per_direction`, if this loop's previous passage
+            had the same direction. The passage is then not recorded.
         """
+        if self.per_direction:
+            self._refuse_repeated_direction(bool(counter_rotating))
         error = wrap_phase(phase - self.reference_phase)
         record = self._record
         record.times.append(float(time))
@@ -710,6 +718,45 @@ class StationPhaseLoop:
         record.owners.append(id(self))
         record.counter_rotating.append(bool(counter_rotating))
         return error
+
+    def _refuse_repeated_direction(self, counter_rotating: bool) -> None:
+        """
+        Refuse a passage of the direction this loop measured last.
+
+        The :attr:`per_direction` rule takes the bunch that passes next to
+        be of the other direction than the last one. Two passages of one
+        direction in a row break that: the output would be built from the
+        wrong measurement.
+
+        Parameters
+        ----------
+        counter_rotating
+            Direction of the passage about to be recorded.
+
+        Raises
+        ------
+        NotImplementedError
+            If this loop's previous passage had the same direction.
+        """
+        record = self._record
+        owner = id(self)
+        # The loop's own previous passage: a shared record also holds the
+        # passages of the other stations' loops.
+        for index in range(len(record.owners) - 1, -1, -1):
+            if record.owners[index] != owner:
+                continue
+            if record.is_counter_rotating_entry(index) != counter_rotating:
+                return
+            direction = (
+                "counter-rotating" if counter_rotating else "co-rotating"
+            )
+            raise NotImplementedError(
+                f"The per_direction rule of {self.name or 'the phase loop'} "
+                "needs one bunch per direction passing in turn, but two "
+                f"passages in a row were {direction}: a bunch train, a "
+                "single bunch, or a bunch that was not measured because it "
+                "left the profile window. Use per_direction=False."
+            )
 
     def offsets_for_n_coarse_cells(
         self,

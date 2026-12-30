@@ -539,9 +539,10 @@ Classes at a glance
     needed when the two bunches do not carry the same dipole error. The
     reference steps ``n_delay`` samples after every passage, and the field
     has to settle before the other bunch arrives: a station whose two
-    passages are closer than that cannot tell the bunches apart. With a
-    single bunch the rule writes no proportional term. The integral stays
-    the sum over both bunches.
+    passages are closer than that cannot tell the bunches apart. The rule
+    needs one bunch per direction passing in turn: ``measure`` raises on
+    two passages of one direction in a row, so also for a single bunch.
+    The integral stays the sum over both bunches.
 
 :mod:`blond.physics.feedbacks.iq`
     IQ / polar conversions (``cartesian_to_polar``, ``polar_to_cartesian``).
