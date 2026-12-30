@@ -18,7 +18,7 @@ Three behaviours were added or changed without a test pinning them:
 
 import unittest
 import warnings
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -290,6 +290,131 @@ class TestTotalVoltageGridResolution(BLonDTestCase):
         self.assertEqual(
             len([w for w in caught if "grid" in str(w.message).lower()]), 1
         )
+
+
+class TestPhaseStepInsideTheBunch(BLonDTestCase):
+    """
+    A step of the RF reference between two occupied coarse cells warns.
+
+    The whole forward span is demodulated with the RF phase at the bunch
+    centroid, and the coarse recursion adds each cell's beam current as it
+    is. When the phase-loop offset changes between two cells that both
+    carry charge, the deposits of the cells on the far side of the step
+    are in the wrong frame: they should be rotated by
+    ``exp(-1j * (phi_loop[k] - phi_loop[readout]))``. An empty tail hides
+    this, an occupied one does not, so the feedback says so once.
+    """
+
+    def _feedback(self, beam_current, forward_offsets, n_backfill_cells=3):
+        """A tracked feedback with a hand-set forward span."""
+        feedback, _, _ = _tracked()
+        feedback.beam_current_forward_coarse_grid = np.asarray(
+            beam_current, dtype=np.complex128
+        )
+        feedback._cell_phase_loop_offsets = np.concatenate(
+            (np.full(n_backfill_cells, 0.3), forward_offsets)
+        )
+        feedback._warned_phase_step_crosses_charge = False
+        return feedback
+
+    def _warnings_of(self, feedback):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            feedback._warn_if_phase_step_crosses_charge()
+        return [str(warning.message) for warning in caught]
+
+    def test_a_step_between_two_occupied_cells_warns(self):
+        feedback = self._feedback(
+            beam_current=[0.0, 2.0 + 1.0j, 0.5, 0.0],
+            forward_offsets=[0.0, 0.0, 0.01, 0.01],
+        )
+        with self.assertWarns(RuntimeWarning) as caught:
+            feedback._warn_if_phase_step_crosses_charge()
+        message = str(caught.warning)
+        # The size of the step and how much charge sits beyond it.
+        self.assertIn("0.01", message)
+        self.assertIn("phase", message)
+
+    def test_it_warns_once_per_feedback(self):
+        feedback = self._feedback(
+            beam_current=[0.0, 2.0, 0.5, 0.0],
+            forward_offsets=[0.0, 0.0, 0.01, 0.01],
+        )
+        self.assertEqual(len(self._warnings_of(feedback)), 1)
+        self.assertEqual(self._warnings_of(feedback), [])
+
+    def test_a_step_beside_the_charge_is_silent(self):
+        # The loop steps before the bunch and after it, not inside it.
+        feedback = self._feedback(
+            beam_current=[0.0, 2.0, 0.5, 0.0],
+            forward_offsets=[0.0, 0.01, 0.01, 0.02],
+        )
+        self.assertEqual(self._warnings_of(feedback), [])
+
+    def test_charge_in_one_cell_is_silent_whatever_the_steps(self):
+        feedback = self._feedback(
+            beam_current=[0.0, 2.0, 0.0, 0.0],
+            forward_offsets=[0.0, 0.01, 0.02, 0.03],
+        )
+        self.assertEqual(self._warnings_of(feedback), [])
+
+    def test_an_empty_cell_between_two_occupied_ones_still_counts(self):
+        feedback = self._feedback(
+            beam_current=[1.0, 0.0, 0.0, 1.0],
+            forward_offsets=[0.0, 0.0, 0.02, 0.02],
+        )
+        self.assertEqual(len(self._warnings_of(feedback)), 1)
+
+    def test_every_passage_is_checked(self):
+        with patch.object(
+            IQCavityFeedbackCoarseGrid,
+            "_warn_if_phase_step_crosses_charge",
+            autospec=True,
+        ) as check:
+            _tracked()
+        # One passage per turn on this one-beam fixture.
+        self.assertEqual(check.call_count, N_TURNS)
+
+
+class TestNegativeStationVoltageIsRefused(BLonDTestCase):
+    """
+    A negative station voltage is refused at every passage.
+
+    The station kicks with ``V sin(omega_rf t + phi_rf)``, so a negative
+    ``V`` is the wave of ``|V|`` a phase of ``pi`` away. The feedback does
+    not know that: the readout takes the sign out of the reconstructed
+    kick, while the demodulation and the derived controller setpoint do
+    not, so the beam loading comes out inverted (the bunch GAINS energy
+    from its own wake) and a PI controller drives the cavity to the
+    inverted wave. The station constructors already assert
+    ``voltage >= 0``; this guard also catches a voltage set afterwards
+    and a run under ``python -O``, which strips that assert. The
+    supported way to write the wave is ``phi_rf_design + pi``.
+    """
+
+    def test_a_passage_at_a_negative_voltage_is_refused(self):
+        feedback, rf_station, _ = _tracked()
+        rf_station.voltage = -V_DESIGN
+        with self.assertRaises(NotImplementedError) as refused:
+            feedback._track(beam=Mock())
+        self.assertIn("phi_rf_design", str(refused.exception))
+
+    def test_it_is_refused_before_anything_is_tracked(self):
+        feedback, rf_station, _ = _tracked()
+        cells_tracked = feedback._cells_tracked
+        rf_station.voltage = -V_DESIGN
+        beam = Mock()
+        with self.assertRaises(NotImplementedError):
+            feedback._track(beam=beam)
+        self.assertEqual(feedback._cells_tracked, cells_tracked)
+        self.assertEqual(beam.mock_calls, [])
+
+    def test_a_positive_or_zero_voltage_passes(self):
+        feedback, rf_station, _ = _tracked()
+        for voltage in (V_DESIGN, 0.0):
+            with self.subTest(voltage=voltage):
+                rf_station.voltage = voltage
+                feedback._refuse_negative_station_voltage()
 
 
 if __name__ == "__main__":

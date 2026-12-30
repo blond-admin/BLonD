@@ -532,6 +532,49 @@ class IQCavityFeedbackBase(LocalFeedback):
                 "delta_omega_rf at zero (no global frequency loop)."
             )
 
+    def _refuse_negative_station_voltage(self) -> None:
+        """
+        Refuse a negative voltage on the parent station.
+
+        The station kicks with ``V sin(omega_rf t + phi_rf)``, so a
+        negative ``V`` is the wave of ``|V|`` a phase of ``pi`` away.
+        This feedback does not treat it as such consistently: the readout
+        takes the sign out of the reconstructed kick
+        (:meth:`_write_station_readout`), but the demodulation subtracts
+        ``phi_rf`` without that ``pi`` and the derived ``pi_setpoint``
+        keeps the sign. With a negative voltage the beam-induced voltage
+        therefore comes out inverted -- the bunch GAINS energy from its
+        own wake -- and a PI controller on the derived setpoint drives
+        the cavity to the inverted wave. Measured on the fixture of
+        ``test_beam_loading_sign_vs_design_rf_phase`` (2026-12-30): mean
+        induced kick +7.9e4 eV at ``-V`` against -7.9e4 eV at ``+V``.
+
+        A sign is the only phase the voltage itself can carry, and
+        ``phi_rf_design`` carries every phase, that one included, on the
+        tested path. So the sign is refused rather than supported: write
+        the wave as ``|V|`` with ``phi_rf_design + pi``. The station
+        constructors already assert ``voltage >= 0``; this check, at
+        every passage like :meth:`_refuse_rf_frequency_offset`, also
+        catches a voltage set afterwards and a run under ``python -O``,
+        which strips that assert; it runs at run start as well, before
+        the cavity is pre-filled. A voltage of exactly zero passes (see
+        the zero guard in :meth:`_write_station_readout`).
+
+        Raises
+        ------
+        NotImplementedError
+            If the parent station's voltage at this feedback's harmonic
+            is negative.
+        """
+        voltage = self.get_voltage_from_parent_rf_station()
+        if voltage < 0:
+            raise NotImplementedError(
+                "IQCavityFeedbackCoarseGrid does not support a negative "
+                f"station voltage: the parent station has voltage = "
+                f"{voltage} V. The beam loading would be inverted. Use "
+                "the magnitude and add pi to phi_rf_design instead."
+            )
+
     @property
     def phi_rf_loop(self) -> float:
         """
@@ -1263,6 +1306,8 @@ class IQCavityFeedbackCoarseGrid(
         )
         # The phase-loop offset of every cell of the current grid [rad].
         self._cell_phase_loop_offsets: NumpyArray = np.zeros(0)
+        # Whether _warn_if_phase_step_crosses_charge has spoken already.
+        self._warned_phase_step_crosses_charge: bool = False
 
     def _validate_multi_harmonic_slot(self) -> None:
         """
@@ -1403,6 +1448,7 @@ class IQCavityFeedbackCoarseGrid(
         # acts on the tracked turns after injection, so the fill stays a pure
         # feedforward (constant generator_current_bias) transient.
         self._refuse_rf_frequency_offset()
+        self._refuse_negative_station_voltage()
         if self.n_pretrack is not None:
             # DESIGN CLOCK: the seed initialises the coarse recursion,
             # which is driven at _forward_segment_omega_design, i.e.
@@ -2829,9 +2875,11 @@ class IQCavityFeedbackCoarseGrid(
             When two counter-rotating beams pass this station simultaneously
             (the station sits at a meeting azimuth of the two beams), or
             when the parent station has an RF-frequency offset (see
-            :meth:`_refuse_rf_frequency_offset`).
+            :meth:`_refuse_rf_frequency_offset`) or a negative voltage
+            (see :meth:`_refuse_negative_station_voltage`).
         """
         self._refuse_rf_frequency_offset()
+        self._refuse_negative_station_voltage()
         self._guard_simultaneous_passage(beam=beam)
 
         span = self._rebuild_per_turn_grid(beam=beam)
@@ -3438,6 +3486,7 @@ class IQCavityFeedbackCoarseGrid(
             n_points=span.n_forward_centers,
             remaining_delta_t_from_backfill=span.residual_from_backfill_span,
         )
+        self._warn_if_phase_step_crosses_charge()
 
         self.circuit_track(
             omega_input=self._forward_segment_omega_design,
@@ -3445,6 +3494,76 @@ class IQCavityFeedbackCoarseGrid(
             start_index=len(self._rf_centers) - span.n_forward_centers,
             end_index=len(self._rf_centers),
         )  # for all rf_centers
+
+    def _warn_if_phase_step_crosses_charge(self) -> None:
+        r"""
+        Warn once if the RF reference steps between occupied coarse cells.
+
+        `calculate_rf_beam_current_partial` demodulates the whole forward
+        span with one RF phase, the one in force at the bunch centroid's
+        cell (the readout cell). Both coarse recursions rotate the CARRIED
+        beam-sourced envelope when the phase-loop offset changes from one
+        cell to the next, but add each cell's new beam current as it is.
+        A deposit in a cell ``k`` whose offset differs from the readout
+        cell's is therefore in the wrong frame; it should enter as
+
+        .. math::
+            I_k \, e^{-i(\phi_{\mathsf{loop},k}
+                        - \phi_{\mathsf{loop},\mathsf{readout}})} .
+
+        With all the charge in one cell, or no step between the first and
+        the last occupied cell, nothing is wrong, which is the case of a
+        bunch much shorter than a coarse cell with a loop that steps
+        between passages. This check costs one pass over the forward
+        beam current per passage and returns there in that case.
+
+        Warns
+        -----
+        RuntimeWarning
+            Once per feedback, with the largest offset difference across
+            the occupied cells and the share of the beam current that
+            sits in a cell whose offset differs from the strongest
+            cell's.
+
+        Notes
+        -----
+        ORDERING: needs this passage's beam current
+        (:meth:`calculate_rf_beam_current_partial`) and its per-cell
+        phase-loop offsets (:meth:`_update_frame_rotations`).
+        """
+        if self._warned_phase_step_crosses_charge:
+            return
+        beam_current = self.beam_current_forward_coarse_grid
+        occupied = np.flatnonzero(beam_current)
+        if occupied.size <= 1:
+            return
+        # The forward cells are the tail of the grid.
+        n_forward_cells = len(beam_current)
+        offsets = self._cell_phase_loop_offsets[
+            len(self._cell_phase_loop_offsets) - n_forward_cells :
+        ]
+        first, last = int(occupied[0]), int(occupied[-1])
+        across_charge = offsets[first : last + 1]
+        if np.all(across_charge == across_charge[0]):
+            return
+        magnitude = np.abs(beam_current[first : last + 1])
+        strongest = int(np.argmax(magnitude))
+        misframed = across_charge != across_charge[strongest]
+        self._warned_phase_step_crosses_charge = True
+        warnings.warn(
+            "The phase-loop offset steps between coarse cells that both "
+            "carry beam current: it differs by up to "
+            f"{float(np.ptp(across_charge)):.3g} rad across the "
+            f"{last - first + 1} cells the bunch spans, and "
+            f"{float(magnitude[misframed].sum() / magnitude.sum()):.3g} of "
+            "the beam current is deposited in a cell whose RF phase is "
+            "not the one it was demodulated with. That deposit is not "
+            "rotated into its cell's frame, so the stored beam-induced "
+            "voltage and the controller error are off by about that "
+            "share times the phase step. Reported once per feedback.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
     def _write_station_readout(self) -> None:
         r"""
@@ -3665,6 +3784,28 @@ class IQCavityFeedbackCoarseGrid(
         generator_current_init = generator_current[initial_current_index]
 
         omega_times_dt_fine_grid = omega_input * self.profile.hist_step
+        # KNOWN LIMITATION (not causal by up to one coarse cell): coarse
+        # command k is computed at centre k and drives the interval AFTER
+        # it, but this interpolation blends commands k and k + 1 over
+        # that interval. A fine bin between the two centres therefore
+        # already sees part of command k + 1, whose measurement lies in
+        # its future. A zero-order hold (command k up to centre k + 1)
+        # would be the causal digital output.
+        #
+        # Left as it is because the effect is far below everything else
+        # in this model. The command only changes on controller samples,
+        # and the cavity integrates the drive over its filling time
+        # tau = 2 Q_L / omega: a command change dI that acts early by
+        # dt < T_coarse moves the fine voltage by about
+        #     dV / V = (dI / I) * dt / tau .
+        # Measured on the MuCol RCS chain (2026-12-30, full ramps of
+        # RCS1 to RCS4 with the PI loop on its klystron limit and a
+        # phase loop): dI / I <= 3e-4 across the bunch, T_coarse = 0.77
+        # ns against tau = 0.2 to 0.6 ms, so dV / V <= 1e-9. It grows
+        # with a low Q_L, a long coarse cell
+        # (n_rf_periods_per_coarse_grid) or a controller that steps by a
+        # large fraction of its output from one sample to the next.
+        #
         # copy_to_cpu: the feedback signal processing is host-side
         # (scipy), so a GPU-backend profile grid must be brought to host.
         self.generator_current_fine_grid = np.interp(
